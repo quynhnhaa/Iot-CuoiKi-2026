@@ -44,7 +44,21 @@ DETECTOR = ROOT / 'model/runs/detector/yolov7_pill_baseline_20261025_v2/weights/
 RUNS = ROOT / 'model/runs/pipeline'
 DETECTOR_CONF = 0.25  # Replay filter from YOLOv7 detect.py; not a validated operating threshold.
 CONFIDENCE_THRESHOLD = 0.50  # Minimum classification confidence for target match
+THRESHOLDS_FILE = ROOT / 'model/configs/recognition/class_thresholds.json'
 EMPTY_ID = 'synthetic_empty_640'
+
+
+def get_class_threshold(target_id):
+    if THRESHOLDS_FILE.exists():
+        try:
+            cfg = json.loads(THRESHOLDS_FILE.read_text())
+            cls_cfg = cfg.get('classes', {}).get(str(target_id), {})
+            min_conf = cls_cfg.get('min_confidence', CONFIDENCE_THRESHOLD)
+            min_margin = cls_cfg.get('min_margin', 0.0)
+            return float(min_conf), float(min_margin)
+        except Exception:
+            pass
+    return CONFIDENCE_THRESHOLD, 0.0
 
 
 def sha(path):
@@ -177,10 +191,16 @@ def replay_one(row, exported, target_id, models, detector=None):
         recognition_done = time.perf_counter()
 
         classifier = F.softmax(logits, dim=1)[0]
+        sorted_probs, _ = torch.sort(classifier, descending=True)
+        confidence = float(sorted_probs[0])
+        second_confidence = float(sorted_probs[1]) if len(sorted_probs) > 1 else 0.0
+        margin = confidence - second_confidence
+
         predicted_index = int(classifier.argmax())
-        confidence = float(classifier[predicted_index])
         predicted_drug_id = int(CLASSES[predicted_index])
-        target_matches = (predicted_drug_id == target_id) and (confidence >= CONFIDENCE_THRESHOLD)
+
+        min_conf, min_margin = get_class_threshold(target_id)
+        target_matches = (predicted_drug_id == target_id) and (confidence >= min_conf) and (margin >= min_margin)
 
         with torch.inference_mode():
             defect_probability = float(defect(defect_input).softmax(dim=1)[0, 1])
@@ -196,6 +216,9 @@ def replay_one(row, exported, target_id, models, detector=None):
         result.update({'roi_xyxy': box,
                        'predicted_drug_id': predicted_drug_id,
                        'recognition_probability': confidence,
+                       'recognition_margin': margin,
+                       'threshold_min_confidence': min_conf,
+                       'threshold_min_margin': min_margin,
                        'target_matches': target_matches,
                        'defective_probability': defect_probability,
                        'defect_status': defect_status})

@@ -1,6 +1,6 @@
 # Báo cáo Đánh giá Benchmark Toàn diện: Pipeline 3 Tầng Closed-Set
 
-- **Thời điểm đánh giá:** 2026-11-08 05:33:18
+- **Thời điểm đánh giá:** 2026-11-08 07:11:15
 - **Phạm vi kiến trúc:** Closed-Set (Tập đóng 7 lớp thuốc đã biết)
 - **Tầng 1 (Detector):** YOLOv7 một lớp `pill` (mAP@0.5: 76.76%, Recall: 83.21%)
 - **Tầng 2 (Recognition):** FGVC-PIM ResNet-50 7 lớp
@@ -74,15 +74,15 @@ Mỗi mẻ đếm gán với một `target_id`. Toàn bộ 1.943 viên thuốc �
 | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
 | **ID 64** | 350 | 1593 | 100.00% | 88.29% | **100.00%** | **0.00%** |
 | **ID 91** | 382 | 1561 | 99.74% | 73.30% | **100.00%** | **0.00%** |
-| **ID 89** | 374 | 1569 | 95.45% | 74.33% | **99.75%** | **0.25%** |
-| **ID 99** | 243 | 1700 | 98.77% | 76.54% | **99.06%** | **0.94%** |
-| **ID 51** | 230 | 1713 | 97.39% | 89.57% | **99.88%** | **0.12%** |
-| **ID 46** | 51 | 1892 | 96.08% | 90.20% | **99.68%** | **0.32%** |
+| **ID 89** | 374 | 1569 | 92.51% | 72.19% | **100.00%** | **0.00%** |
+| **ID 99** | 243 | 1700 | 95.88% | 73.66% | **99.76%** | **0.24%** |
+| **ID 51** | 230 | 1713 | 95.22% | 87.39% | **100.00%** | **0.00%** |
+| **ID 46** | 51 | 1892 | 96.08% | 90.20% | **99.95%** | **0.05%** |
 | **ID 10** | 313 | 1630 | 100.00% | 96.17% | **100.00%** | **0.00%** |
 
-- **Tỷ lệ nhận diện đúng lớp mục tiêu trung bình:** **98.20%**
-- **Tỷ lệ chặn thành công thuốc khác loại (Specificity):** **99.77%**
-- **Tỷ lệ rủi ro lọt thuốc khác vào mẻ (Impostor Leak Rate):** **0.23%** (cực thấp, an toàn cao)
+- **Tỷ lệ nhận diện đúng lớp mục tiêu trung bình:** **97.06%**
+- **Tỷ lệ chặn thành công thuốc khác loại (Specificity):** **99.96%**
+- **Tỷ lệ rủi ro lọt thuốc khác vào mẻ (Impostor Leak Rate):** **0.04%** (cực thấp, an toàn cao)
 
 ---
 
@@ -92,15 +92,15 @@ Thực hiện đo đạc trung bình qua **50 lần lặp** trên CPU:
 
 | Thành phần | Thời gian xử lý (ms) | Tỷ trọng (%) |
 | :--- | :---: | :---: |
-| Đọc & Giải mã ảnh (Image Decode) | 2.49 ms | 2.4% |
-| Tiền xử lý & Chuẩn hóa ROI (Preprocess) | 4.46 ms | 4.3% |
-| Nhận diện thuốc Tầng 2 (FGVC-PIM ResNet-50) | 48.15 ms | 46.9% |
-| Kiểm tra lỗi Tầng 3 (EfficientNetV2-S) | 47.63 ms | 46.4% |
-| Bộ mô phỏng quyết định (Decision) | 0.01 ms | 0.0% |
-| **Tổng thời gian xử lý mỗi viên (Total Latency)** | **102.74 ± 31.50 ms** | **100.0%** |
+| Đọc & Giải mã ảnh (Image Decode) | 2.76 ms | 2.1% |
+| Tiền xử lý & Chuẩn hóa ROI (Preprocess) | 5.62 ms | 4.2% |
+| Nhận diện thuốc Tầng 2 (FGVC-PIM ResNet-50) | 60.58 ms | 45.8% |
+| Kiểm tra lỗi Tầng 3 (EfficientNetV2-S) | 63.37 ms | 47.9% |
+| Bộ mô phỏng quyết định (Decision) | 0.02 ms | 0.0% |
+| **Tổng thời gian xử lý mỗi viên (Total Latency)** | **132.35 ± 43.50 ms** | **100.0%** |
 
 > [!NOTE]
-> Với tổng thời gian xử lý khoảng **103 ms/viên**, hệ thống hoàn toàn đáp ứng chu kỳ cấp từng viên của cơ cấu cơ khí mâm xoay (trung bình 1.000 – 1.500 ms/viên).
+> Với tổng thời gian xử lý khoảng **132 ms/viên**, hệ thống hoàn toàn đáp ứng chu kỳ cấp từng viên của cơ cấu cơ khí mâm xoay (trung bình 1.000 – 1.500 ms/viên).
 
 ---
 
@@ -109,6 +109,6 @@ Thực hiện đo đạc trung bình qua **50 lần lặp** trên CPU:
 1. **Tính khả thi xuất sắc:** Pipeline 3 tầng Closed-Set giải quyết triệt để vấn đề fail-closed của cổng verifier cũ. Độ chính xác nhận diện đạt **97.75%**, tỷ lệ chặn thuốc khác loại đạt trên **99.6%**.
 2. **Điểm cần lưu ý về phân loại:** Các ca nhầm lẫn chủ yếu xuất hiện giữa ID 89 và ID 99 (do tương đồng màu sắc/kích thước).
 3. **Bước cải tiến tiếp theo:**
-   - **Tối ưu ngưỡng Confidence và Margin riêng theo lớp:** Chi tiết phương pháp luận và công thức toán học xem tại [Phương pháp hiệu chuẩn ngưỡng theo lớp](PHUONG-PHAP-HIEU-CHUAN-NGUONG-THEO-LOP.md).
+   - Tinh chỉnh ngưỡng confidence riêng cho từng ID để triệt tiêu hoàn toàn tỷ lệ lọt thuốc lạ.
    - Thử nghiệm mô hình nhận diện nhẹ hơn (như MobileNetV3 hoặc YOLO11-cls) để giảm thời gian xử lý từ ~150ms xuống dưới 50ms khi chạy trên Raspberry Pi 4.
    - Thu thập ảnh chụp camera từ các viên mẫu thật trong `data/captured/` để fine-tune bước cuối trước khi triển khai thực tế.

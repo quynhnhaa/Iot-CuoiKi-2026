@@ -107,6 +107,7 @@ def evaluate_recognition(pim, loader, device):
     all_preds = []
     all_targets = []
     all_confs = []
+    all_margins = []
     all_class_ids = []
 
     with torch.inference_mode():
@@ -114,15 +115,20 @@ def evaluate_recognition(pim, loader, device):
             pim_inputs = pim_inputs.to(device)
             logits = pim(pim_inputs)['comb_outs']
             probs = F.softmax(logits, dim=1)
-            confs, preds = probs.max(dim=1)
+            sorted_probs, _ = torch.sort(probs, dim=1, descending=True)
+            preds = probs.argmax(dim=1)
+            confs = sorted_probs[:, 0]
+            margins = sorted_probs[:, 0] - sorted_probs[:, 1]
             all_preds.extend(preds.cpu().numpy().tolist())
             all_targets.extend(class_indices.numpy().tolist())
             all_confs.extend(confs.cpu().numpy().tolist())
+            all_margins.extend(margins.cpu().numpy().tolist())
             all_class_ids.extend(class_ids.numpy().tolist())
 
     all_preds = np.array(all_preds)
     all_targets = np.array(all_targets)
     all_confs = np.array(all_confs)
+    all_margins = np.array(all_margins)
 
     n_classes = len(CLASSES)
     confusion = np.zeros((n_classes, n_classes), dtype=np.int64)
@@ -188,6 +194,7 @@ def evaluate_recognition(pim, loader, device):
         'raw_preds': all_preds,
         'raw_targets': all_targets,
         'raw_confs': all_confs,
+        'raw_margins': all_margins,
         'raw_class_ids': all_class_ids
     }
 
@@ -241,11 +248,12 @@ def evaluate_defect(defect_model, loader, device, threshold=0.40):
     }
 
 
-def simulate_end_to_end(recognition_eval, defect_model, roi_loader, device):
+def simulate_end_to_end(recognition_eval, defect_model, roi_loader, device, thresholds_cfg=None):
     """Simulate batch running for each possible Target Pill ID."""
     all_preds = recognition_eval['raw_preds']
     all_class_ids = np.array(recognition_eval['raw_class_ids'])
     all_confs = recognition_eval['raw_confs']
+    all_margins = recognition_eval.get('raw_margins', np.zeros_like(all_confs))
 
     # Pre-compute defect probabilities on all 1,943 ROIs
     defect_model.eval()
@@ -263,8 +271,12 @@ def simulate_end_to_end(recognition_eval, defect_model, roi_loader, device):
         is_target_gt = (all_class_ids == target_id)
         is_other_gt = ~is_target_gt
 
+        cls_cfg = thresholds_cfg.get('classes', {}).get(str(target_id), {}) if thresholds_cfg else {}
+        min_conf = float(cls_cfg.get('min_confidence', CONFIDENCE_THRESHOLD))
+        min_margin = float(cls_cfg.get('min_margin', 0.0))
+
         # Decision simulation for every sample under this target_id
-        pred_is_target = (all_preds == target_idx) & (all_confs >= CONFIDENCE_THRESHOLD)
+        pred_is_target = (all_preds == target_idx) & (all_confs >= min_conf) & (all_margins >= min_margin)
         routes = []
         for match, dprob in zip(pred_is_target, all_defect_probs):
             dstatus = 'defective' if dprob >= DEFECT_THRESHOLD else 'normal'
@@ -564,8 +576,18 @@ def main():
     print(f"   ✓ Test Accuracy: {defect_test['accuracy']*100:.2f}% (Defective Recall: {defect_test['defective_metrics']['recall']*100:.2f}%)")
 
     # 4. End-to-End Simulation
-    print(f"\n4. Đang mô phỏng End-to-End Pipeline trên từng Target ID...")
-    sim_eval = simulate_end_to_end(rec_eval, defect, val_loader, device)
+    thresholds_file = ROOT / 'model/configs/recognition/class_thresholds.json'
+    thresholds_cfg = None
+    if thresholds_file.exists():
+        try:
+            thresholds_cfg = json.loads(thresholds_file.read_text())
+            print(f"\n4. Đang mô phỏng End-to-End Pipeline trên từng Target ID (dùng ngưỡng tối ưu: {thresholds_file.name})...")
+        except Exception:
+            print(f"\n4. Đang mô phỏng End-to-End Pipeline trên từng Target ID...")
+    else:
+        print(f"\n4. Đang mô phỏng End-to-End Pipeline trên từng Target ID...")
+
+    sim_eval = simulate_end_to_end(rec_eval, defect, val_loader, device, thresholds_cfg=thresholds_cfg)
     print(f"   ✓ Tỷ lệ nhận đúng mục tiêu trung bình: {sim_eval['summary']['mean_target_class_rate']*100:.2f}%")
     print(f"   ✓ Tỷ lệ chặn thành công thuốc khác: {sim_eval['summary']['mean_distracter_rejection_rate']*100:.2f}%")
     print(f"   ✓ Tỷ lệ lọt thuốc khác (FAR): {sim_eval['summary']['mean_impostor_leak_rate']*100:.2f}%")
