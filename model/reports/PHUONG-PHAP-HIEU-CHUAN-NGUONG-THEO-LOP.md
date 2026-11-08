@@ -135,3 +135,4 @@ Khi đưa nội dung này vào báo cáo đồ án, nhóm có thể tự tin kh�
 1. **Tính khoa học và khách quan:** Hệ thống không dùng các tham số cố định chủ quan do người lập trình gán ghép. Bộ ngưỡng được tìm ra thông qua quy trình tối ưu hóa toán học chặt chẽ trên phân phối xác suất thực tế.
 2. **Nguyên tắc chống rò rỉ dữ liệu (No Data Leakage):** Việc học ngưỡng được thực hiện trên tập Calibration/Validation và kiểm chứng độc lập trên tập Test, đảm bảo tính tổng quát hóa khi đưa máy vào hoạt động thực tế.
 3. **Phù hợp tiêu chuẩn an toàn ngành:** Thiết kế bám sát nguyên lý an toàn Fail-Safe của các thiết bị kiểm tra thị giác công nghiệp (như Eyecon, Kirby Lester), ưu tiên tối thượng việc triệt tiêu tỷ lệ cấp nhầm thuốc.
+
