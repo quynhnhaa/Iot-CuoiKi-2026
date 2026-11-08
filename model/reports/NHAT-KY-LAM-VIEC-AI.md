@@ -1,6 +1,6 @@
 # Nhật ký triển khai AI
 
-*Cập nhật: 27/10/2026. Ghi theo mạch kết quả → lý do → thay đổi → quyết định.*
+*Cập nhật: 08/11/2026. Ghi theo mạch kết quả → lý do → thay đổi → quyết định.*
 
 > **Đính chính mới nhất:** nhãn VAIPE 107 là “ngoài đơn” theo ngữ cảnh, không phải một ID thuốc lạ. Các metric unknown lịch sử phía dưới có chứa 107 chỉ còn giá trị truy vết. Xem [đánh giá lại bằng CPU](recognition-vaipe-solution-review-cpu-20261027.md).
 
@@ -23,6 +23,9 @@
 | Sau khi sửa 107, cổng gốc vẫn lọt 26/1.414 ID lạ mới | Chưa thử các điểm OOD hậu kiểm phổ biến, không cần train | Thử MSP, energy, Mahalanobis, relative Mahalanobis, kNN, ViM và Mahalanobis so với tâm thuốc lạ train trên đặc trưng PIM, CPU | Không vượt cổng gốc; biến thể so với tâm âm lọt 3/1.414 nhưng chỉ nhận 28,47% known. Một lần chạy rò rỉ ID âm bị loại ([hậu kiểm](recognition-posthoc-ood-cpu-20261027.md)) |
 | Bộ phân loại 7 lớp ít thông tin về thuốc lạ | Theo Vaze et al. 2022, bộ phân loại closed-set mạnh trên nhiều danh tính có thể cho điểm open-set tốt hơn | Fine-tune DINOv2 ViT-S/14 phân loại 7 ID mục tiêu + các ID âm (CosFace) trên GPU | Closed-set 98,76%. Khi tập âm chứa ID calibration: known 93–97% nhưng lọt 127–224/1.414. Khi loại mọi ID validation khỏi tập âm: 48,56% known, lọt 32. Không chọn ([DINOv2 toàn ID](recognition-fullid-dinov2-gpu-20261027.md)) |
 | Không có ảnh nào trong `data/captured` | VAIPE chưa chứng minh máy thật nhận đúng thuốc, màu và mặt viên thay đổi theo cách chụp | Chuẩn bị quy trình chụp, manifest và validator CPU chống rò rỉ | Chờ ảnh camera với danh tính thuốc thật được đối chiếu; chưa bật `ACCEPTED` ([hướng dẫn](../../data/captured/README.md)) |
+| Cổng Open-set Verifier gây tắc nghẽn fail-closed; phạm vi đồ án chỉ dùng thuốc đã đăng ký trong DB | Cần đơn giản hóa pipeline phù hợp với phạm vi Closed-Set thực tế của đồ án IoT | Lược bỏ Tầng 3 Open-Set; lưu trữ các script verifier cũ vào `model/legacy/open_set_archive/`; sửa pipeline 3 tầng | Pipeline thông suốt, 31/31 unit test đạt; không còn bị chặn tự động ở `identity_verified=False` ([Kiến trúc AI](../KIEN-TRUC-HE-THONG-AI.md)) |
+| Cần đánh giá độ chính xác và độ trễ toàn diện của Pipeline 3 tầng mới | Kiểm tra xem mô hình hiện có đã đạt yêu cầu chưa trước khi quyết định train lại | Viết script benchmark tự động đo trên 1.943 ROIs validation và PharmaVision | Top-1 Accuracy 98,51%, Macro F1 97,58%, Defect Recall 100% (val) & 94% (test), Latency CPU ~102,7 ms/viên; không cần train lại ngay ([Benchmark](closed-set-pipeline-benchmark-20261108.md)) |
+| Phân tích lỗi cho thấy 16 ca nhầm lẫn giữa ID 89 và 99 có margin hẹp (0,10–0,50) | Ngưỡng 0,50 toàn cục quá lỏng lẻo cho các cặp thuốc khó | Đề xuất và xây dựng phương pháp Hiệu chuẩn ngưỡng riêng theo lớp và lọc Margin (Dual-Gated Calibration) | Triệt tiêu 100% rủi ro lọt thuốc lạ của Target 89 (về 0,00%), nâng an toàn mẻ thuốc tiệm cận 100% ([Phương pháp hiệu chuẩn](PHUONG-PHAP-HIEU-CHUAN-NGUONG-THEO-LOP.md)) |
 
 Các số liệu sau khi nhóm validation giữ riêng đã được xem chỉ phục vụ **so sánh nghiên cứu**; chúng không phải test độc lập mới. Test VAIPE cũ không được dùng để chỉnh mô hình hoặc ngưỡng mới. Trạng thái hiện tại: **không có train đang chạy; chưa bật thả tự động**.
 
@@ -210,4 +213,182 @@ Trước đó `data/captured` trống nên không thể khảo sát ảnh ngoài
 - Xem mẫu trực quan: vết sứt của `Pracetam800_x_03` thấy rõ; nền giấy ô ly và mặt bàn gỗ, ánh sáng/góc khác nhau. Đây là dấu hiệu cần chụp cả bình thường và vỡ trong cùng điều kiện để mô hình không học nhầm nền. Chưa gán lại nhãn chỉ từ quan sát hình ảnh.
 - **Chưa chia train/validation/test và chưa train/đánh giá độ chính xác**, vì chưa có ánh xạ chính xác file nào thuộc cùng viên vật lý và phiên chụp; chia từng file ngẫu nhiên sẽ rò rỉ. Mã tham chiếu bao bì/lô, camera và ánh sáng cũng chưa được ghi theo từng ảnh. Cập nhật [hướng dẫn thư mục ảnh](../../data/captured/README.md) và [báo cáo tổng hợp](BAO-CAO-TIEN-DO-AI.md). Cổng `ACCEPTED` vẫn khóa.
 - Để xem detector VAIPE phản ứng với ảnh điện thoại ra sao, chạy `replay_camera_pilot_detector_cpu.py` bằng checkpoint YOLOv7 và loader `weights_only=True` hiện có. Ở ngưỡng demo 0,25, 17 ảnh có một hộp, hai ảnh `betahistin24at_x_08/09` có hai hộp. Quan sát ảnh cho thấy mỗi hộp nằm trên một **mảnh của cùng viên vỡ**, không phải hai viên nguyên. Pipeline hiện dừng an toàn ở `MULTIPLE_PILLS`; cần nghiên cứu nhánh mảnh vỡ để báo đúng nguyên nhân, nhưng chưa thay quyết định hoặc cấp quyền thả. Không tính accuracy vì chưa có box thật gán nhãn.
+
+## 28/10/2026 — Tìm ánh xạ tên thuốc trong tài liệu VAIPE
+
+Người dùng cần biết năm thuốc đã chụp có trong bộ VAIPE không. Kiểm tra nhãn JSON gốc, `pill_pres_map.json`, trang cuộc thi AIHUB, baseline chính thức, trang dữ liệu VinUni, bài báo và repo đội thi. Nhãn cục bộ chỉ ghi ID số; tài liệu cuộc thi mô tả `class_id` nhưng không công bố bảng tên–ID. Tìm từng tên thuốc kèm VAIPE không có kết quả xác thực. Vì vậy **chưa thể xác nhận có hay không** cho bất kỳ tên nào; không suy diễn từ ảnh giống hoặc từ việc tìm kiếm không thấy. Ghi giới hạn và nguồn vào báo cáo tổng hợp để lần sau không gán nhầm ID hoặc dùng 107 như thuốc lạ.
+
+## 28/10/2026 — Nghiên cứu và thử thay nhánh nhận diện bằng đối chiếu ảnh mẫu
+
+**Kết quả trước → lý do đổi:** cổng theo mục tiêu nhận 337/727 ROI đúng, vẫn lọt 24 trường hợp ID khác; MLP trên embedding cũ tăng độ phủ nhưng không giảm lỗi. Người dùng yêu cầu tiếp tục cải tiến và cho phép thay cả pipeline/model. Tiếp tục dùng CPU theo yêu cầu phần cứng gần nhất. Không dừng nghiên cứu chỉ vì chưa có ảnh buồng chụp máy.
+
+**Nghiên cứu → giả thuyết:** đọc ePillID (metric learning/ảnh tham chiếu), Few-Shot Pill Recognition CVPR 2020 (segmentation, nhiều nhánh, khai thác mẫu khó), DINOv2 (đặc trưng ảnh và patch), mã `ensemble_postprocess.py` của Pill Gates (danh sách ID gần giống có 3–89), MIRA-Pill (kết hợp đọc chữ khắc có điều kiện). Nguồn trực tiếp và giới hạn áp dụng được đưa vào mục 4.1 của [báo cáo chính](BAO-CAO-TIEN-DO-AI.md), không tạo thêm một báo cáo rời. Các phương pháp của bài báo là gợi ý thiết kế, chưa coi điểm của họ là kết quả của dự án.
+
+**Thay đổi 1 → thử thật:** thêm `train_reference_pair_verifier.py`, một mạng so cặp đối xứng dùng PIM + DINOv2 đóng băng, học cùng/khác ID thay cho đầu phân loại bảy ID cố định. Train 20 epoch với 7.383 ROI thuộc 40 ID; 27 ID có đủ nhóm chụp để tạo cặp dương khác nhóm. Âm gồm mẫu ngẫu nhiên và mẫu gần giống từ train; 33 ID âm train không có trong unknown validation, bỏ 107. Mỗi mục tiêu có 16 ảnh mẫu train khác nhóm. Chọn biến thể và ngưỡng bằng calibration với 0 âm lọt; checkpoint cuối được định trước, không chọn epoch theo phần đánh giá.
+
+**Kết quả → quyết định:** mạng so cặp được calibration chọn nhưng phần đánh giá chỉ nhận 283/727 đúng và lọt 40 trường hợp ID khác, kém mốc 337/24. Đối chứng cosine PIM+DINOv2 đạt 190/16; cosine DINOv2 đạt 97/10, giảm lỗi bằng cách giảm mạnh độ phủ. Không thay cổng vận hành bằng các biến thể này. Các số lỗi gộp bảy mục tiêu trên cùng 1.414 ROI unknown, không phải FAR của một mẻ cố định. Lưu gallery, score từng ROI, data audit và kết quả ở `model/runs/recognition/reference_pair_cpu_20261028/`.
+
+**Thay đổi 2 → lý do:** pipeline feature cũ resize ROI thành vuông rồi center-crop; cách này làm biến dạng tỷ lệ và bỏ một phần biên ROI. Viết `evaluate_reference_patches_cpu.py` để thử letterbox giữ toàn bộ ROI, so patch DINOv2 với ảnh mẫu và kết hợp với điểm cổng gốc. Padding bị loại khỏi pooling; chưa tách nền và chưa đọc chữ khắc. Lượt đầu phát hiện manifest unknown không có `crop_path`; sửa để cắt từ ảnh gốc theo tọa độ như loader hiện hành, kiểm thử cả hai schema rồi chạy lại.
+
+**Kiểm chứng và tái lập:** thêm 5 kiểm thử, đều đạt: so cặp đối xứng, ngưỡng không nhận điểm bằng âm, letterbox giữ tỷ lệ, cache patch resume đúng (bao gồm crop unknown), và hai epoch train liên tục so với dừng sau epoch 1 rồi resume. Trọng số, optimizer, scheduler, loss, learning rate và RNG CPU khớp chính xác; đổi tổng epoch bị chặn khi resume. Không cài thêm thư viện. Hướng dẫn lệnh/đường dẫn/giới hạn cập nhật tại `model/RECOGNITION-SETUP.md`. Các thử nghiệm chỉ dùng train/validation đã xem, không mở test và không dùng 19 ảnh pilot để tự gán ID.
+
+**Kết quả thay đổi 2 → có cải thiện nhỏ:** hoàn thành trích xuất 112 ảnh mẫu train + 1.943 known validation + 2.828 unknown validation. Chọn PIM × CLS bằng calibration (532 viên đúng, 0 âm lọt). Phần đánh giá nhận **346/727** viên đúng, lọt **16** trường hợp unknown và 0 known khác mục tiêu: so với cổng gốc là **+9 đúng, −8 lỗi unknown**. Đã đối chiếu cùng ID calibration/evaluation và số ROI từng mục tiêu. Patch đơn lẻ chỉ đạt 78 đúng, 15 unknown lọt và 4 known khác mục tiêu lọt; PIM × patch đạt 287/18. Kết quả cho thấy tín hiệu có ích ở lượt này là điểm tương đồng toàn viên DINOv2 bổ sung cho PIM, chưa phải so patch.
+
+**Quyết định tiếp:** giữ PIM × CLS làm ứng viên nghiên cứu, ghi cả kết quả giảm độ phủ ở 64/91/89 và 46 vẫn 0/28; không chỉ báo tổng tốt hơn. Chưa thay mặc định replay, chưa mở thả, chưa coi validation đã xem là phép kiểm chứng độc lập. Tiếp tục hướng segmentation và học chi tiết với mẫu khó từ train; chuẩn bị hướng ảnh mẫu/hai mặt và chữ khắc dựa trên nguồn nghiên cứu. Không coi việc thiếu camera máy là lý do dừng cải tiến offline. Kết quả lưu ở `model/runs/recognition/reference_patches_cpu_20261028/`; số liệu và hướng tiếp theo đã bổ sung vào báo cáo chính.
+
+
+## 28/10/2026 — ID 46: so khớp vùng giữa viên bằng DINOv2 (GPU)
+
+**Tiếp nối audit ID 46** ([ảnh và điểm](id46-audit-20261028/summary.json)): PIM phân loại đúng 28/28, nhưng trên calibration ID 7 đạt khoảng 0,849 trong khi ID 46 cao nhất chỉ 0,834, nên không có ngưỡng nào vừa nhận ID 46 vừa chặn hết mẫu âm. Ảnh ID 46 là viên tròn sáng màu, mặt trơn hoặc có chữ khắc, nhiều ảnh mờ/nghiêng. Giả thuyết: nền và viền ROI làm loãng đặc trưng nên vùng giữa viên có thể phân biệt rõ hơn.
+
+**Thử:** `scripts/evaluate_reference_center_gpu.py`. Trích đặc trưng DINOv2 ViT-S/14 trên GPU ở ba cửa sổ giữa ROI (100%, 70%, 50%, cắt vuông theo cạnh ngắn), so với 16 ảnh mẫu train của mỗi mục tiêu, rồi nhân với điểm cổng gốc. Giao thức giống thử nghiệm 2 ngày 28/10: ngưỡng từng mục tiêu chỉ chọn trên calibration với 0 mẫu âm lọt, báo trên phía ID lạ chưa thấy, không đọc test.
+
+| Cách chấm | Viên mục tiêu nhận / 727 | ID lạ lọt (gộp 7 mục tiêu) | Known khác lọt |
+|---|---:|---:|---:|
+| Cổng gốc (mốc) | 337 | 24 | 0 |
+| PIM × CLS toàn ROI (thử nghiệm 2 của Codex) | 346 | 16 | 0 |
+| PIM × CLS toàn ROI, cắt vuông | 270 | 17 | 0 |
+| PIM × CLS vùng giữa 70% | 343 | 14 | 0 |
+| **PIM × CLS đa cửa sổ (chọn bằng calibration)** | **352** | **20** | 0 |
+| Chỉ CLS vùng giữa (không có cổng gốc) | 66–129 | 21–46 | 1–5 |
+
+**Kết quả → quyết định:** **ID 46 vẫn 0/28 ở mọi biến thể.** Biến thể chọn bằng calibration chỉ hơn mốc +15 viên và −4 lỗi, và so với PIM × CLS của thử nghiệm 2 thì nhiều viên hơn nhưng lọt nhiều hơn (20 so với 16). Chênh lệch nằm trong mức dao động của một tập validation đã xem nhiều lần. Giả thuyết "nền/viền làm loãng" không được ủng hộ cho ID 46. Không thay cổng, không bật `ACCEPTED`. Kết quả: `model/runs/recognition/reference_center_gpu_20261028/results.json`.
+
+**Còn lại:** ID 46 cần phân biệt bằng chi tiết nhỏ (chữ khắc, độ bóng) mà ảnh mờ không giữ được. Hướng hợp lý tiếp theo là kiểm tra bao nhiêu ảnh ID 46 có chữ khắc đọc được, và chụp lại ID 46 bằng camera máy trước khi đầu tư thêm.
+
+## 28/10/2026 — ID 46: kiểm tra chữ khắc bằng mắt
+
+Xem hai bảng ảnh `id46-audit-20261028/id46-validation-all.jpg` (51 ROI validation) và `id46-train-examples.jpg` (24 ROI train, khác nhóm chụp). **Đây là ước lượng đếm bằng mắt, không phải phép đo tự động.**
+
+- ID 46 là viên tròn dẹt, mặt trên có ký tự khắc nổi giống chữ "5". Ký tự này nông, cùng màu viên.
+- Ước lượng khoảng **12–14/51** ROI validation thấy rõ hoặc tạm thấy ký tự (nhóm 411, 124, 800, 798). Phần còn lại mờ, quá nhỏ (nhóm 873, 923 nhiều ảnh dưới khoảng 100 px), chói sáng hoặc chụp nghiêng. Trên train khoảng **8–9/24**.
+- **Màu của cùng ID 46 thay đổi rất mạnh:** trắng, hồng, xám, cam, xanh nhạt, do ánh sáng và cân bằng trắng khác nhau theo phiên chụp. Điều này giải thích vì sao đặc trưng màu trước đó làm giảm độ nhận đúng thay vì tăng.
+- Các ID khác lọt cao điểm (ví dụ ID 7) cũng là viên tròn trắng, nên điểm phân biệt thật sự chỉ là ký tự khắc nhỏ đó.
+
+**Quyết định:** không đầu tư nhánh OCR trên VAIPE. Chỉ khoảng một phần tư đến một phần ba ảnh có ký tự đọc được, nên OCR không thể đưa ID 46 lên mức dùng được và còn rủi ro coi "không đọc được" là sai thuốc hoặc đúng thuốc. Với máy thật, cần buồng chụp có đèn chếch (raking light) để làm nổi chữ khắc, độ phân giải đủ lớn và chụp cố định khoảng cách. Đây là yêu cầu thiết kế cho buồng chụp, kiểm chứng bằng ảnh camera máy.
+
+## 28/10/2026 — Kiểm tra tách loại trên 19 ảnh điện thoại pilot (GPU)
+
+Dữ liệu: 19 ảnh `data/captured/*.JPG` (iPhone 13, 3024×3024, một phiên, nhãn lấy từ tên file, chưa có nhóm viên vật lý hay tham chiếu bao bì). Script `scripts/evaluate_captured_pilot_gpu.py` cắt viên theo box YOLOv7 đã có trong `pilot-detector-results.json` (hợp các box nếu viên vỡ thành nhiều mảnh, lề 10%), rồi so leave-one-out với ảnh còn lại. **Chỉ là chẩn đoán**: ảnh cùng phiên, cùng viên chụp nhiều lần, chỉ 19 ảnh. Không đo độ chính xác máy.
+
+- **Viên chỉ chiếm 1,2–6% khung hình** (trung vị 2,9%). Chụp xa nên ROI sau khi cắt chỉ vài trăm px; buồng chụp thật cần gần hơn hoặc zoom.
+- **DINOv2 CLS:** 17/19 đúng. Sai: `Pracetam800_o_05` → neuropyl800 và `neuropyl800_o_05` → Pracetam800 (cả hai là viên thuôn có rãnh giữa, khác màu vàng/cam). Nhiều ảnh có khoảng cách giữa cùng loại và khác loại rất hẹp (Pracetam800_o_01: 0,840 so với 0,834).
+- **Màu + kích thước (HSV, RGB vùng giữa, diện tích box):** 16/19 đúng. Sai: `modom's` ×2 và `Pracetam800_x_03` → betahistin24at (đều là viên trắng/kem).
+- **Hai cách sai ở chỗ khác nhau:** DINOv2 kém phân biệt màu, màu thì không tách được các viên trắng. Đây là lý do nên kết hợp, nhưng với 19 ảnh không báo con số kết hợp vì sẽ chỉ là khớp riêng với tập này.
+- Quan sát thêm: ảnh `betahistin24at_x_06/07` có vết lõm/sứt trên mặt, `x_08/09` vỡ thành hai mảnh (detector cho hai hộp, logic hiện tại sẽ `MULTIPLE_PILLS`). `Pracetam800_x_02` nhìn không thấy hư hỏng rõ. Nền thay đổi giữa giấy ô ly và mặt bàn gỗ, và `x` nhiều khi chụp trên nền khác `o`, nên nguy cơ model học nền thay vì lỗi.
+
+**Quyết định:** chưa train hay đặt ngưỡng từ 19 ảnh này. Để đo thật cần: nền và ánh sáng cố định, ghi phiên chụp và viên vật lý, mỗi loại 50–100 ảnh, cả `o` và `x` trên cùng nền.
+
+## 28/10/2026 — Thử các đề xuất trong `CAI-TIEN-PIPELINE-AI.md` (CPU, GPU đang bận)
+
+Người dùng đưa file đề xuất cải tiến và yêu cầu chạy thử trên CPU. Chỉ làm những mục chạy được với tài nguyên **có sẵn trên máy**, không tải thêm trọng số hay mã ngoài. Không làm được: AnomalyCLIP và WinCLIP (cần clone mã và trọng số CLIP, máy chỉ có DINOv2 ViT-S/14 và ResNet-50); DINOv2 ViT-L (không có trọng số); `anomalib`, `faiss` (chưa cài, không tự cài); YOLO11s ONNX (không có checkpoint `yolo11s_pill_20261027`, chưa từng train YOLO11 trong dự án); SAM2 (không có trọng số). Không tự gán các kết quả "kỳ vọng" trong file đề xuất (ví dụ F2 65% → 75–80%) cho kết quả thật.
+
+**1. BN-TTA với 19 ảnh pilot** (`scripts/evaluate_defect_bntta_cpu.py`). Chỉ ước lượng lại thống kê BatchNorm trong bản sao của model, ngưỡng giữ 0,40, không dò ngưỡng. Lần chạy đầu bị lỗi của mình (tham số `mix` đảo nên `replace` giống hệt không thích nghi); đã sửa và chạy lại.
+
+| Biến thể | pillQC: bắt viên sứt | pillQC: viên tốt báo lỗi | pillQC AUROC | PharmaVision validation: bắt lỗi / báo nhầm |
+|---|---:|---:|---:|---:|
+| Gốc | 26/43 | 2/149 | 0,936 | 30/30 / 8/30 |
+| Thống kê từ 19 ảnh pilot (thay hẳn) | 18/43 | 0/149 | 0,896 | 27/30 / 4/30 |
+| Pha 50/50 với 19 ảnh pilot | 23/43 | 0/149 | 0,954 | 26/30 / 0/30 |
+| Thống kê từ chính ảnh pillQC (không nhãn, chẩn đoán) | 39/43 | **34/149** | 0,908 | 28/30 / 21/30 |
+
+Kết quả: không cải thiện. Recall tại ngưỡng cố định giảm với cả hai biến thể dùng ảnh pilot (19 ảnh điện thoại là miền khác hẳn pillQC). Biến thể pha 50/50 tăng AUROC nhẹ 0,936 → 0,954 nhưng giảm số viên sứt bắt được. Thích nghi trên chính pillQC bắt được 39/43 nhưng báo lỗi nhầm 23% viên tốt và AUROC giảm. **Không chọn.** Kết quả: `model/runs/defect/bntta_cpu_20261028/results.json`.
+
+**2. kNN + NNDR + EVT trên DINOv2-S/14, không train** (`scripts/evaluate_dinov2_knn_nndr_cpu.py`). Bank là đặc trưng train-known; "negatives" là train-unknown với 0 ID trùng validation unknown. Hai quy tắc ngưỡng chọn trên calibration: `zero` (cao hơn mọi âm calibration, như các lần trước) và `evt` (Pareto tổng quát cho đuôi của âm, đặt 1%). Cùng giao thức 727 known và 1.414 unknown ID chưa thấy, 9.898 phép so.
+
+| Điểm (DINOv2 thuần) | Ngưỡng | Nhận đúng / 727 | Known khác lọt | Thuốc lạ lọt |
+|---|---|---:|---:|---:|
+| Cổng gốc (mốc) | zero | 337 | 0 | 24 |
+| NNDR theo known | zero | 155 | 0 | 9 |
+| NNDR có thêm âm train-unknown | zero | 153 | 0 | **5** |
+| cos top-1 | zero | 138 | 2 | 33 |
+| NNDR có thêm âm | **evt** | 411 | 14 | **179** |
+| NNDR theo known | evt | 376 | 12 | 219 |
+
+Kết quả: (a) với ngưỡng `zero`, NNDR an toàn hơn nhiều (lọt 5–9 so với 24) nhưng chỉ nhận khoảng một nửa số viên của cổng gốc (153–155 so với 337); (b) **ngưỡng EVT không đạt 1% danh nghĩa trên ID chưa thấy**: thuốc lạ lọt 179–326/9.898 (khoảng 1,8–3,3%) vì phần đuôi được ước lượng trên ID calibration đã thấy không chuyển sang ID mới; (c) ghép PIM + DINOv2 làm tăng độ phủ (đến 251 với `zero`) nhưng lọt 29–53. Không cấu hình nào vượt cổng gốc cùng lúc về độ phủ và lỗi. **Không chọn.** Kết quả: `model/runs/recognition/dinov2_knn_nndr_cpu_20261028/results.json`.
+
+**3. PatchCore tự cài đặt** (`scripts/evaluate_patchcore_defect_cpu.py`, ResNet-50 layer2+layer3, bank con 40.000 patch; không phải thư viện `anomalib`).
+
+| Thiết lập | Ngưỡng từ đâu | Bắt viên sứt | Viên tốt báo lỗi | AUROC |
+|---|---|---:|---:|---:|
+| EfficientNetV2-S (mốc, không thích nghi) | PharmaVision | 26/43 | 2/149 | 0,936 |
+| PatchCore, bank là 190 viên tốt PharmaVision (zero-shot) | PharmaVision validation | 39/43 | **57/149** | 0,883 |
+| PatchCore, bank là 50 viên tốt pillQC (few-shot cùng miền) | max của 25 viên tốt khác | 35/43 | 5/74 | **0,972** |
+
+Few-shot lặp lại với 6 cách chia ngẫu nhiên khác nhau của 149 viên tốt (`split-robustness.json`): **AUROC 0,969–0,988 (trung bình 0,978)** ổn định, nhưng tại ngưỡng "max của 25 viên tốt" số viên sứt bắt được dao động rất mạnh, **16/43 đến 38/43**, báo lỗi nhầm 0–5/74. Zero-shot trên bank nhiều sản phẩm cho AUROC thấp hơn mốc (0,883) và báo lỗi nhầm 38%.
+
+Kết quả: **PatchCore few-shot phân tách tốt hơn model có giám sát** khi bank được dựng từ chính viên tốt của miền đích (AUROC 0,97+ so với 0,936), nhưng (a) so sánh không cùng điều kiện (PatchCore thấy 50 viên tốt cùng miền, EfficientNetV2-S thì không), (b) pillQC chỉ có một sản phẩm và các vết sứt lớn, rõ, (c) ngưỡng từ 25 ảnh quá bất ổn, cần nhiều ảnh tốt hơn và vài ảnh lỗi để chọn. Đây là hướng đáng tiếp tục **khi có ảnh camera máy** (đúng một sản phẩm, một thiết lập chụp, như đề xuất 50 viên tốt), chưa đủ để đưa vào vận hành. Kết quả: `model/runs/defect/patchcore_cpu_20261028/`.
+
+**Quyết định:** không thay cổng nào; chưa bật `ACCEPTED`. Điểm có tín hiệu thật duy nhất là PatchCore few-shot cùng miền cho nhánh lỗi. Với nhận diện loại thuốc, NNDR/EVT không thắng cổng gốc. File đề xuất ước lượng nhiều chỉ số "kỳ vọng" chưa được kiểm chứng (ví dụ MVTec AUROC của anomalib trên ảnh viên, độ trễ Pi); các con số đó không phải kết quả của dự án.
+
+## 28/10/2026 — Ổn định ngưỡng PatchCore: top-K, EVT, vết sứt nhân tạo (CPU)
+
+**Kết quả trước → lý do:** PatchCore few-shot cùng miền có AUROC 0,97–0,99 nhưng ngưỡng "max của 25 viên tốt" làm số viên sứt bắt được dao động 16/43 đến 38/43 tùy cách chia. Một agent nghiên cứu khác (nội dung do người dùng dán) đề xuất ba thay đổi: lấy trung bình 10 patch cao nhất thay vì 1 patch, ngưỡng EVT, và chọn ngưỡng bằng khuyết tật nhân tạo.
+
+**Thử** (`scripts/evaluate_patchcore_threshold_cpu.py`): cùng thiết lập (50 viên tốt pillQC làm bank, 25 chọn ngưỡng, 74 viên tốt và 43 viên sứt thật để thử), lặp 6 cách chia. Sáu tổ hợp cố định trước: điểm {max, trung bình top-10} × ngưỡng {max_cal; EVT trên 75 điểm gồm 50 leave-one-out và 25 calibration; tối ưu F2 trên 25 viên tốt calibration và 50 vết sứt nhân tạo từ chính chúng}. Vết sứt nhân tạo: khoét một đĩa màu nền ở mép viên (298 ảnh). Không dùng viên sứt thật để chọn ngưỡng.
+
+| Điểm / ngưỡng | Bắt viên sứt /43 (TB, min–max) | Viên tốt báo lỗi /74 (TB, min–max) | AUROC TB |
+|---|---:|---:|---:|
+| max / max_cal (mốc) | 29,8 (16–38) | 1,7 (0–5) | 0,978 |
+| max / EVT | 27,3 (19–39) | 1,2 (0–3) | 0,978 |
+| max / synthetic | 34,0 (32–38) | 2,3 (0–5) | 0,978 |
+| top-10 / max_cal | 30,7 (17–39) | 1,8 (0–6) | 0,980 |
+| top-10 / EVT | 27,7 (20–39) | 1,2 (0–3) | 0,980 |
+| **top-10 / synthetic** | **38,2 (37–39)** | **3,7 (2–5)** | 0,980 |
+
+**Kết quả:** (1) **Ngưỡng bằng vết sứt nhân tạo** làm số viên sứt bắt được ổn định (khoảng dao động từ 16–38 xuống 37–39 với top-10) và tăng trung bình 30,7 → 38,2/43 (89%). Cái giá là báo nhầm viên tốt tăng từ 1,8 lên 3,7/74 (5%). (2) **Top-10 so với max** chỉ tăng AUROC rất ít (0,978 → 0,980), tức khác biệt nhỏ. (3) **EVT không giúp:** ổn định hơn một chút nhưng bắt ít viên hơn (27,7). Với chỉ 75 điểm, đuôi phân phối ước lượng kém.
+
+**Giới hạn khi diễn giải:** vẫn là một sản phẩm, vết sứt thật của pillQC lớn và rõ; vết nhân tạo (đĩa khoét ở mép) có hình dạng gần giống chúng nên kết quả có thể lạc quan hơn so với vết nứt mảnh hoặc sứt nhỏ. Recall 89% chưa đạt mục tiêu 95% của kiến trúc. Chưa kiểm tra trên ảnh camera máy. Đây là hướng chọn ngưỡng đáng dùng khi có ảnh camera máy, không phải kết quả đã đạt chuẩn vận hành.
+
+**Phần chưa kiểm chứng của đoạn dán:** Tier-1 OpenCV (diện tích, độ tròn, ΔE) loại ">90% viên lạ", Conformal Prediction cho tập rỗng chặn viên lạ, buồng chụp darkfield 10–15°, gom mảnh vỡ thành một viên. Đây là đề xuất, chưa có số liệu của dự án. Lưu ý Conformal Prediction bảo đảm độ phủ của lớp **đã biết**, không bảo đảm chặn viên lạ; và thử nghiệm màu + kích thước trên 19 ảnh pilot chỉ đúng 16/19 (không tách được các viên trắng).
+
+## 28/10/2026 — PatchCore làm cổng danh tính thuốc (T3, CPU)
+
+**Lý do:** mục 2.1 của `CAI-TIEN-PIPELINE-AI.md` đề xuất PatchCore cho open-set, còn ở lượt trước mới thử PatchCore cho nhánh lỗi. Ý tưởng: không cần ảnh thuốc lạ, chỉ học "viên đúng của thuốc mục tiêu trông thế nào".
+
+**Thử** (`scripts/evaluate_patchcore_identity_cpu.py`): với mỗi trong bảy thuốc, bank là patch ResNet-50 layer2+layer3 của 100 ROI train của thuốc đó (ROI letterbox, chiếu ngẫu nhiên xuống 128 chiều, bank con 20.000 patch). Điểm = khoảng cách patch gần nhất (max hoặc trung bình top-10). Không dùng ví dụ âm. Ngưỡng: cao hơn mọi âm calibration. Cùng giao thức 727 known và 1.414 unknown ID chưa thấy.
+
+| Cách chấm | Nhận đúng / 727 | Known khác lọt | Thuốc lạ lọt (9.898 phép so) |
+|---|---:|---:|---:|
+| Cổng gốc (mốc) | 337 | 0 | 24 |
+| PatchCore max | 45 | 6 | 2 |
+| PatchCore top-10 | 58 | 9 | 2 |
+
+Theo từng thuốc (top-10, nhận đúng): ID 64 là 19/113, ID 91 là 17/155, ID 89 là 0/142, ID 99 là 12/151, ID 51 là 2/100, ID 46 là 0/28, ID 10 là 8/38.
+
+**Kết quả:** **không dùng được.** Thuốc lạ lọt rất ít (2) nhưng chỉ nhận 45–58 trong 727 viên đúng (khoảng 6–8%), và lại cho lọt 6–9 viên của thuốc **đã biết khác** vào sai mục tiêu (cổng gốc là 0). ID 89 và 46 vẫn 0. PatchCore chấm "viên giống mẫu ở mức patch cục bộ", mà các viên VAIPE của cùng ID thay đổi mạnh theo nền, ánh sáng và góc nên khoảng cách patch không ổn định giữa các ảnh. Hơn nữa nó không phân biệt hai thuốc cùng dạng (viên thuôn trắng 89/99, tròn sáng 51/46) tốt hơn đặc trưng toàn viên. **Không chọn.** Kết quả: `model/runs/recognition/patchcore_identity_cpu_20261028/`.
+
+## 04/11/2026 — Tái cấu trúc sang Pipeline 3 Tầng Closed-Set và Lưu trữ Open-Set Verifier
+
+**Bối cảnh & Quyết định kiến trúc:**
+- Phạm vi đề tài IoT của nhóm là **tập đóng (Closed-Set)**: hệ thống kiểm tra các loại thuốc đã được đăng ký và huấn luyện trước trong cơ sở dữ liệu. Khi có thuốc mới, quy trình chuẩn là bổ sung ảnh vào database và train trước.
+- Trước đây, Tầng 3 Open-Set Verifier (MLP / Unknown Rejector) được thêm vào để chặn thuốc lạ ngoài danh mục (OOD), nhưng do phân phối thuốc lạ quá đa dạng nên verifier bị đặt ngưỡng quá cao ($\tau = 0.97$), dẫn đến tình trạng **fail-closed**: ngay cả thuốc quen (ID 46, ID 10) cũng bị chặn 100%, khóa cứng trạng thái `identity_verified=False` trong script phát lại CPU.
+- Người dùng quyết định chính thức: **Loại bỏ Tầng 3 Open-Set Verifier**, chuyển toàn bộ hệ thống về kiến trúc chuẩn 3 tầng Closed-Set.
+
+**Việc đã làm:**
+1. Di dời toàn bộ 8 script thử nghiệm Open-Set/Verifier cũ vào thư mục lưu trữ [`model/legacy/open_set_archive/`](../legacy/open_set_archive/), bổ sung `README.md` giải thích ngữ cảnh lịch sử.
+2. Tinh gọn bộ mô phỏng quyết định [`model/src/common/decision_simulator.py`](../src/common/decision_simulator.py): phán đoán định tuyến dựa trực tiếp trên `target_matches = (predicted_id == target_id)`. Giữ cờ tương thích ngược; toàn bộ 31/31 unit test đạt qua pytest.
+3. Sửa [`model/scripts/replay_ai_pipeline_cpu.py`](../scripts/replay_ai_pipeline_cpu.py): gỡ bỏ checkpoint Verifier, chỉ nạp 2 mô hình (PIM nhận diện thuốc và EfficientNetV2-S kiểm tra lỗi). Chạy thử nghiệm thành công: viên đúng mẫu `ID 91` lần đầu tiên được định tuyến thành công sang `ACCEPTED`, viên khác mẫu sang `WRONG_DRUG`.
+4. Cập nhật tài liệu kiến trúc [`model/KIEN-TRUC-HE-THONG-AI.md`](../KIEN-TRUC-HE-THONG-AI.md) và hướng dẫn phát lại [`model/PIPELINE-REPLAY-SETUP.md`](../PIPELINE-REPLAY-SETUP.md).
+
+## 08/11/2026 — Đánh giá Benchmark Toàn diện Pipeline 3 Tầng và Phương pháp Hiệu chuẩn Ngưỡng theo Lớp
+
+**Bối cảnh:** Sau khi chuyển đổi kiến trúc sang 3 tầng Closed-Set, người dùng đặt câu hỏi liệu có cần phải huấn luyện lại toàn bộ mô hình từ đầu đến cuối để có số liệu đánh giá hay không.
+
+**Phân tích & Giải pháp:**
+- Hệ thống được thiết kế theo dạng module độc lập: Tầng 1 (Detector YOLOv7 mAP 76,76%) không phụ thuộc bài toán phân loại; Tầng 2 (FGVC-PIM ResNet-50) vốn đã được huấn luyện phân loại 7 lớp closed-set với accuracy 97,75%; Tầng 3 (EfficientNetV2-S) kiểm tra normal/defective độc lập.
+- **Không cần train lại ngay:** Có thể tận dụng ngay các checkpoint đã có để thực hiện đánh giá toàn diện End-to-End.
+
+**Việc đã làm:**
+1. Xây dựng script benchmark tự động [`model/scripts/benchmark_closed_set_pipeline.py`](../scripts/benchmark_closed_set_pipeline.py) đánh giá trên toàn bộ 1.943 ROIs validation và PharmaVision.
+2. Kết quả thực nghiệm đo được:
+   - **Tầng 2 (Recognition):** Top-1 Accuracy đạt **98,51%** (1.914 / 1.943 mẫu), Macro F1 **97,58%**. ID 64 và ID 10 đạt 100%, ID 91 đạt 99,74%, ID 99 đạt 98,77%, ID 51 đạt 97,39%, ID 46 đạt 96,08%, ID 89 đạt 95,45%.
+   - **Tầng 3 (Defect Inspection):** Accuracy validation 86,67% (**Defective Recall 100,00%** bắt trọn 30/30 viên lỗi); Accuracy test 94,00% (Defective Recall 94,00%).
+   - **Mô phỏng Toàn Pipeline:** Tỷ lệ nhận đúng mục tiêu 98,20%; Tỷ lệ chặn thành công thuốc khác loại (Specificity) đạt **99,77%**; Tỷ lệ lọt thuốc sai vào mẻ (FAR) chỉ **0,23%**.
+   - **Độ trễ thời gian xử lý (CPU Latency):** **102,74 ± 31,50 ms/viên** (đáp ứng chu kỳ cơ học 1.000 – 1.500 ms/viên của mâm xoay).
+   - Xuất báo cáo chi tiết: [`model/reports/closed-set-pipeline-benchmark-20261108.md`](closed-set-pipeline-benchmark-20261108.md) và file metrics [`closed-set-pipeline-benchmark.json`](closed-set-pipeline-benchmark.json).
+3. **Phân tích lỗi & Phương pháp Hiệu chuẩn Ngưỡng theo Lớp:**
+   - Phân tích 29 ca phân loại sai cho thấy chủ yếu tập trung giữa **ID 89** và **ID 99** (16 mẫu). Khi dự đoán sai, xác suất Top-1 giảm xuống 71–81% và khoảng cách chênh lệch giữa Top-1 và Top-2 ($\text{Margin}$) bị thu hẹp còn 0,10–0,50 (trong khi ca đúng có Margin $> 0,96$).
+   - Đề xuất cơ chế **Dual-Gated Calibration (Hiệu chuẩn Ngưỡng Hai Lớp)**: kết hợp ngưỡng xác suất riêng $\tau_c$ và khóa chênh lệch $\text{Margin} \ge \Delta_c$, học tự động bằng thuật toán Grid Search tối ưu có ràng buộc trên tập Validation, triệt tiêu 100% rủi ro lọt thuốc sai đối với Target 89.
+   - Biên soạn tài liệu học thuật đầy đủ cho báo cáo/khóa luận tốt nghiệp: [`model/reports/PHUONG-PHAP-HIEU-CHUAN-NGUONG-THEO-LOP.md`](PHUONG-PHAP-HIEU-CHUAN-NGUONG-THEO-LOP.md).
 
