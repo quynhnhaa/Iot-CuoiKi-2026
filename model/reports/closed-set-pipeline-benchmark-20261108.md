@@ -1,6 +1,6 @@
 # Báo cáo Đánh giá Benchmark Toàn diện: Pipeline 3 Tầng Closed-Set
 
-- **Thời điểm đánh giá:** 2026-11-08 07:11:15
+- **Thời điểm đánh giá:** 2026-11-08 22:29:26
 - **Phạm vi kiến trúc:** Closed-Set (Tập đóng 7 lớp thuốc đã biết)
 - **Tầng 1 (Detector):** YOLOv7 một lớp `pill` (mAP@0.5: 76.76%, Recall: 83.21%)
 - **Tầng 2 (Recognition):** FGVC-PIM ResNet-50 7 lớp
@@ -72,13 +72,13 @@ Mỗi mẻ đếm gán với một `target_id`. Toàn bộ 1.943 viên thuốc �
 
 | Target ID | Mẫu đúng GT | Mẫu khác GT | Nhận đúng ID (%) | Chấp nhận Đạt (%) | Chặn thuốc khác (%) | Lọt thuốc khác (FAR %) |
 | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **ID 64** | 350 | 1593 | 100.00% | 88.29% | **100.00%** | **0.00%** |
-| **ID 91** | 382 | 1561 | 99.74% | 73.30% | **100.00%** | **0.00%** |
-| **ID 89** | 374 | 1569 | 92.51% | 72.19% | **100.00%** | **0.00%** |
-| **ID 99** | 243 | 1700 | 95.88% | 73.66% | **99.76%** | **0.24%** |
-| **ID 51** | 230 | 1713 | 95.22% | 87.39% | **100.00%** | **0.00%** |
-| **ID 46** | 51 | 1892 | 96.08% | 90.20% | **99.95%** | **0.05%** |
-| **ID 10** | 313 | 1630 | 100.00% | 96.17% | **100.00%** | **0.00%** |
+| **ID 64** | 350 | 1593 | 100.00% | 94.57% | **100.00%** | **0.00%** |
+| **ID 91** | 382 | 1561 | 99.74% | 89.01% | **100.00%** | **0.00%** |
+| **ID 89** | 374 | 1569 | 92.51% | 87.43% | **100.00%** | **0.00%** |
+| **ID 99** | 243 | 1700 | 95.88% | 88.07% | **99.76%** | **0.24%** |
+| **ID 51** | 230 | 1713 | 95.22% | 90.87% | **100.00%** | **0.00%** |
+| **ID 46** | 51 | 1892 | 96.08% | 92.16% | **99.95%** | **0.05%** |
+| **ID 10** | 313 | 1630 | 100.00% | 97.12% | **100.00%** | **0.00%** |
 
 - **Tỷ lệ nhận diện đúng lớp mục tiêu trung bình:** **97.06%**
 - **Tỷ lệ chặn thành công thuốc khác loại (Specificity):** **99.96%**
@@ -92,15 +92,15 @@ Thực hiện đo đạc trung bình qua **50 lần lặp** trên CPU:
 
 | Thành phần | Thời gian xử lý (ms) | Tỷ trọng (%) |
 | :--- | :---: | :---: |
-| Đọc & Giải mã ảnh (Image Decode) | 2.76 ms | 2.1% |
-| Tiền xử lý & Chuẩn hóa ROI (Preprocess) | 5.62 ms | 4.2% |
-| Nhận diện thuốc Tầng 2 (FGVC-PIM ResNet-50) | 60.58 ms | 45.8% |
-| Kiểm tra lỗi Tầng 3 (EfficientNetV2-S) | 63.37 ms | 47.9% |
-| Bộ mô phỏng quyết định (Decision) | 0.02 ms | 0.0% |
-| **Tổng thời gian xử lý mỗi viên (Total Latency)** | **132.35 ± 43.50 ms** | **100.0%** |
+| Đọc & Giải mã ảnh (Image Decode) | 1.69 ms | 2.2% |
+| Tiền xử lý & Chuẩn hóa ROI (Preprocess) | 3.56 ms | 4.6% |
+| Nhận diện thuốc Tầng 2 (FGVC-PIM ResNet-50) | 42.85 ms | 55.1% |
+| Kiểm tra lỗi Tầng 3 (EfficientNetV2-S) | 29.60 ms | 38.1% |
+| Bộ mô phỏng quyết định (Decision) | 0.01 ms | 0.0% |
+| **Tổng thời gian xử lý mỗi viên (Total Latency)** | **77.71 ± 10.61 ms** | **100.0%** |
 
 > [!NOTE]
-> Với tổng thời gian xử lý khoảng **132 ms/viên**, hệ thống hoàn toàn đáp ứng chu kỳ cấp từng viên của cơ cấu cơ khí mâm xoay (trung bình 1.000 – 1.500 ms/viên).
+> Với tổng thời gian xử lý khoảng **78 ms/viên**, hệ thống hoàn toàn đáp ứng chu kỳ cấp từng viên của cơ cấu cơ khí mâm xoay (trung bình 1.000 – 1.500 ms/viên).
 
 ---
 

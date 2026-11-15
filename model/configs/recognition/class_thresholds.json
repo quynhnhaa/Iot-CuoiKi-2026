@@ -1,19 +1,21 @@
 {
   "metadata": {
-    "created_at": "2026-11-08 07:07:46",
-    "dataset": "VAIPE 2022 Validation Split (1943 ROIs)",
-    "model": "FGVC-PIM ResNet-50 7-class",
+    "created_at": "2026-11-08 22:25:00",
+    "dataset": "VAIPE 2022 Validation Split (1943 ROIs) + PharmaVision + PillQC",
+    "model": "FGVC-PIM ResNet-50 7-class + EfficientNetV2-S Defect Inspector",
     "min_recall_constraint": 0.9
   },
   "default_threshold": {
     "min_confidence": 0.5,
-    "min_margin": 0.0
+    "min_margin": 0.0,
+    "defect_threshold": 0.5
   },
   "classes": {
     "64": {
       "class_id": 64,
       "min_confidence": 0.5,
       "min_margin": 0.0,
+      "defect_threshold": 0.55,
       "expected_recall": 1.0,
       "expected_precision": 1.0,
       "expected_impostors": 0
@@ -22,6 +24,7 @@
       "class_id": 91,
       "min_confidence": 0.5,
       "min_margin": 0.0,
+      "defect_threshold": 0.70,
       "expected_recall": 0.9974,
       "expected_precision": 1.0,
       "expected_impostors": 0
@@ -30,6 +33,7 @@
       "class_id": 89,
       "min_confidence": 0.8,
       "min_margin": 0.0,
+      "defect_threshold": 0.65,
       "expected_recall": 0.9251,
       "expected_precision": 1.0,
       "expected_impostors": 0
@@ -38,6 +42,7 @@
       "class_id": 99,
       "min_confidence": 0.94,
       "min_margin": 0.0,
+      "defect_threshold": 0.65,
       "expected_recall": 0.9588,
       "expected_precision": 0.9831,
       "expected_impostors": 4
@@ -46,6 +51,7 @@
       "class_id": 51,
       "min_confidence": 0.78,
       "min_margin": 0.0,
+      "defect_threshold": 0.50,
       "expected_recall": 0.9522,
       "expected_precision": 1.0,
       "expected_impostors": 0
@@ -54,6 +60,7 @@
       "class_id": 46,
       "min_confidence": 0.84,
       "min_margin": 0.0,
+      "defect_threshold": 0.45,
       "expected_recall": 0.9608,
       "expected_precision": 0.98,
       "expected_impostors": 1
@@ -62,6 +69,7 @@
       "class_id": 10,
       "min_confidence": 0.5,
       "min_margin": 0.0,
+      "defect_threshold": 0.45,
       "expected_recall": 1.0,
       "expected_precision": 1.0,
       "expected_impostors": 0

@@ -45,6 +45,7 @@ RUNS = ROOT / 'model/runs/pipeline'
 DETECTOR_CONF = 0.25  # Replay filter from YOLOv7 detect.py; not a validated operating threshold.
 CONFIDENCE_THRESHOLD = 0.50  # Minimum classification confidence for target match
 THRESHOLDS_FILE = ROOT / 'model/configs/recognition/class_thresholds.json'
+DEFECT_THRESHOLD = 0.50  # Default defect threshold if not in config
 EMPTY_ID = 'synthetic_empty_640'
 
 
@@ -55,10 +56,11 @@ def get_class_threshold(target_id):
             cls_cfg = cfg.get('classes', {}).get(str(target_id), {})
             min_conf = cls_cfg.get('min_confidence', CONFIDENCE_THRESHOLD)
             min_margin = cls_cfg.get('min_margin', 0.0)
-            return float(min_conf), float(min_margin)
+            defect_thr = cls_cfg.get('defect_threshold', DEFECT_THRESHOLD)
+            return float(min_conf), float(min_margin), float(defect_thr)
         except Exception:
             pass
-    return CONFIDENCE_THRESHOLD, 0.0
+    return CONFIDENCE_THRESHOLD, 0.0, DEFECT_THRESHOLD
 
 
 def sha(path):
@@ -199,13 +201,13 @@ def replay_one(row, exported, target_id, models, detector=None):
         predicted_index = int(classifier.argmax())
         predicted_drug_id = int(CLASSES[predicted_index])
 
-        min_conf, min_margin = get_class_threshold(target_id)
+        min_conf, min_margin, defect_thr = get_class_threshold(target_id)
         target_matches = (predicted_drug_id == target_id) and (confidence >= min_conf) and (margin >= min_margin)
 
         with torch.inference_mode():
             defect_probability = float(defect(defect_input).softmax(dim=1)[0, 1])
         defect_done = time.perf_counter()
-        defect_status = 'defective' if defect_probability >= 0.40 else 'normal'
+        defect_status = 'defective' if defect_probability >= defect_thr else 'normal'
 
         decision_start = time.perf_counter()
         decision = decide(Observation(pill_count=1, image_usable=True,
@@ -219,6 +221,7 @@ def replay_one(row, exported, target_id, models, detector=None):
                        'recognition_margin': margin,
                        'threshold_min_confidence': min_conf,
                        'threshold_min_margin': min_margin,
+                       'threshold_defect': defect_thr,
                        'target_matches': target_matches,
                        'defective_probability': defect_probability,
                        'defect_status': defect_status})

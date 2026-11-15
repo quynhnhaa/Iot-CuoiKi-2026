@@ -1,0 +1,515 @@
+{
+  "status": "diagnostic_only",
+  "source": "phone photos, not machine camera",
+  "threshold": 0.25,
+  "checkpoint_sha256": "b57bdcb6aca39e2d97738da7302b3618dbdf4b77ed3cb90a5ca3bee531509d0c",
+  "images": 19,
+  "count_routes": {
+    "one": 17,
+    "multiple": 2
+  },
+  "filename_label_routes": {
+    "Haxium40/normal": {
+      "one": 2
+    },
+    "Pracetam800/defective": {
+      "one": 2
+    },
+    "Pracetam800/normal": {
+      "one": 2
+    },
+    "betahistin24at/defective": {
+      "one": 2,
+      "multiple": 2
+    },
+    "betahistin24at/normal": {
+      "one": 4
+    },
+    "modom's/normal": {
+      "one": 2
+    },
+    "neuropyl800/normal": {
+      "one": 3
+    }
+  },
+  "records": [
+    {
+      "image_path": "data/captured/Haxium40_o_01.JPG",
+      "filename_drug_name": "Haxium40",
+      "filename_condition": "normal",
+      "source_sha256": "ff9722adc41b478bd580e304755f79a6c57648a0c3cd2a9f9ecfa85482a44d7e",
+      "detected_count": 1,
+      "detections": [
+        {
+          "category_id": 0,
+          "bbox": [
+            1643.0,
+            1227.0,
+            454.0,
+            514.0
+          ],
+          "score": 0.8954021334648132
+        }
+      ],
+      "timing_ms": {
+        "decode": 70.1575088314712,
+        "preprocess_inference_nms": 240.67943403497338,
+        "total": 310.8369428664446
+      }
+    },
+    {
+      "image_path": "data/captured/Haxium40_o_02.JPG",
+      "filename_drug_name": "Haxium40",
+      "filename_condition": "normal",
+      "source_sha256": "b90f37323bbd60411a734cd514770e55c99ea22d9fdb3bd1019b875bbd053e4c",
+      "detected_count": 1,
+      "detections": [
+        {
+          "category_id": 0,
+          "bbox": [
+            1332.0,
+            1091.0,
+            457.0,
+            607.0
+          ],
+          "score": 0.9109662175178528
+        }
+      ],
+      "timing_ms": {
+        "decode": 49.752450082451105,
+        "preprocess_inference_nms": 174.25356525927782,
+        "total": 224.00601534172893
+      }
+    },
+    {
+      "image_path": "data/captured/Pracetam800_o_01.JPG",
+      "filename_drug_name": "Pracetam800",
+      "filename_condition": "normal",
+      "source_sha256": "bd15310dcaca3ea802425d40b97bd0c72ecec7efd98368363869f38f9e6e36ee",
+      "detected_count": 1,
+      "detections": [
+        {
+          "category_id": 0,
+          "bbox": [
+            1330.0,
+            1155.0,
+            325.0,
+            573.0
+          ],
+          "score": 0.8639209866523743
+        }
+      ],
+      "timing_ms": {
+        "decode": 49.19327888637781,
+        "preprocess_inference_nms": 176.6225602477789,
+        "total": 225.8158391341567
+      }
+    },
+    {
+      "image_path": "data/captured/Pracetam800_o_05.JPG",
+      "filename_drug_name": "Pracetam800",
+      "filename_condition": "normal",
+      "source_sha256": "f0b8feb201509b11d208a6cfa85cb071d4935ddc3e0454d489087cb6bde53168",
+      "detected_count": 1,
+      "detections": [
+        {
+          "category_id": 0,
+          "bbox": [
+            1237.0,
+            1221.0,
+            554.0,
+            575.0
+          ],
+          "score": 0.8511534333229065
+        }
+      ],
+      "timing_ms": {
+        "decode": 51.37538071721792,
+        "preprocess_inference_nms": 178.5728600807488,
+        "total": 229.94824079796672
+      }
+    },
+    {
+      "image_path": "data/captured/Pracetam800_x_02.JPG",
+      "filename_drug_name": "Pracetam800",
+      "filename_condition": "defective",
+      "source_sha256": "9f0643e3c07c5ef1cc342f6d22c90e09a582ed2f35c9366b1d4f11bbab95cc90",
+      "detected_count": 1,
+      "detections": [
+        {
+          "category_id": 0,
+          "bbox": [
+            1041.0,
+            1151.0,
+            880.0,
+            627.0
+          ],
+          "score": 0.9326037764549255
+        }
+      ],
+      "timing_ms": {
+        "decode": 44.736220967024565,
+        "preprocess_inference_nms": 176.55892297625542,
+        "total": 221.29514394327998
+      }
+    },
+    {
+      "image_path": "data/captured/Pracetam800_x_03.JPG",
+      "filename_drug_name": "Pracetam800",
+      "filename_condition": "defective",
+      "source_sha256": "fd7ee65a67e0b8ddfe09f813996d9390fed08abf633008307c880c1d250da397",
+      "detected_count": 1,
+      "detections": [
+        {
+          "category_id": 0,
+          "bbox": [
+            1379.0,
+            1159.0,
+            485.0,
+            843.0
+          ],
+          "score": 0.9204895496368408
+        }
+      ],
+      "timing_ms": {
+        "decode": 40.21714208647609,
+        "preprocess_inference_nms": 177.35941195860505,
+        "total": 217.57655404508114
+      }
+    },
+    {
+      "image_path": "data/captured/betahistin24at_o_01.JPG",
+      "filename_drug_name": "betahistin24at",
+      "filename_condition": "normal",
+      "source_sha256": "805ff16205cc052265d151fc8ed628510c5b2b824fd1887b6729fad4878f00e9",
+      "detected_count": 1,
+      "detections": [
+        {
+          "category_id": 0,
+          "bbox": [
+            1318.0,
+            1334.0,
+            302.0,
+            542.0
+          ],
+          "score": 0.9146910905838013
+        }
+      ],
+      "timing_ms": {
+        "decode": 39.672994054853916,
+        "preprocess_inference_nms": 171.14480584859848,
+        "total": 210.8177999034524
+      }
+    },
+    {
+      "image_path": "data/captured/betahistin24at_o_02.JPG",
+      "filename_drug_name": "betahistin24at",
+      "filename_condition": "normal",
+      "source_sha256": "a1b85f6f9ea67dd1a442d7b856e374ecd49ce912feaeeb824304cdb7e0d3190f",
+      "detected_count": 1,
+      "detections": [
+        {
+          "category_id": 0,
+          "bbox": [
+            1142.0,
+            1050.0,
+            496.0,
+            394.0
+          ],
+          "score": 0.8748117089271545
+        }
+      ],
+      "timing_ms": {
+        "decode": 52.87939915433526,
+        "preprocess_inference_nms": 176.979536190629,
+        "total": 229.85893534496427
+      }
+    },
+    {
+      "image_path": "data/captured/betahistin24at_o_03.JPG",
+      "filename_drug_name": "betahistin24at",
+      "filename_condition": "normal",
+      "source_sha256": "956391239ff64e43d2a019310b027d4d29036cf6d3cd3a44dc1c01fd5b425af1",
+      "detected_count": 1,
+      "detections": [
+        {
+          "category_id": 0,
+          "bbox": [
+            1375.0,
+            1299.0,
+            530.0,
+            331.0
+          ],
+          "score": 0.8841745853424072
+        }
+      ],
+      "timing_ms": {
+        "decode": 45.753044076263905,
+        "preprocess_inference_nms": 206.09610294923186,
+        "total": 251.84914702549577
+      }
+    },
+    {
+      "image_path": "data/captured/betahistin24at_o_05.JPG",
+      "filename_drug_name": "betahistin24at",
+      "filename_condition": "normal",
+      "source_sha256": "c12f182238092018687f1687a224a202f9b3dd972d4a19486e06ddd997c64126",
+      "detected_count": 1,
+      "detections": [
+        {
+          "category_id": 0,
+          "bbox": [
+            1235.0,
+            1358.0,
+            550.0,
+            361.0
+          ],
+          "score": 0.8962594270706177
+        }
+      ],
+      "timing_ms": {
+        "decode": 42.877327650785446,
+        "preprocess_inference_nms": 176.76298413425684,
+        "total": 219.6403117850423
+      }
+    },
+    {
+      "image_path": "data/captured/betahistin24at_x_06.JPG",
+      "filename_drug_name": "betahistin24at",
+      "filename_condition": "defective",
+      "source_sha256": "a7c52651f39caed6d265ed6adac0651a491040d3a9ee0c35f4ab5b8b886a74dd",
+      "detected_count": 1,
+      "detections": [
+        {
+          "category_id": 0,
+          "bbox": [
+            1447.0,
+            1313.0,
+            589.0,
+            325.0
+          ],
+          "score": 0.8985691666603088
+        }
+      ],
+      "timing_ms": {
+        "decode": 38.95858908072114,
+        "preprocess_inference_nms": 178.8507616147399,
+        "total": 217.80935069546103
+      }
+    },
+    {
+      "image_path": "data/captured/betahistin24at_x_07.JPG",
+      "filename_drug_name": "betahistin24at",
+      "filename_condition": "defective",
+      "source_sha256": "f489af67f146490d87a0984fca3ca86b74a3aaefcdb187f69c9dcfc1b6a5d089",
+      "detected_count": 1,
+      "detections": [
+        {
+          "category_id": 0,
+          "bbox": [
+            1264.0,
+            1271.0,
+            569.0,
+            463.0
+          ],
+          "score": 0.8976340293884277
+        }
+      ],
+      "timing_ms": {
+        "decode": 44.60600530728698,
+        "preprocess_inference_nms": 177.90713300928473,
+        "total": 222.5131383165717
+      }
+    },
+    {
+      "image_path": "data/captured/betahistin24at_x_08.JPG",
+      "filename_drug_name": "betahistin24at",
+      "filename_condition": "defective",
+      "source_sha256": "76f5a36f4a4df0b9c76e9739fc4c2b9f5e7318eda1a9a6b0e46866f2145dfc8d",
+      "detected_count": 2,
+      "detections": [
+        {
+          "category_id": 0,
+          "bbox": [
+            1395.0,
+            1243.0,
+            340.0,
+            331.0
+          ],
+          "score": 0.8327209949493408
+        },
+        {
+          "category_id": 0,
+          "bbox": [
+            1405.0,
+            863.0,
+            492.0,
+            623.0
+          ],
+          "score": 0.6228633522987366
+        }
+      ],
+      "timing_ms": {
+        "decode": 44.589600060135126,
+        "preprocess_inference_nms": 177.66634188592434,
+        "total": 222.25594194605947
+      }
+    },
+    {
+      "image_path": "data/captured/betahistin24at_x_09.JPG",
+      "filename_drug_name": "betahistin24at",
+      "filename_condition": "defective",
+      "source_sha256": "ebd88babc3f4d973ac608d13c48642542870441af8388e3d5b55fe6cd3a8215f",
+      "detected_count": 2,
+      "detections": [
+        {
+          "category_id": 0,
+          "bbox": [
+            1456.0,
+            1375.0,
+            393.0,
+            401.0
+          ],
+          "score": 0.8284721970558167
+        },
+        {
+          "category_id": 0,
+          "bbox": [
+            1415.0,
+            917.0,
+            365.0,
+            350.0
+          ],
+          "score": 0.7743836045265198
+        }
+      ],
+      "timing_ms": {
+        "decode": 43.97352319210768,
+        "preprocess_inference_nms": 178.77856362611055,
+        "total": 222.75208681821823
+      }
+    },
+    {
+      "image_path": "data/captured/modom's_o_01.JPG",
+      "filename_drug_name": "modom's",
+      "filename_condition": "normal",
+      "source_sha256": "fd403771587a0615cdcf7c3dafdde3a132d6dc8b3e9b8871750c79925e090aef",
+      "detected_count": 1,
+      "detections": [
+        {
+          "category_id": 0,
+          "bbox": [
+            1279.0,
+            1253.0,
+            336.0,
+            325.0
+          ],
+          "score": 0.8326862454414368
+        }
+      ],
+      "timing_ms": {
+        "decode": 42.8860723040998,
+        "preprocess_inference_nms": 176.47105176001787,
+        "total": 219.35712406411767
+      }
+    },
+    {
+      "image_path": "data/captured/modom's_o_02.JPG",
+      "filename_drug_name": "modom's",
+      "filename_condition": "normal",
+      "source_sha256": "792f10e20a5f7da06bf4ce0dd5b7bf368d5ee0cb7fd03248583aa7943bb7dd02",
+      "detected_count": 1,
+      "detections": [
+        {
+          "category_id": 0,
+          "bbox": [
+            1284.0,
+            1368.0,
+            357.0,
+            345.0
+          ],
+          "score": 0.8559460043907166
+        }
+      ],
+      "timing_ms": {
+        "decode": 44.85308611765504,
+        "preprocess_inference_nms": 176.9616650417447,
+        "total": 221.81475115939975
+      }
+    },
+    {
+      "image_path": "data/captured/neuropyl800_o_01.JPG",
+      "filename_drug_name": "neuropyl800",
+      "filename_condition": "normal",
+      "source_sha256": "9788c95e3fe820fa6f179b882cf1df925b2d15b1825d4715538ce5cef5b010e0",
+      "detected_count": 1,
+      "detections": [
+        {
+          "category_id": 0,
+          "bbox": [
+            1115.0,
+            1209.0,
+            766.0,
+            381.0
+          ],
+          "score": 0.9114634394645691
+        }
+      ],
+      "timing_ms": {
+        "decode": 45.807784888893366,
+        "preprocess_inference_nms": 174.70147321000695,
+        "total": 220.50925809890032
+      }
+    },
+    {
+      "image_path": "data/captured/neuropyl800_o_02.JPG",
+      "filename_drug_name": "neuropyl800",
+      "filename_condition": "normal",
+      "source_sha256": "f1641e450e20d1f7ac7ade829b98d9020b593a3a1bc199dbc6fc30f2ff484993",
+      "detected_count": 1,
+      "detections": [
+        {
+          "category_id": 0,
+          "bbox": [
+            1663.0,
+            1117.0,
+            394.0,
+            746.0
+          ],
+          "score": 0.9014421701431274
+        }
+      ],
+      "timing_ms": {
+        "decode": 41.913211811333895,
+        "preprocess_inference_nms": 174.8255151323974,
+        "total": 216.7387269437313
+      }
+    },
+    {
+      "image_path": "data/captured/neuropyl800_o_05.JPG",
+      "filename_drug_name": "neuropyl800",
+      "filename_condition": "normal",
+      "source_sha256": "2e3a88450745b76c7576f5093943e4dbb0459a48091b0508912643a9e14eb726",
+      "detected_count": 1,
+      "detections": [
+        {
+          "category_id": 0,
+          "bbox": [
+            1096.0,
+            1155.0,
+            563.0,
+            692.0
+          ],
+          "score": 0.9178638458251953
+        }
+      ],
+      "timing_ms": {
+        "decode": 41.75705602392554,
+        "preprocess_inference_nms": 177.77242697775364,
+        "total": 219.52948300167918
+      }
+    }
+  ],
+  "identity_or_defect_accuracy_measured": false,
+  "release_allowed": false
+}

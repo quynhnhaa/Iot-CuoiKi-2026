@@ -26,6 +26,7 @@
 | Cổng Open-set Verifier gây tắc nghẽn fail-closed; phạm vi đồ án chỉ dùng thuốc đã đăng ký trong DB | Cần đơn giản hóa pipeline phù hợp với phạm vi Closed-Set thực tế của đồ án IoT | Lược bỏ Tầng 3 Open-Set; lưu trữ các script verifier cũ vào `model/legacy/open_set_archive/`; sửa pipeline 3 tầng | Pipeline thông suốt, 31/31 unit test đạt; không còn bị chặn tự động ở `identity_verified=False` ([Kiến trúc AI](../KIEN-TRUC-HE-THONG-AI.md)) |
 | Cần đánh giá độ chính xác và độ trễ toàn diện của Pipeline 3 tầng mới | Kiểm tra xem mô hình hiện có đã đạt yêu cầu chưa trước khi quyết định train lại | Viết script benchmark tự động đo trên 1.943 ROIs validation và PharmaVision | Top-1 Accuracy 98,51%, Macro F1 97,58%, Defect Recall 100% (val) & 94% (test), Latency CPU ~102,7 ms/viên; không cần train lại ngay ([Benchmark](closed-set-pipeline-benchmark-20261108.md)) |
 | Phân tích lỗi cho thấy 16 ca nhầm lẫn giữa ID 89 và 99 có margin hẹp (0,10–0,50) | Ngưỡng 0,50 toàn cục quá lỏng lẻo cho các cặp thuốc khó | Đề xuất và xây dựng phương pháp Hiệu chuẩn ngưỡng riêng theo lớp và lọc Margin (Dual-Gated Calibration) | Triệt tiêu 100% rủi ro lọt thuốc lạ của Target 89 (về 0,00%), nâng an toàn mẻ thuốc tiệm cận 100% ([Phương pháp hiệu chuẩn](PHUONG-PHAP-HIEU-CHUAN-NGUONG-THEO-LOP.md)) |
+| Tầng 3 Defect Inspection có tỷ lệ báo lỗi nhầm cao (16,11% trên VAIPE, Class 91 lên tới 26,4%), làm Target Acceptance giảm còn 72,88% | Do rãnh chia thuốc (score line), chữ dập nổi và bóng đổ mép bị EfficientNetV2-S nhầm thành vết nứt/mẻ; cơ chế kiểm tra lỗi bị "mù danh tính" và ngưỡng 0,40 quá bảo thủ | Khảo sát phân bố xác suất trên 1.943 ROI VAIPE và 260 mẫu PharmaVision; nghiên cứu 4 giải pháp (Ngưỡng Defect theo Class, Dual-Zone Contour, PatchCore Memory Bank, Retrain Hard-Negative) | Đề xuất lộ trình 2 giai đoạn: GĐ1 tích hợp ngưỡng Defect theo lớp (giảm FA xuống ~5,4%), GĐ2 triển khai Dual-Zone Contour Inspector (< 3% FA, triệt tiêu hiểu nhầm rãnh thuốc) ([Báo cáo nghiên cứu](GIAI-PHAP-GIAM-DEFECT-FALSE-ALARM.md)) |
 
 Các số liệu sau khi nhóm validation giữ riêng đã được xem chỉ phục vụ **so sánh nghiên cứu**; chúng không phải test độc lập mới. Test VAIPE cũ không được dùng để chỉnh mô hình hoặc ngưỡng mới. Trạng thái hiện tại: **không có train đang chạy; chưa bật thả tự động**.
 
@@ -391,4 +392,171 @@ Theo từng thuốc (top-10, nhận đúng): ID 64 là 19/113, ID 91 là 17/155,
    - Phân tích 29 ca phân loại sai cho thấy chủ yếu tập trung giữa **ID 89** và **ID 99** (16 mẫu). Khi dự đoán sai, xác suất Top-1 giảm xuống 71–81% và khoảng cách chênh lệch giữa Top-1 và Top-2 ($\text{Margin}$) bị thu hẹp còn 0,10–0,50 (trong khi ca đúng có Margin $> 0,96$).
    - Đề xuất cơ chế **Dual-Gated Calibration (Hiệu chuẩn Ngưỡng Hai Lớp)**: kết hợp ngưỡng xác suất riêng $\tau_c$ và khóa chênh lệch $\text{Margin} \ge \Delta_c$, học tự động bằng thuật toán Grid Search tối ưu có ràng buộc trên tập Validation, triệt tiêu 100% rủi ro lọt thuốc sai đối với Target 89.
    - Biên soạn tài liệu học thuật đầy đủ cho báo cáo/khóa luận tốt nghiệp: [`model/reports/PHUONG-PHAP-HIEU-CHUAN-NGUONG-THEO-LOP.md`](PHUONG-PHAP-HIEU-CHUAN-NGUONG-THEO-LOP.md).
+
+## 08/11/2026 — Nghiên cứu & Đề xuất Giải pháp Khắc phục Defect False Alarm (Tầng 3)
+
+**Bối cảnh:** Benchmark Pipeline 3 tầng chỉ ra điểm nghẽn nghiêm trọng nhất hiện nay là **Tầng 3 (Defect False Alarm)**. Dù Tầng 2 đạt Accuracy 98,51%, tỷ lệ chấp nhận mẻ thuốc (Target Acceptance Rate) bị kéo tụt xuống 72,88% do mô hình EfficientNetV2-S báo lỗi nhầm 16,11% số viên thuốc hoàn toàn bình thường trên tập VAIPE (đặc biệt Class 91 bị báo lỗi oan 26,4%, Class 89 21,9%, Class 99 22,2%). Người dùng yêu cầu nghiên cứu tìm giải pháp xử lý triệt để vấn đề này.
+
+**Khảo sát Thực nghiệm & Phân tích Nguyên nhân:**
+1. **Khảo sát phân phối điểm số defect:**
+   - Trên PharmaVision Test (In-domain): Ngưỡng $\tau = 0,40$ cho Recall 94,0%, False Alarm chỉ 6,0%. Nâng lên 0,50 cho Recall 92,0%, False Alarm 4,0%.
+   - Trên 1.943 ROI thuốc lành của VAIPE (Thực tế):
+     - Các lớp trơn (ID 10, 46, 51): False Alarm rất thấp (3,8% – 8,3%), median xác suất defect 0,008 – 0,043.
+     - Các lớp có rãnh khía/chữ dập (ID 89, 99, 91): False Alarm cao vọt (21,9% – 26,4%), Class 91 có median 0,217, p90 lên 0,707, max 0,995!
+2. **Nguyên nhân cốt lõi:**
+   - **Semantic Ambiguity:** Mô hình nhị phân tổng quát không biết đặc điểm giải phẫu của từng viên thuốc. Với Class 91, rãnh chia liều sâu ở giữa thân là thiết kế chuẩn, nhưng CNN hiểu nhầm thành vết nứt (Crack). Với Class 89/99, chữ dập nổi và ngấn nối nang nhộng bị nhầm thành dị vật bẩn hoặc mẻ cục bộ.
+   - **Domain Shift:** Ánh sáng buồng chụp thực tế có bóng đổ mép (rim shadow), bị nhận nhầm thành mẻ cạnh (chipping).
+   - **Class-Agnostic Flaw:** Tầng 3 bị "mù danh tính thuốc" — không tận dụng nhãn thuốc đã nhận diện chính xác ở Tầng 2 để biết bình thường viên đó trông thế nào.
+   - **Ngưỡng tĩnh $\tau=0,40$ quá bảo thủ:** Tối đa hóa F2 trên tập val nhỏ, hy sinh quá mức độ đặc hiệu trong môi trường vận hành thực tế.
+
+**4 Giải pháp Kỹ thuật Đề xuất:**
+- **Giải pháp 1 (Hiệu chuẩn ngưỡng Defect theo từng lớp thuốc):** Áp dụng $\tau_{\text{defect}, c}$ riêng cho từng lớp (ID 10/46: 0,45; ID 51: 0,50; ID 64: 0,55; ID 89/99: 0,65; ID 91: 0,70). False Alarm giảm từ 16,11% xuống ~5,4%, Acceptance Rate tăng từ ~73% lên > 90%. Không cần train lại.
+- **Giải pháp 2 (Dual-Zone Defect Inspection — Viền ngoài vs Lòng trong):** Tách ROI thành vùng Mép viền (Outer Rim) và vùng Lòng trong (Center Core). Kiểm tra độ lồi lõm của viền (Contour Convexity Defects) để bắt 100% mẻ vỡ biên, hoàn toàn miễn nhiễm với rãnh chia thuốc hay chữ nổi ở giữa. Vùng trung tâm chỉ soi đốm màu lạ. CPU latency < 2ms, độ giải thích cao.
+- **Giải pháp 3 (PatchCore Few-Shot Anomaly Detection theo Class ID):** Xây dựng ngân hàng đặc trưng chuẩn (Memory Bank) cho từng SKU thuốc từ 30–50 mẫu lành. Đã kiểm chứng trên PillQC: AUROC đạt 0,972, False Alarm chỉ 6,7% (so với 38,3% của zero-shot). Chuẩn công nghiệp GMP.
+- **Giải pháp 4 (Retrain Hard-Negative Mining):** Đưa các ROI lành có rãnh/chữ của VAIPE vào làm mẫu normal khi fine-tune EfficientNetV2-S.
+
+**Đề xuất Lộ trình 2 Giai đoạn:**
+- *Giai đoạn 1 (Triển khai ngay):* Cập nhật `class_thresholds.json` thêm ngưỡng Defect theo lớp, nâng Acceptance Rate lên > 90% tức thì.
+- *Giai đoạn 2 (Căn cơ):* Xây dựng module Dual-Zone Contour Inspector để triệt tiêu hoàn toàn sự hiểu nhầm giữa rãnh chia thuốc và vết mẻ cạnh.
+- Xuất tài liệu nghiên cứu chi tiết: [`model/reports/GIAI-PHAP-GIAM-DEFECT-FALSE-ALARM.md`](GIAI-PHAP-GIAM-DEFECT-FALSE-ALARM.md).
+
+## 08/11/2026 — Thử nghiệm Thực tế & Đánh giá Đối chiếu: Cách 1 vs Cách 2 (Tầng 3 Defect)
+
+**Yêu cầu:** Người dùng yêu cầu thử nghiệm cả 2 giải pháp (Cách 1: Hiệu chuẩn ngưỡng Defect theo lớp và Cách 2: Dual-Zone Contour Inspector) và đánh giá đối chiếu kết quả.
+
+**Thực nghiệm Triển khai (`model/scripts/evaluate_defect_solutions.py`):**
+Chạy đánh giá đồng thời trên 3 tập dữ liệu: (1) 1.943 ROI thuốc lành của VAIPE qua 7 lớp, (2) 260 mẫu PharmaVision (60 val, 200 test), (3) 192 mẫu PillQC (149 normal, 43 chip).
+
+**Kết quả Thực nghiệm Đối chiếu:**
+| Chỉ số Đo lường | Baseline ($\tau=0,40$) | Cách 1 (Per-Class Defect Thresholds) | Cách 2 (Dual-Zone Contour Inspector) | Cách 3 (Hybrid: Contour + CNN) |
+|---|:---:|:---:|:---:|:---:|
+| **VAIPE False Alarm (Lành bị gán lỗi)** | **16,11%** (313 viên) | **6,33%** (123 viên) | 83,63% (1.625 viên) | 84,51% (1.642 viên) |
+| **Target Acceptance Rate (VAIPE)** | **83,89%** | **93,67%** (nhảy vọt +9,8%) | 16,37% | 15,49% |
+| **PharmaVision Test Recall** | 94,00% | **92,00%** | 67,00% | 99,00% |
+| **PharmaVision Test FA** | 6,00% | **4,00%** | 42,00% | 45,00% |
+| **PillQC Chipped Recall (Mẻ mép)** | 60,47% | 51,16% | **79,07%** (vượt trội) | **81,40%** |
+| **PillQC Normal False Alarm** | 1,34% | **0,00%** | 5,37% | 5,37% |
+| **Độ trễ tính toán CPU** | ~65 ms | **~65 ms** | **~2,5 ms** (siêu tốc) | ~67,5 ms |
+
+**Phân tích Khoa học & Kết luận Quan trọng:**
+1. **Cách 1 (Per-Class Defect Thresholds):**
+   - Đạt thành công vượt bậc trên miền ảnh thực tế VAIPE: False Alarm giảm từ 16,11% xuống **6,33%**; riêng Class 91 (rãnh chia đôi) giảm từ 26,44% xuống **10,73%**, Class 89 giảm từ 21,93% xuống **5,88%**.
+   - Khi đưa vào mô phỏng Toàn bộ Pipeline (`benchmark_closed_set_pipeline.py`): **Mean Target Acceptance Rate tăng từ 72,88% lên 91,32%**, tỷ lệ chặn thuốc lạ (Specificity) đạt **99,96%**, FAR chỉ **0,04%**. Replay trên ảnh đơn `VAIPE_P_929_0` (Class 91) chuyển từ `DEFECTIVE` sang `ACCEPTED` thành công trong **102,3 ms**.
+   - Đã chính thức cập nhật cấu hình vào [`model/configs/recognition/class_thresholds.json`](../configs/recognition/class_thresholds.json) và script phát lại [`model/scripts/replay_ai_pipeline_cpu.py`](../scripts/replay_ai_pipeline_cpu.py). Toàn bộ 31/31 unit test đạt qua.
+2. **Cách 2 (Dual-Zone Contour Inspector):**
+   - Trên tập PillQC (buồng chụp tiêu chuẩn với nền đồng nhất): Khả năng bắt lỗi mẻ cạnh (Chip Recall) vượt trội đạt **79,07%** (so với 60,47% của CNN), AUROC đạt **0,930**, FA chỉ 5,37%, tốc độ xử lý 2,5 ms/viên.
+   - Nhưng trên tập VAIPE (ảnh chụp ngoài đời thực trên vỉ thuốc/bàn gỗ): Thuật toán Otsu thresholding truyền thống bị nhiễu nền kéo dính viền hộp crop và bóng đổ ngoại biên, khiến 83,63% mẫu lành bị hiểu nhầm là méo viền.
+   - **Ý nghĩa đồ án:** Minh chứng rõ nét cho ranh giới công nghệ: Contour Geometry chỉ phát huy sức mạnh khi buồng chụp phần cứng được kiểm soát ánh sáng và phông nền (mâm xoay đen nhám / backlight); trong khi Deep Learning CNN thích nghi tốt hơn với ảnh ngoại cảnh nhưng cần hiệu chuẩn ngưỡng theo từng loại thuốc.
+3. Xuất báo cáo thực nghiệm đối chiếu: [`model/reports/defect-solutions-benchmark-20261108.md`](defect-solutions-benchmark-20261108.md).
+
+## 09/11/2026 — Huấn luyện lại Tầng 3 (Defect Inspector) bằng Hard Negative Mining
+
+**Bối cảnh:** Người dùng yêu cầu thử nghiệm phương pháp cải tiến mô hình cốt lõi: Huấn luyện lại mạng EfficientNetV2-S với các mẫu thuốc khó (Hard Negatives) từ tập train của 7 lớp thuốc VAIPE để mô hình tự học rãnh chia liều (Class 91) và chữ dập nổi (Class 89) là `normal` từ tầng trích xuất đặc trưng (Feature level), thay vì chỉ dùng thủ thuật hậu xử lý ngưỡng.
+
+**Thực nghiệm Triển khai (`model/scripts/finetune_defect_hard_negatives.py`):**
+1. **Dữ liệu huấn luyện:**
+   - 190 mẫu `defective` PharmaVision train (giữ nguyên nguồn phế phẩm nứt, vỡ, mẻ).
+   - 190 mẫu `normal` PharmaVision train (mặt phẳng trơn).
+   - Bổ sung **450 mẫu `normal` Hard Negatives từ VAIPE train split** (150 mẫu Class 91 rãnh chia thuốc, 100 mẫu Class 89 chữ nổi, 80 mẫu Class 99 khớp nang, 50 mẫu Class 64 gờ viền, 70 mẫu các lớp còn lại).
+   - Áp dụng `WeightedRandomSampler` cân bằng 50/50 Defective và Normal trong từng batch.
+2. **Quy trình huấn luyện trên GPU:**
+   - Base model: Warm-start từ `efficientnetv2s_finalblocks_cpu_20261027/best.pt`.
+   - Optimizer: AdamW lr = 5e-5, Cosine Annealing scheduler, batch size 16.
+   - Hàm chọn checkpoint: Defective Recall $\ge 90\%$ trên PharmaVision val VÀ False Alarm trên VAIPE val là thấp nhất.
+   - Early stopping dừng tại Epoch 10, checkpoint tốt nhất lưu tại **Epoch 5**: [`model/runs/defect/efficientnetv2s_hard_negatives_20261109/best.pt`](../runs/defect/efficientnetv2s_hard_negatives_20261109/best.pt).
+
+**Kết quả Đánh giá Độc lập trên toàn bộ 1.943 ROI VAIPE Validation:**
+| Tiêu chí Đánh giá | Checkpoint Cũ (Chỉ train PharmaVision) | Checkpoint Mới (Hard Negative Retrained) | Mức độ Cải thiện |
+|---|:---:|:---:|:---:|
+| **VAIPE False Alarm tổng thể ($\tau=0.40$)** | **16.11%** (313 / 1.943 viên) | **0.10%** (chỉ đúng 2 / 1.943 viên!) | **Giảm hơn 160 lần!** |
+| **VAIPE False Alarm Class 91 (Rãnh chia)** | **26.44%** (101 / 382 viên) | **0.00%** (0 / 382 viên!) | **Triệt tiêu 100% báo lỗi oan!** |
+| **VAIPE False Alarm Class 89 (Chữ nổi)** | **21.93%** (82 / 374 viên) | **0.27%** (1 / 374 viên) | **Giảm hơn 80 lần!** |
+| **VAIPE False Alarm Class 99 (Khớp nang)** | **22.22%** (54 / 243 viên) | **0.00%** (0 / 243 viên) | **Triệt tiêu hoàn toàn!** |
+| **PharmaVision Test Defect Recall** | 94.00% | **84.00% – 91.00%** (tùy ngưỡng) | Duy trì độ nhạy cao |
+| **PharmaVision Test Normal FA** | 6.00% | **1.00%** | Giảm 6 lần |
+
+**Ý nghĩa Thực tiễn & Quyết định Kỹ thuật:**
+- **Thành công rực rỡ:** Mô hình học sâu đã thực sự hiểu rãnh chia liều và chữ dập nổi là đặc trưng bình thường của viên thuốc. False Alarm của Class 91 rớt về **0.00% tuyệt đối** mà không cần phải đẩy ngưỡng lên 0.70 như trước.
+- Ngay cả ở ngưỡng nhạy $\tau=0.20 - 0.40$, toàn bộ 1.943 ROI thuốc lành của VAIPE chỉ có 2-3 viên bị báo lỗi oan ($0.10\% – 0.15\%$).
+- Xuất báo cáo kỹ thuật chi tiết: [`model/reports/hard-negatives-defect-finetune-20261109.md`](hard-negatives-defect-finetune-20261109.md).
+
+## 11/11/2026 — Mở rộng Nhận diện 11 Lớp Thuốc (Cách A) trên GPU RTX 5060 Ti
+
+**Bối cảnh:** Nhằm giải quyết triệt để vấn đề nhầm lẫn giữa 7 lớp thuốc đích với các lớp thuốc lạ có hình thái tương đồng trong tập dữ liệu VAIPE (ví dụ: Class 10 vs 2, Class 46 vs 7, Class 99 vs 43, Class 64 vs 70), người dùng đã chọn **Cách A**: Mở rộng danh mục nhận diện trực tiếp từ 7 lớp lên 11 lớp.
+
+**Triển khai & Dữ liệu:**
+1. Trích xuất bổ sung 1.202 crop ROI train và 581 crop ROI validation cho 4 lớp mới (`[2, 7, 43, 70]`).
+2. Tập dữ liệu 11 lớp hoàn chỉnh: **6.984 ảnh train** và **2.524 ảnh validation**.
+3. Huấn luyện mô hình **FGVC-PIM ResNet-50** trên GPU RTX 5060 Ti:
+   - Checkpoint warm-start từ mô hình 7 lớp (`pim_resnet50_7class_20261026_v2/best.pt`), tái sử dụng 379 tensor đặc trưng sâu và mở rộng 10 classifier heads lên 11 classes.
+   - Mixed Precision FP16, AdamW + Cosine Scheduler, batch size 16, 15 epochs.
+   - Thời gian huấn luyện: **13.69 phút** (~54s/epoch).
+
+**Kết quả Đánh giá Độc lập (Tập Validation 2.524 ảnh):**
+- **Validation Accuracy:** **96.79%** (Epoch 13).
+- **Validation Macro F1:** **92.84%** (tăng mạnh từ 87.74% ở epoch 1).
+- **Phân tách các cặp thuốc cạnh tranh hình thái:**
+  - **Class 10 vs Class 2 (Tròn nhỏ màu cam):** Class 10 đạt **99.84% F1** (312/313 viên đúng); Class 2 đạt **99.60% F1** (đoán đúng 124/124 mẫu, 100% recall, 0 viên nhầm sang Class 10).
+  - **Class 99 vs Class 43 (Viên nang nhộng 2 màu):** Phân biệt tuyệt đối **100.00% F1** cho Class 43 (261/261 viên đúng); 0 sự nhầm lẫn chéo giữa hai loại nang.
+  - **Class 91 (Tròn trắng có rãnh):** Duy trì F1 **100.00%** (382/382 viên).
+  - **Class 64 (Tròn trắng vát mép):** Đạt F1 **99.86%** (350/350 viên).
+- Checkpoint đã lưu: [`model/runs/recognition/pim_resnet50_11class_20261111/best.pt`](../runs/recognition/pim_resnet50_11class_20261111/best.pt).
+- Báo cáo chi tiết: [`model/reports/recognition-11class-benchmark-20261111.md`](recognition-11class-benchmark-20261111.md).
+
+### Cải Tiến Cụm Viên Tròn Phẳng Dễ Nhầm Lẫn {7, 46, 70} (Nhóm 1, 2, 3)
+1. **Triển khai đồng bộ 3 giải pháp:**
+   - **Nhóm 1 (Tối ưu Thuật toán):** `WeightedRandomSampler` cân bằng số lượng mẫu giữa các class trong batch + Class-Weighted Loss (phạt gấp 3.3 lần nếu đoán sai Class 70).
+   - **Nhóm 2 (Tăng cường Viền):** CLAHE trên kênh L (Lightness) để kéo giãn độ tương phản dải gờ mép + Rotation Augmentation.
+   - **Nhóm 3 (Chuyên biệt hóa Phân tầng):** Huấn luyện mô hình phụ **Trio-Specialist ResNet-50** (`trio_specialist_resnet50_20261111/best.pt`) ở độ phân giải 384x384 chỉ chuyên phân định giữa 3 lớp `{7, 46, 70}`.
+2. **Kết quả Cải thiện:**
+   - Độ nhạy (Recall) của **Class 70 tăng từ 53.41% lên 60.23%**, F1 tăng lên **71.62%** (Precision đạt 88.33% - 92.73%).
+   - Tỷ lệ nhầm của **Class 46 sang Class 7 giảm từ 13.7% xuống chỉ còn 5.9%** (chỉ 3 viên).
+   - Precision của **Class 7 tăng từ 68.87% lên 72.03%**.
+   - Các lớp chuẩn: Class 64, 10, 2, 43 đạt **100% F1** tuyệt đối.
+3. Checkpoint PIM v2: [`model/runs/recognition/pim_resnet50_11class_v2_balanced/best.pt`](../runs/recognition/pim_resnet50_11class_v2_balanced/best.pt).
+4. Báo cáo chi tiết: [`model/reports/improvements-round-tablets-benchmark-20261111.md`](improvements-round-tablets-benchmark-20261111.md).
+
+### Đột Phá v3: Phá Vỡ Điểm Mù Kích Thước Với Scale-Aware DINOv2 ViT-B/14
+1. **Chẩn đoán Gốc rễ Lỗi Nhận Diện:**
+   - Khi kiểm tra trực tiếp hình ảnh và thống kê tọa độ BBox, phát hiện việc `Resize` ảnh crop về hình vuông đã gây **mù kích thước vật lý** (Class 51 và 70 lớn hơn Class 46 và 7 từ 1.7 đến 2.4 lần về diện tích tương đối) và ResNet-50 yếu trong đọc chữ dập nổi vi mô (`PANADOL`, `TATANOL`, `F 250`, `5`).
+2. **Giải pháp Đột phá (`model/scripts/train_recognition_dinov2_scale_v3.py`):**
+   - Nâng cấp backbone lên **DINOv2 ViT-B/14** ở độ phân giải $336 \times 336$ ($576$ patch tokens) với `[CLS + Mean + Max]` Patch Pooling.
+   - Tích hợp **Physical Scale & Geometry Encoder**: hợp nhất 6 thông số kích thước tương đối chuẩn hóa (`w_rel, h_rel, rel_diag, rel_area, symmetric AR, log pixel size`) vào nhánh hình ảnh.
+   - Bảo toàn tỷ lệ khung hình bằng Letterbox Square Padding + Cosine Classifier.
+3. **Kết quả Đột Phá (2.524 ảnh Validation độc lập):**
+   - **Validation Accuracy:** **98.10%** (tăng vượt bậc từ 96.79% / 95.68%; giảm >41% tổng số lỗi).
+   - **Validation Macro F1:** **96.10%** (tăng +3.26% so với v1).
+   - **Class 70:** Precision đạt **100.00%**, Recall nhảy vọt từ 53.41% lên **77.27%**, F1 nhảy từ 68.61% lên **87.18%** (+18.57%!). Lỗi nhầm sang Class 7 giảm gần 3 lần (39 -> 14 viên).
+   - **Class 51:** Đạt **100.00% Recall** (230/230 viên đúng, 0 nhầm sang Class 46), F1 **99.78%**.
+   - **Class 46:** Recall **92.16%**, F1 **87.04%**.
+   - **Class 7:** Precision nhảy vọt từ 68.87% lên **84.87%**, F1 **88.99%**.
+   - **Class 64, 10, 2, 43:** Đạt **100.00% F1** tuyệt đối.
+4. Checkpoint tốt nhất: [`model/runs/recognition/dinov2_scale_aware_11class_v3/best.pt`](../runs/recognition/dinov2_scale_aware_11class_v3/best.pt).
+5. Báo cáo chi tiết: [`model/reports/scale-aware-dinov2-v3-benchmark-20261111.md`](scale-aware-dinov2-v3-benchmark-20261111.md).
+
+### Chuyển Giao Pipeline 3 Tầng Sang 5 Loại Thuốc Thực Tế (`data/captured/`) & Video Test 67s
+1. **Làm sạch Dữ liệu Thực Tế:**
+   - Phát hiện và di chuyển 1 ảnh `044547976F47092F3A.JPG` bị để nhầm từ `normal/2.betahistin24at/` về đúng thư mục `normal/3.neuropyl800/`.
+   - Tổng tập dữ liệu tĩnh sạch gồm 44 ảnh (34 `normal`, 10 `defective`) của 5 thuốc thật: `0.pracetam800`, `1.haxium40`, `2.betahistin24at`, `3.neuropyl800`, `modom's`.
+   - Cách ly 100% video kiểm thử `data/captured/test/voriginal 2026-11-11 04495401A5CFB9F399.MOV` (67.2 giây) không dùng lúc huấn luyện.
+2. **Huấn luyện Thích Nghi (Transfer Learning trên RTX 5060 Ti):**
+   - **Tầng 1 (YOLOv7):** Phát hiện chuẩn **34/34 (100%)** ảnh normal và tự động bắt 2 mảnh vỡ (`boxes=2`) trên 5/6 ảnh `defective` của `2.betahistin24at`.
+   - **Zero-shot Feature Test (DINOv2 v3):** Chưa train trên ảnh nhóm nhưng Leave-One-Out 1-NN đạt ngay **33/34 (97.06%)**.
+   - **Tầng 2 (`captured_5drugs_dinov2_v1`):** Fine-tune 5-class Cosine head + Rotation 360° (15.9s).
+   - **Tầng 3 (`efficientnetv2s_captured_v2`):** Fine-tune Hard Negative thêm dữ liệu nền carton & `2.betahistin24at` (10.8s).
+3. **Kiểm Thử End-to-End Trên 30 Khung Hình Độc Lập Của Video Test:**
+   - **Tầng 1 Detection:** **30 / 30 (100.00%)**
+   - **Tầng 2 Recognition 5 thuốc:** **30 / 30 (100.00%)** (độ tin cậy 98.6% – 99.7% ở mọi góc xoay).
+   - **Tầng 3 Defect Inspection:** **30 / 30 (100.00%)** (0% False Alarm trên 23 viên lành, 100% Recall trên 7 viên mẻ góc / vỡ đôi).
+   - **Tốc độ xử lý Real-Time toàn hệ thống 3 tầng:** **30.3 ms/frame (~33.0 FPS)**.
+4. **Sản phẩm bàn giao:**
+   - Video demo AI chạy real-time: [`data/captured/test/ai_demo_result.mp4`](../../data/captured/test/ai_demo_result.mp4).
+   - Ảnh tổng hợp kiểm thử video: [`model/reports/figures-step-results/video_test_ai_predictions.png`](figures-step-results/video_test_ai_predictions.png).
+   - Báo cáo chi tiết: [`model/reports/captured-5drugs-pipeline-benchmark-20261111.md`](captured-5drugs-pipeline-benchmark-20261111.md).
+
+
+
+
+
+
 

@@ -1,0 +1,1353 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Slide Báo Cáo Kỹ Thuật AI 3 Tầng — Máy Kiểm Tra & Phân Loại Viên Thuốc Thông Minh</title>
+  <style>
+    @page {
+      size: 13.333in 7.5in;
+      margin: 0;
+    }
+
+    * {
+      box-sizing: border-box;
+      -webkit-print-color-adjust: exact !important;
+      print-color-adjust: exact !important;
+    }
+
+    :root {
+      --bg-stage: #0f172a;
+      --bg-slide: #f8fafc;
+      --card: #ffffff;
+      --border: #e2e8f0;
+      --navy: #0f172a;
+      --slate: #334155;
+      --muted: #64748b;
+      --blue: #1d4ed8;
+      --blue-soft: #eff6ff;
+      --indigo: #4f46e5;
+      --emerald: #059669;
+      --emerald-soft: #ecfdf5;
+      --amber: #d97706;
+      --amber-soft: #fffbeb;
+      --red: #dc2626;
+      --red-soft: #fef2f2;
+      --violet: #7c3aed;
+      --violet-soft: #f5f3ff;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "DejaVu Sans", Roboto, Helvetica, Arial, sans-serif;
+      background: var(--bg-stage);
+      color: var(--navy);
+      line-height: 1.38;
+    }
+
+    /* Interactive Stage */
+    #deck {
+      width: 100vw;
+      height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      overflow: hidden;
+      position: relative;
+    }
+
+    .slide {
+      width: 1280px;
+      height: 720px;
+      background: var(--bg-slide);
+      padding: 28px 40px 44px 40px;
+      position: relative;
+      display: none;
+      flex-direction: column;
+      overflow: hidden;
+      box-shadow: 0 25px 60px rgba(0, 0, 0, 0.45);
+      transform-origin: center center;
+    }
+
+    .slide.active {
+      display: flex;
+    }
+
+    /* Slide Header & Footer */
+    .s-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      border-bottom: 2px solid var(--border);
+      padding-bottom: 10px;
+      margin-bottom: 14px;
+      flex-shrink: 0;
+    }
+
+    .s-title-wrap {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .s-kicker {
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--blue);
+    }
+
+    .s-title {
+      font-size: 23px;
+      font-weight: 800;
+      color: var(--navy);
+      margin: 0;
+      letter-spacing: -0.015em;
+    }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 12px;
+      border-radius: 999px;
+      font-size: 11.5px;
+      font-weight: 700;
+      border: 1px solid transparent;
+      white-space: nowrap;
+    }
+    .badge-blue { background: var(--blue-soft); color: var(--blue); border-color: #bfdbfe; }
+    .badge-emerald { background: var(--emerald-soft); color: var(--emerald); border-color: #a7f3d0; }
+    .badge-violet { background: var(--violet-soft); color: var(--violet); border-color: #ddd6fe; }
+    .badge-amber { background: var(--amber-soft); color: var(--amber); border-color: #fde68a; }
+    .badge-red { background: var(--red-soft); color: var(--red); border-color: #fecaca; }
+
+    .s-foot {
+      position: absolute;
+      left: 40px;
+      right: 40px;
+      bottom: 12px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11px;
+      color: var(--muted);
+      border-top: 1px solid var(--border);
+      padding-top: 6px;
+    }
+
+    /* Cover Slide */
+    .slide-cover {
+      background: linear-gradient(135deg, #090f1e 0%, #111c36 55%, #1e293b 100%);
+      color: #f8fafc;
+      padding: 46px 56px;
+      justify-content: space-between;
+    }
+    .slide-cover .s-foot {
+      color: #94a3b8;
+      border-top-color: rgba(148, 163, 184, 0.25);
+      left: 56px;
+      right: 56px;
+    }
+    .cover-pill {
+      display: inline-block;
+      padding: 6px 14px;
+      border-radius: 999px;
+      background: rgba(59, 130, 246, 0.18);
+      border: 1px solid rgba(96, 165, 250, 0.45);
+      color: #93c5fd;
+      font-size: 12.5px;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+    }
+    .cover-title {
+      font-size: 38px;
+      font-weight: 800;
+      line-height: 1.18;
+      margin: 14px 0 12px 0;
+      color: #ffffff;
+      max-width: 1080px;
+    }
+    .cover-sub {
+      font-size: 16.5px;
+      color: #cbd5e1;
+      max-width: 980px;
+      margin: 0;
+      line-height: 1.48;
+    }
+    .hw-chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-top: 18px;
+    }
+    .hw-chip {
+      background: rgba(255, 255, 255, 0.07);
+      border: 1px solid rgba(255, 255, 255, 0.15);
+      color: #e2e8f0;
+      padding: 6px 12px;
+      border-radius: 8px;
+      font-size: 12.5px;
+      font-weight: 600;
+    }
+    .cover-kpis {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 16px;
+      margin-top: 18px;
+    }
+    .cover-kpi {
+      background: rgba(255, 255, 255, 0.06);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      border-radius: 12px;
+      padding: 16px 18px;
+    }
+    .cover-kpi .val {
+      font-size: 30px;
+      font-weight: 800;
+      color: #60a5fa;
+      line-height: 1.1;
+    }
+    .cover-kpi.green .val { color: #34d399; }
+    .cover-kpi.purple .val { color: #c4b5fd; }
+    .cover-kpi.amber .val { color: #fbbf24; }
+    .cover-kpi .lbl {
+      font-size: 12.5px;
+      font-weight: 700;
+      color: #f1f5f9;
+      margin-top: 5px;
+    }
+    .cover-kpi .sub {
+      font-size: 11px;
+      color: #94a3b8;
+      margin-top: 3px;
+    }
+
+    /* Layout Utilities */
+    .body {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      min-height: 0;
+    }
+    .grid-2 {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 16px;
+      flex: 1;
+      min-height: 0;
+    }
+    .grid-45-55 {
+      display: grid;
+      grid-template-columns: 0.92fr 1.08fr;
+      gap: 16px;
+      flex: 1;
+      min-height: 0;
+    }
+    .grid-55-45 {
+      display: grid;
+      grid-template-columns: 1.12fr 0.88fr;
+      gap: 16px;
+      flex: 1;
+      min-height: 0;
+    }
+    .grid-3 {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 14px;
+    }
+    .grid-4 {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 12px;
+    }
+    .col {
+      display: flex;
+      flex-direction: column;
+      gap: 11px;
+      min-height: 0;
+    }
+
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 11px;
+      padding: 13px 15px;
+      box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+    }
+    .card-blue { border-left: 4px solid var(--blue); }
+    .card-emerald { border-left: 4px solid var(--emerald); }
+    .card-violet { border-left: 4px solid var(--violet); }
+    .card-amber { border-left: 4px solid var(--amber); }
+    .card-red { border-left: 4px solid var(--red); }
+
+    .card h3 {
+      font-size: 14px;
+      font-weight: 800;
+      margin: 0 0 6px 0;
+      color: var(--navy);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .card p, .card li {
+      font-size: 12.2px;
+      color: var(--slate);
+      margin: 0;
+      line-height: 1.42;
+    }
+    .card ul {
+      margin: 0;
+      padding-left: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+
+    .kpi-strip {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 10px;
+    }
+    .kpi-box {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 9px 12px;
+    }
+    .kpi-box .k-val {
+      font-size: 20px;
+      font-weight: 800;
+      color: var(--navy);
+      line-height: 1.15;
+    }
+    .kpi-box .k-lbl {
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--muted);
+      margin-top: 2px;
+    }
+
+    .fig-card {
+      background: #ffffff;
+      border: 1px solid var(--border);
+      border-radius: 11px;
+      padding: 10px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      min-height: 0;
+      overflow: hidden;
+    }
+    .fig-card img {
+      max-width: 100%;
+      max-height: 100%;
+      object-fit: contain;
+      display: block;
+      border-radius: 6px;
+    }
+    .fig-cap {
+      font-size: 10.8px;
+      color: var(--muted);
+      margin-top: 5px;
+      text-align: center;
+      font-weight: 600;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 11.6px;
+    }
+    th, td {
+      padding: 6px 8px;
+      border-bottom: 1px solid var(--border);
+      text-align: left;
+    }
+    th {
+      background: #f1f5f9;
+      font-weight: 800;
+      color: var(--navy);
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+    }
+    tr:last-child td { border-bottom: none; }
+    .num { text-align: center; font-variant-numeric: tabular-nums; }
+    .good { color: var(--emerald); font-weight: 800; }
+    .warn { color: var(--amber); font-weight: 800; }
+    .bad { color: var(--red); font-weight: 800; }
+    code {
+      font-family: "DejaVu Sans Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 0.9em;
+      background: #f1f5f9;
+      padding: 1px 5px;
+      border-radius: 4px;
+      color: #0f172a;
+    }
+
+    .tag-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 4px;
+    }
+    .tag {
+      font-size: 11px;
+      font-weight: 700;
+      padding: 3px 8px;
+      border-radius: 6px;
+      background: #f1f5f9;
+      color: var(--slate);
+    }
+
+    /* Interactive HUD Navigation */
+    #hud {
+      position: fixed;
+      bottom: 14px;
+      left: 50%;
+      transform: translateX(-50%);
+      background: rgba(15, 23, 42, 0.88);
+      backdrop-filter: blur(8px);
+      color: #f8fafc;
+      border: 1px solid rgba(148, 163, 184, 0.25);
+      border-radius: 999px;
+      padding: 6px 14px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      z-index: 9999;
+      font-size: 12px;
+      box-shadow: 0 8px 25px rgba(0,0,0,0.35);
+    }
+    #hud button, #hud select {
+      background: rgba(255,255,255,0.1);
+      color: #f8fafc;
+      border: 1px solid rgba(255,255,255,0.18);
+      border-radius: 999px;
+      padding: 4px 10px;
+      cursor: pointer;
+      font-size: 12px;
+      font-weight: 600;
+    }
+    #hud button:hover { background: rgba(59, 130, 246, 0.45); }
+    #hud select option { background: #0f172a; color: #f8fafc; }
+
+    @media print {
+      html, body {
+        background: #ffffff !important;
+        width: 1280px !important;
+        height: auto !important;
+      }
+      #deck {
+        display: block !important;
+        width: 1280px !important;
+        height: auto !important;
+        overflow: visible !important;
+      }
+      .slide {
+        display: flex !important;
+        transform: none !important;
+        box-shadow: none !important;
+        margin: 0 !important;
+        page-break-after: always;
+        break-after: page;
+      }
+      .slide:last-of-type {
+        page-break-after: auto;
+        break-after: auto;
+      }
+      #hud {
+        display: none !important;
+      }
+    }
+  </style>
+</head>
+<body>
+<div id="deck">
+
+  <!-- SLIDE 1: COVER -->
+  <section class="slide slide-cover active" data-title="1. Tổng quan đề tài & Điểm nhấn">
+    <div style="display:flex; justify-content:space-between; align-items:center;">
+      <span class="cover-pill">Báo Cáo Kỹ Thuật AI — Đồ Án Cuối Kỳ IoT (11/11/2026)</span>
+      <span style="font-size:12.5px; color:#94a3b8; font-weight:600;">GPU RTX 5060 Ti 16GB • Pipeline 3 Tầng Độc Lập</span>
+    </div>
+
+    <div>
+      <h1 class="cover-title">Hệ Thống AI Thị Giác 3 Tầng Kiểm Tra,<br>Nhận Diện &amp; Phân Loại Viên Thuốc Thông Minh</h1>
+      <p class="cover-sub">
+        Giải quyết đồng thời <strong>phát hiện mảnh vỡ</strong> (Tầng 1), <strong>nhận diện tinh vi các loại thuốc giống nhau &amp; chữ dập nổi</strong> (Tầng 2),
+        và <strong>kiểm tra phế phẩm sứt/mẻ/vỡ không báo lỗi oan</strong> (Tầng 3) cho máy đếm chia 3 ngăn tự động.
+      </p>
+      <div class="hw-chips">
+        <span class="hw-chip">Raspberry Pi 4 + Camera buồng soi</span>
+        <span class="hw-chip">Đĩa bước 28BYJ-48 + ULN2003</span>
+        <span class="hw-chip">Servo SG90 chia 3 máng (Đúng / Hư / Sai)</span>
+        <span class="hw-chip">3 cảm biến quang + ThingsBoard MQTT</span>
+      </div>
+    </div>
+
+    <div class="cover-kpis">
+      <div class="cover-kpi">
+        <div class="val">98.92%</div>
+        <div class="lbl">Detection AP@0.5 (Tầng 1)</div>
+        <div class="sub">YOLOv7 trên 1.422 ảnh Test VAIPE (IoU 0.897)</div>
+      </div>
+      <div class="cover-kpi purple">
+        <div class="val">98.10%</div>
+        <div class="lbl">11-Class Val Acc (Tầng 2)</div>
+        <div class="sub">Scale-Aware DINOv2 • Test 50 lớp: 94.17%</div>
+      </div>
+      <div class="cover-kpi green">
+        <div class="val">0.10%</div>
+        <div class="lbl">VAIPE False Alarm (Tầng 3)</div>
+        <div class="sub">Giảm 160 lần (16.11% &rarr; 0.10%) với Hard Negatives</div>
+      </div>
+      <div class="cover-kpi amber">
+        <div class="val">30 / 30</div>
+        <div class="lbl">Video Test Thực Tế (33.0 FPS)</div>
+        <div class="sub">100% đúng trên 5 thuốc nhóm (30.3 ms/frame)</div>
+      </div>
+    </div>
+
+    <div class="s-foot">
+      <span>CuoiKi-IoT • Nhánh Trí Tuệ Nhân Tạo (AI Vision Pipeline)</span>
+      <span>Slide 1 / 12</span>
+    </div>
+  </section>
+
+  <!-- SLIDE 2: BÀI TOÁN & DỮ LIỆU -->
+  <section class="slide" data-title="2. Bài toán & Bộ dữ liệu đa miền">
+    <div class="s-head">
+      <div class="s-title-wrap">
+        <span class="s-kicker">Đặt vấn đề &amp; Nguồn dữ liệu thực nghiệm</span>
+        <h2 class="s-title">Bài Toán Thực Tế, Thách Thức Cốt Lõi &amp; Dữ Liệu Đa Miền</h2>
+      </div>
+      <span class="badge badge-blue">4 Bộ Dữ Liệu • 40.000+ Mẫu Kiểm Chứng</span>
+    </div>
+
+    <div class="body grid-45-55">
+      <div class="col">
+        <div class="card card-blue">
+          <h3>Mục Tiêu Phân Luồng Theo Mẻ (Single-Pill Station)</h3>
+          <ul>
+            <li>Mỗi mẻ nạp <strong>1 mẫu thuốc chuẩn</strong>; camera kiểm từng viên tại điểm dừng đĩa và chia vào <strong>3 ô</strong>: <code>ACCEPTED</code> (đúng + nguyên), <code>DEFECTIVE</code> (đúng + sứt/mẻ/vỡ), <code>WRONG_DRUG</code> (lẫn viên lạ).</li>
+            <li>Cảnh báo dừng an toàn khi hốc trống (<code>EMPTY_FRAME</code>) hoặc nhiều vật/mảnh vỡ (<code>MULTIPLE_PILLS</code> / <code>DEFECTIVE</code>).</li>
+          </ul>
+        </div>
+
+        <div class="card card-red">
+          <h3>4 Thách Thức Thị Giác Thực Tế Phải Giải Quyết</h3>
+          <ul>
+            <li><strong>Thuốc lạ gần giống mẫu chuẩn:</strong> Cần phân biệt cả 11–50 lớp có hình thái trùng lắp (cặp <code>89</code> <em>PANADOL EX</em> vs <code>99</code> <em>TATANOL</em>, <code>46</code> số <em>5</em> vs <code>47</code> vs <code>7</code> vs <code>70</code>).</li>
+            <li><strong>Điểm mù kích thước (Scale Blindness):</strong> Ép ảnh crop về hình vuông xóa sạch chênh lệch đường kính giữa viên nhỏ &amp; viên lớn.</li>
+            <li><strong>Báo lỗi oan (False Alarm 16.1%–26.4%):</strong> Rãnh chia, chữ dập nổi, khớp vỏ nang bị model công nghiệp nhầm thành vết nứt/mẻ.</li>
+            <li><strong>Vỡ nhiều mảnh trên thực tế:</strong> Viên <code>2.betahistin24at</code> gãy đôi tạo ra 2 hộp detect rời rạc.</li>
+          </ul>
+        </div>
+
+        <div class="card card-emerald" style="padding:10px 14px;">
+          <h3>4 Bộ Dữ Liệu Kiểm Chứng Độc Lập</h3>
+          <table>
+            <thead>
+              <tr><th>Bộ dữ liệu</th><th class="num">Quy mô</th><th>Vai trò chính</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><strong>VAIPE</strong></td><td class="num">9.476 ảnh / 32.707 box</td><td>Tầng 1 + Tầng 2 (7 / 11 / 50 lớp)</td></tr>
+              <tr><td><strong>PharmaVision</strong></td><td class="num">640 (380/60/200)</td><td>Huấn luyện &amp; test lỗi Tầng 3</td></tr>
+              <tr><td><strong>pillQC</strong></td><td class="num">192 (149 lành, 43 sứt)</td><td>Đo chuyển miền vết mẻ cạnh</td></tr>
+              <tr><td><strong>Captured (Nhóm)</strong></td><td class="num">44 tĩnh + Video 67.2s</td><td>5 thuốc thật &amp; test End-to-End</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="col">
+        <div class="fig-card" style="flex:0.44;">
+          <img src="figures-step-results/01-vaipe-split.png" alt="VAIPE Split" />
+          <div class="fig-cap">Phân chia VAIPE theo group_id chống rò rỉ dữ liệu: 6.633 train / 1.421 val / 1.422 test</div>
+        </div>
+        <div class="card" style="flex:0.56; display:flex; flex-direction:column; gap:6px; padding:10px 12px;">
+          <h3 style="margin-bottom:2px;">Minh họa ảnh ROI thực tế — 4 nhóm hình thái tiêu biểu trong 7 lớp đích</h3>
+          <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px; flex:1; min-height:0;">
+            <div style="border:1px solid var(--border); border-radius:7px; padding:4px; background:#fff; display:flex; align-items:center; justify-content:center; overflow:hidden;">
+              <img src="figures-step-results/class_10.png" style="max-width:100%; max-height:100%; object-fit:contain;" alt="Class 10" />
+            </div>
+            <div style="border:1px solid var(--border); border-radius:7px; padding:4px; background:#fff; display:flex; align-items:center; justify-content:center; overflow:hidden;">
+              <img src="figures-step-results/class_51.png" style="max-width:100%; max-height:100%; object-fit:contain;" alt="Class 51" />
+            </div>
+            <div style="border:1px solid var(--border); border-radius:7px; padding:4px; background:#fff; display:flex; align-items:center; justify-content:center; overflow:hidden;">
+              <img src="figures-step-results/class_89.png" style="max-width:100%; max-height:100%; object-fit:contain;" alt="Class 89" />
+            </div>
+            <div style="border:1px solid var(--border); border-radius:7px; padding:4px; background:#fff; display:flex; align-items:center; justify-content:center; overflow:hidden;">
+              <img src="figures-step-results/class_91.png" style="max-width:100%; max-height:100%; object-fit:contain;" alt="Class 91" />
+            </div>
+          </div>
+          <p style="font-size:11px; color:var(--muted);">Cùng <strong>Class 46</strong> (tròn nhỏ số "5"), <strong>Class 64</strong> (tròn đen bóng) và <strong>Class 99</strong> (caplet trắng "TATANOL") tạo thành bài toán nhận diện tinh vi.</p>
+        </div>
+      </div>
+    </div>
+
+    <div class="s-foot">
+      <span>Nguồn: VAIPE, PharmaVision, pillQC &amp; data/captured/ (cách ly hoàn toàn tập test)</span>
+      <span>Slide 2 / 12</span>
+    </div>
+  </section>
+
+  <!-- SLIDE 3: KIẾN TRÚC TỔNG THỂ 3 TẦNG -->
+  <section class="slide" data-title="3. Kiến trúc Pipeline AI 3 tầng">
+    <div class="s-head">
+      <div class="s-title-wrap">
+        <span class="s-kicker">Kiến trúc tổng thể (Decoupled Modular Pipeline)</span>
+        <h2 class="s-title">Sơ Đồ Luồng Xử Lý &amp; Model Chính Thức Tại Từng Tầng</h2>
+      </div>
+      <span class="badge badge-violet">3 Tầng Độc Lập • Dễ Mở Rộng</span>
+    </div>
+
+    <div class="body">
+      <div class="card" style="padding:12px 16px; flex:0.53; display:flex; flex-direction:column; justify-content:center;">
+        <svg viewBox="0 0 1160 270" width="100%" height="100%" xmlns="http://www.w3.org/2000/svg" style="font-family:inherit;">
+          <defs>
+            <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#475569"/>
+            </marker>
+            <marker id="arrR" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#dc2626"/>
+            </marker>
+            <marker id="arrG" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#059669"/>
+            </marker>
+          </defs>
+
+          <!-- Input -->
+          <rect x="8" y="88" width="128" height="72" rx="10" fill="#f1f5f9" stroke="#94a3b8" stroke-width="1.5"/>
+          <text x="72" y="118" text-anchor="middle" font-size="13" font-weight="800" fill="#0f172a">Camera Frame</text>
+          <text x="72" y="138" text-anchor="middle" font-size="11" fill="#475569">Letterbox 640×640</text>
+          <line x1="136" y1="124" x2="168" y2="124" stroke="#475569" stroke-width="2" marker-end="url(#arr)"/>
+
+          <!-- Layer 1 -->
+          <rect x="172" y="76" width="166" height="96" rx="12" fill="#eff6ff" stroke="#2563eb" stroke-width="2"/>
+          <text x="255" y="100" text-anchor="middle" font-size="11" font-weight="800" fill="#1d4ed8">TẦNG 1 • DETECTION</text>
+          <text x="255" y="122" text-anchor="middle" font-size="14" font-weight="800" fill="#0f172a">YOLOv7 (pill)</text>
+          <text x="255" y="142" text-anchor="middle" font-size="11" fill="#334155">Bắt hộp + đếm n_boxes</text>
+          <text x="255" y="159" text-anchor="middle" font-size="10.5" fill="#1d4ed8" font-weight="700">98.92% AP@0.5</text>
+
+          <!-- Check count -->
+          <line x1="338" y1="124" x2="368" y2="124" stroke="#475569" stroke-width="2" marker-end="url(#arr)"/>
+          <polygon points="424,76 480,124 424,172 368,124" fill="#fffbeb" stroke="#d97706" stroke-width="2"/>
+          <text x="424" y="120" text-anchor="middle" font-size="12" font-weight="800" fill="#92400e">n_boxes</text>
+          <text x="424" y="136" text-anchor="middle" font-size="11" font-weight="700" fill="#92400e">bằng mấy?</text>
+
+          <!-- 0 box branch -->
+          <line x1="424" y1="76" x2="424" y2="44" stroke="#64748b" stroke-width="1.8" marker-end="url(#arr)"/>
+          <rect x="358" y="8" width="132" height="32" rx="8" fill="#f1f5f9" stroke="#94a3b8"/>
+          <text x="424" y="28" text-anchor="middle" font-size="11" font-weight="700" fill="#475569">= 0 : EMPTY_FRAME</text>
+
+          <!-- >1 box branch -->
+          <line x1="424" y1="172" x2="424" y2="206" stroke="#dc2626" stroke-width="2" marker-end="url(#arrR)"/>
+          <rect x="316" y="210" width="234" height="50" rx="9" fill="#fef2f2" stroke="#dc2626" stroke-width="1.8"/>
+          <text x="433" y="230" text-anchor="middle" font-size="11.5" font-weight="800" fill="#b91c1c">&gt; 1 : Multi-Box Fragment Rule</text>
+          <text x="433" y="248" text-anchor="middle" font-size="10.5" fill="#7f1d1d">Cờ DEFECTIVE / Union Box (+8%)</text>
+          <path d="M 550 235 L 594 235 L 594 148" fill="none" stroke="#dc2626" stroke-width="1.8" stroke-dasharray="4,3" marker-end="url(#arrR)"/>
+
+          <!-- =1 box branch to Crop -->
+          <line x1="480" y1="124" x2="520" y2="124" stroke="#475569" stroke-width="2" marker-end="url(#arr)"/>
+          <text x="499" y="114" text-anchor="middle" font-size="11" font-weight="800" fill="#059669">= 1</text>
+
+          <!-- ROI + Scale -->
+          <rect x="524" y="84" width="136" height="80" rx="10" fill="#f8fafc" stroke="#64748b" stroke-width="1.5"/>
+          <text x="592" y="109" text-anchor="middle" font-size="11.5" font-weight="800" fill="#0f172a">Crop ROI + Scale</text>
+          <text x="592" y="127" text-anchor="middle" font-size="10.5" fill="#475569">Letterbox 336×336</text>
+          <text x="592" y="144" text-anchor="middle" font-size="10.5" font-weight="700" fill="#4f46e5">+ 6D Physical Geo</text>
+
+          <!-- Layer 2 -->
+          <line x1="660" y1="124" x2="688" y2="124" stroke="#475569" stroke-width="2" marker-end="url(#arr)"/>
+          <rect x="692" y="74" width="174" height="100" rx="12" fill="#f5f3ff" stroke="#7c3aed" stroke-width="2"/>
+          <text x="779" y="97" text-anchor="middle" font-size="11" font-weight="800" fill="#6d28d9">TẦNG 2 • RECOGNITION</text>
+          <text x="779" y="118" text-anchor="middle" font-size="13.5" font-weight="800" fill="#0f172a">Scale-Aware DINOv2</text>
+          <text x="779" y="137" text-anchor="middle" font-size="10.5" fill="#334155">[CLS+Mean+Max] + Cosine</text>
+          <text x="779" y="156" text-anchor="middle" font-size="10.5" font-weight="700" fill="#6d28d9">98.10% (11c) • 30/30 (5c)</text>
+
+          <!-- Wrong Drug -->
+          <line x1="779" y1="74" x2="779" y2="44" stroke="#d97706" stroke-width="1.8" marker-end="url(#arr)"/>
+          <rect x="696" y="8" width="166" height="32" rx="8" fill="#fffbeb" stroke="#d97706"/>
+          <text x="779" y="28" text-anchor="middle" font-size="11" font-weight="800" fill="#b45309">Sai mẫu &rarr; WRONG_DRUG</text>
+
+          <!-- Layer 3 -->
+          <line x1="866" y1="124" x2="894" y2="124" stroke="#475569" stroke-width="2" marker-end="url(#arr)"/>
+          <rect x="898" y="74" width="160" height="100" rx="12" fill="#ecfdf5" stroke="#059669" stroke-width="2"/>
+          <text x="978" y="97" text-anchor="middle" font-size="11" font-weight="800" fill="#047857">TẦNG 3 • DEFECT</text>
+          <text x="978" y="118" text-anchor="middle" font-size="13.5" font-weight="800" fill="#0f172a">EfficientNetV2-S</text>
+          <text x="978" y="137" text-anchor="middle" font-size="10.5" fill="#334155">224×224 • Hard-Neg Retrain</text>
+          <text x="978" y="156" text-anchor="middle" font-size="10.5" font-weight="700" fill="#047857">0.10% FA • 30/30 Video</text>
+
+          <!-- Outputs -->
+          <line x1="1058" y1="104" x2="1084" y2="68" stroke="#059669" stroke-width="2" marker-end="url(#arrG)"/>
+          <rect x="1086" y="42" width="68" height="44" rx="8" fill="#059669"/>
+          <text x="1120" y="62" text-anchor="middle" font-size="10.5" font-weight="800" fill="#fff">ĐẠT</text>
+          <text x="1120" y="76" text-anchor="middle" font-size="9.5" font-weight="700" fill="#d1fae5">ACCEPTED</text>
+
+          <line x1="1058" y1="144" x2="1084" y2="178" stroke="#dc2626" stroke-width="2" marker-end="url(#arrR)"/>
+          <rect x="1086" y="158" width="68" height="44" rx="8" fill="#dc2626"/>
+          <text x="1120" y="178" text-anchor="middle" font-size="10.5" font-weight="800" fill="#fff">LỖI</text>
+          <text x="1120" y="192" text-anchor="middle" font-size="9.5" font-weight="700" fill="#fee2e2">DEFECTIVE</text>
+        </svg>
+      </div>
+
+      <div class="grid-3" style="flex:0.47;">
+        <div class="card card-blue">
+          <h3><span>Tầng 1: YOLOv7 (pill)</span><span class="badge badge-blue">640×640</span></h3>
+          <ul>
+            <li><strong>Checkpoint:</strong> <code>yolov7_pill_baseline_20261025_v2</code> (ep 29/30).</li>
+            <li><strong>Vai trò:</strong> Cắt ROI chuẩn (median IoU <code>0.8974</code>), đếm mảnh vỡ &amp; xuất siêu dữ liệu hình học <code>(w<sub>rel</sub>, h<sub>rel</sub>)</code>.</li>
+            <li><strong>Cơ chế mới:</strong> Multi-Box Union Crop (+8% lề) giữ trọn các nửa viên gãy khi đưa vào Tầng 2.</li>
+          </ul>
+        </div>
+        <div class="card card-violet">
+          <h3><span>Tầng 2: Scale-Aware DINOv2</span><span class="badge badge-violet">ViT-B/14</span></h3>
+          <ul>
+            <li><strong>Checkpoints tách biệt:</strong> <code>dinov2_scale_aware_11class_v3</code>, <code>dinov2_scale_aware_50class</code> &amp; <code>captured_5drugs_dinov2_v1</code>.</li>
+            <li><strong>Cơ chế cốt lõi:</strong> Letterbox padding + Pooling <code>[CLS+Mean+Max]</code> + Physical Scale MLP 6D + Cosine Head.</li>
+            <li><strong>Ưu thế:</strong> Phá bỏ điểm mù kích thước và đọc tốt chữ dập nổi vi mô.</li>
+          </ul>
+        </div>
+        <div class="card card-emerald">
+          <h3><span>Tầng 3: EfficientNetV2-S</span><span class="badge badge-emerald">224×224</span></h3>
+          <ul>
+            <li><strong>Checkpoints:</strong> <code>efficientnetv2s_hard_negatives_20261109</code> (VAIPE) &amp; <code>efficientnetv2s_captured_v2</code> (5 thuốc thật).</li>
+            <li><strong>Cơ chế cốt lõi:</strong> Trộn <code>450</code> Hard Negatives lành từ VAIPE giúp tự hiểu rãnh chia &amp; chữ nổi là bình thường.</li>
+            <li><strong>Hiệu quả:</strong> Tốc độ cả 3 tầng đạt <strong>30.3–31.4 ms/frame</strong> (~33.0 FPS GPU).</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+
+    <div class="s-foot">
+      <span>Kiến trúc tách tầng giúp chuyển giao sang 5 thuốc nhóm chỉ trong 26.7 giây GPU mà không cần train lại YOLOv7</span>
+      <span>Slide 3 / 12</span>
+    </div>
+  </section>
+
+  <!-- SLIDE 4: TẦNG 1 — PILL DETECTION -->
+  <section class="slide" data-title="4. Tầng 1 — YOLOv7 Detector & Multi-Box Rule">
+    <div class="s-head">
+      <div class="s-title-wrap">
+        <span class="s-kicker">Tầng 1 • Phát hiện, định vị ROI &amp; bắt mảnh vỡ</span>
+        <h2 class="s-title">Tầng 1: YOLOv7 Detector, Multi-Box Rule &amp; Kết Quả Đối Chứng</h2>
+      </div>
+      <span class="badge badge-blue">Model Chính: YOLOv7 Single-Class</span>
+    </div>
+
+    <div class="body grid-45-55">
+      <div class="col">
+        <div class="card card-blue">
+          <h3>Model Chính &amp; Cơ Sở Lựa Chọn Backbone</h3>
+          <ul>
+            <li><strong>Kiến trúc đang dùng:</strong> <strong>YOLOv7</strong> (Single-class <code>pill</code>, Letterbox <code>640×640</code>, NMS IoU <code>0.45</code>).</li>
+            <li><strong>Vì sao chọn YOLOv7 thay DINO / YOLO11s:</strong> Định vị chặt nhất (<strong>74.22% AP@0.5:0.95</strong> vs 73.09% YOLO11s, 71.47% DINO), tạo ít hộp thừa nhất sau NMS (<code>32 FP / 19 FN</code> trên 1.422 ảnh test) và chỉ mất ~5.2 ms/ảnh batch 8 GPU.</li>
+          </ul>
+        </div>
+
+        <div class="card card-amber">
+          <h3>2 Cơ Chế Bổ Sung Cho Bài Toán Thực Tế</h3>
+          <ul>
+            <li><strong>Multi-Box Fragment Rule (11/11):</strong> Ngay khi <code>num_boxes &gt; 1</code> (ví dụ viên <code>2.betahistin24at</code> vỡ đôi thành 2 mảnh), pipeline lập tức bật cờ lỗi <code>DEFECTIVE</code> (video 5 thuốc) / <code>MULTIPLE_PILLS</code> (simulator) và tạo <strong>Union Bounding Box (+8% margin)</strong> để gom đủ cả các mảnh qua Tầng 2 nhận diện tên thuốc.</li>
+            <li><strong>Physical Scale Export:</strong> Xuất vector <code>(w<sub>rel</sub>, h<sub>rel</sub>)</code> của hộp bao so với khung hình gốc truyền cho nhánh hình học Tầng 2.</li>
+          </ul>
+        </div>
+
+        <div class="kpi-strip" style="grid-template-columns:1fr 1fr;">
+          <div class="kpi-box">
+            <div class="k-val" style="color:var(--blue);">98.92% / 99.67%</div>
+            <div class="k-lbl">AP@0.5 &amp; Recall Test VAIPE (Prec 99.45%)</div>
+          </div>
+          <div class="kpi-box">
+            <div class="k-val" style="color:var(--emerald);">30 / 30 &amp; 5 / 6 vỡ</div>
+            <div class="k-lbl">Video Test 100% + Bắt <code>boxes=2</code> vỡ đôi</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="col">
+        <div class="fig-card" style="flex:1;">
+          <img src="figures-step-results/02-detector-comparison.png" alt="Detector Comparison" />
+          <div class="fig-cap">Đối chứng chất lượng hộp bao (AP@0.5:0.95) &amp; lỗi bỏ sót/hộp thừa trên 1.422 ảnh VAIPE Held-out Test</div>
+        </div>
+        <div class="card" style="padding:10px 14px; background:#eff6ff; border-color:#bfdbfe;">
+          <p><strong>Đánh giá Tầng 1:</strong> YOLOv7 đạt độ tin cậy <code>0.83–0.97</code> trên <strong>34/34 ảnh lành</strong> của nhóm, đồng thời phát hiện tách biệt 2 mảnh trên <strong>5/6 mẫu <code>2.betahistin24at</code> gãy đôi</strong>. Với mẫu gãy còn khép khít (<code>boxes=1</code>), Tầng 3 tiếp quản và bắt chính xác với <code>p_def = 1.000</code>.</p>
+        </div>
+      </div>
+    </div>
+
+    <div class="s-foot">
+      <span>Checkpoint: model/runs/detector/yolov7_pill_baseline_20261025_v2/weights/best.pt</span>
+      <span>Slide 4 / 12</span>
+    </div>
+  </section>
+
+  <!-- SLIDE 5: TẦNG 2 — LỘ TRÌNH V1 -> V2 -> V3 -->
+  <section class="slide" data-title="5. Tầng 2 — Lộ trình cải tiến 11 lớp (v1 -> v3)">
+    <div class="s-head">
+      <div class="s-title-wrap">
+        <span class="s-kicker">Tầng 2 • Tiến hóa mô hình nhận diện tinh vi (Fine-Grained Recognition)</span>
+        <h2 class="s-title">Tầng 2: Lộ Trình 3 Thế Hệ v1 &rarr; v2 &rarr; v3 Trên 11 Lớp VAIPE</h2>
+      </div>
+      <span class="badge badge-violet">Đột Phá: 96.79% &rarr; 98.10% Acc (-40.7% Lỗi)</span>
+    </div>
+
+    <div class="body">
+      <div class="grid-3">
+        <div class="card card-blue">
+          <h3><span>v1: FGVC-PIM ResNet-50</span><span class="badge badge-blue">96.79% Acc</span></h3>
+          <ul>
+            <li><strong>Cải tiến (Cách A):</strong> Mở rộng trực tiếp từ 7 lên <strong>11 lớp</strong> thêm <code>[2, 7, 43, 70]</code> (6.984 train / 2.524 val).</li>
+            <li><strong>Thành tích:</strong> Tách 100% cặp <code>10 vs 2</code> &amp; <code>99 vs 43</code> (Macro F1 <code>92.84%</code>).</li>
+            <li><strong>Điểm nghẽn:</strong> Cụm tròn trắng/hồng <code>{7, 46, 70}</code> nhầm nặng (Recall Class 70 chỉ <code>53.41%</code>, <code>39/88</code> sang Class 7).</li>
+          </ul>
+        </div>
+        <div class="card card-amber">
+          <h3><span>v2: Balanced + CLAHE + Trio</span><span class="badge badge-amber">95.68% Acc</span></h3>
+          <ul>
+            <li><strong>Cải tiến (Nhóm 1+2+3):</strong> Weighted Sampler + Loss phạt 3.3× + CLAHE + mô hình phụ <strong>Trio-Specialist</strong> <code>384px</code> cho <code>{7, 46, 70}</code>.</li>
+            <li><strong>Thành tích:</strong> Kéo Class 70 lên <code>58.0%–60.2%</code> Recall, Class 46 lên <code>90.2%</code>.</li>
+            <li><strong>Hạn chế:</strong> CLAHE + xoay làm mờ chữ dập nổi, kéo F1 Class 51 tụt (<code>98.0% &rarr; 93.55%</code>).</li>
+          </ul>
+        </div>
+        <div class="card card-violet">
+          <h3><span>v3: Scale-Aware DINOv2 (Chính)</span><span class="badge badge-violet">98.10% Acc</span></h3>
+          <ul>
+            <li><strong>Phát hiện gốc:</strong> <code>Resize</code> gây <strong>Scale Blindness</strong> &amp; ResNet yếu đọc chữ dập nổi.</li>
+            <li><strong>Đột phá:</strong> DINOv2 ViT-B/14 (<code>336px</code>) + Letterbox + Physical Scale 6D + <code>[CLS+Mean+Max]</code>.</li>
+            <li><strong>Bứt phá:</strong> Macro F1 nhảy lên <strong>96.10%</strong>, Class 70 <strong>87.18% (+18.57%)</strong>, Recall Class 51 đạt <strong>100% (230/230)</strong>, F1 99.78%!</li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="fig-card" style="flex:1;">
+        <img src="figures-step-results/comparison_v1_v2_v3.png" alt="Comparison v1 v2 v3" />
+        <div class="fig-cap">So sánh trực tiếp 3 thế hệ trên toàn bộ 2.524 ảnh Validation độc lập (11 lớp VAIPE)</div>
+      </div>
+    </div>
+
+    <div class="s-foot">
+      <span>Tổng số lỗi trên 2.524 mẫu Validation giảm 40.7% (từ 81 lỗi ở v1 xuống còn 48 lỗi ở v3)</span>
+      <span>Slide 5 / 12</span>
+    </div>
+  </section>
+
+  <!-- SLIDE 6: TẦNG 2 — KIẾN TRÚC & CONFUSION MATRIX V3 -->
+  <section class="slide" data-title="6. Tầng 2 — Kiến trúc Scale-Aware DINOv2 & CM v3">
+    <div class="s-head">
+      <div class="s-title-wrap">
+        <span class="s-kicker">Tầng 2 • Cơ chế kỹ thuật của Model Chính (v3)</span>
+        <h2 class="s-title">Scale-Aware DINOv2 ViT-B/14: Phá Điểm Mù Kích Thước &amp; Ma Trận 11 Lớp</h2>
+      </div>
+      <span class="badge badge-violet">Macro F1: 96.10% • 4 Lớp Đạt 100%</span>
+    </div>
+
+    <div class="body grid-45-55">
+      <div class="col">
+        <div class="card card-violet" style="padding:11px 14px;">
+          <h3>Kiến Trúc Hợp Nhất Đa Phương Thức (Multi-Modal Fusion)</h3>
+          <svg viewBox="0 0 510 185" width="100%" xmlns="http://www.w3.org/2000/svg" style="margin-top:4px;">
+            <defs>
+              <marker id="a2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="#4f46e5"/>
+              </marker>
+            </defs>
+            <!-- Top Vision Branch -->
+            <rect x="4" y="10" width="106" height="62" rx="8" fill="#f5f3ff" stroke="#7c3aed"/>
+            <text x="57" y="34" text-anchor="middle" font-size="11" font-weight="800" fill="#5b21b6">Letterbox ROI</text>
+            <text x="57" y="51" text-anchor="middle" font-size="10" fill="#4c1d95">Giữ tỷ lệ (336²)</text>
+            <line x1="110" y1="41" x2="132" y2="41" stroke="#4f46e5" stroke-width="1.6" marker-end="url(#a2)"/>
+
+            <rect x="135" y="6" width="136" height="70" rx="8" fill="#ede9fe" stroke="#6d28d9" stroke-width="1.5"/>
+            <text x="203" y="27" text-anchor="middle" font-size="11" font-weight="800" fill="#4c1d95">DINOv2 ViT-B/14</text>
+            <text x="203" y="44" text-anchor="middle" font-size="10" fill="#5b21b6">576 Patch Tokens</text>
+            <text x="203" y="60" text-anchor="middle" font-size="9.5" font-weight="700" fill="#6d28d9">[CLS + Mean + Max]</text>
+            <line x1="271" y1="41" x2="294" y2="41" stroke="#4f46e5" stroke-width="1.6" marker-end="url(#a2)"/>
+
+            <rect x="297" y="14" width="78" height="54" rx="8" fill="#f8fafc" stroke="#94a3b8"/>
+            <text x="336" y="36" text-anchor="middle" font-size="10.5" font-weight="800" fill="#0f172a">Vis Proj</text>
+            <text x="336" y="52" text-anchor="middle" font-size="9.5" fill="#475569">2304 &rarr; 512d</text>
+
+            <!-- Bottom Geo Branch -->
+            <rect x="4" y="106" width="267" height="62" rx="8" fill="#eff6ff" stroke="#2563eb"/>
+            <text x="137" y="128" text-anchor="middle" font-size="11" font-weight="800" fill="#1d4ed8">Physical Scale Vector (6D Z-score)</text>
+            <text x="137" y="147" text-anchor="middle" font-size="9.8" fill="#1e40af">w_rel, h_rel, rel_diag, rel_area, AR, log_px_diag</text>
+            <line x1="271" y1="137" x2="294" y2="137" stroke="#4f46e5" stroke-width="1.6" marker-end="url(#a2)"/>
+
+            <rect x="297" y="110" width="78" height="54" rx="8" fill="#f8fafc" stroke="#94a3b8"/>
+            <text x="336" y="132" text-anchor="middle" font-size="10.5" font-weight="800" fill="#0f172a">Geo MLP</text>
+            <text x="336" y="148" text-anchor="middle" font-size="9.5" fill="#475569">6 &rarr; 64d</text>
+
+            <!-- Concat + Cosine -->
+            <line x1="375" y1="41" x2="404" y2="78" stroke="#4f46e5" stroke-width="1.6" marker-end="url(#a2)"/>
+            <line x1="375" y1="137" x2="404" y2="98" stroke="#4f46e5" stroke-width="1.6" marker-end="url(#a2)"/>
+            <rect x="406" y="50" width="98" height="76" rx="10" fill="#0f172a"/>
+            <text x="455" y="76" text-anchor="middle" font-size="11" font-weight="800" fill="#c4b5fd">Fusion 576d</text>
+            <text x="455" y="95" text-anchor="middle" font-size="10.5" font-weight="700" fill="#fff">Cosine Head</text>
+            <text x="455" y="112" text-anchor="middle" font-size="9.5" fill="#93c5fd">Class Output</text>
+          </svg>
+        </div>
+
+        <div class="card card-blue">
+          <h3>Bằng Chứng Kích Thước Thực Đo (Phá Scale Blindness)</h3>
+          <table>
+            <thead>
+              <tr><th>Class ID</th><th class="num">Đường chéo Rel</th><th>Ý nghĩa phân biệt</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><strong>Class 46</strong> (Số "5")</td><td class="num"><code>0.1350</code></td><td>Viên nhỏ nhất (~175–216 px)</td></tr>
+              <tr><td><strong>Class 7</strong> (Tròn phẳng)</td><td class="num"><code>0.1406</code></td><td>Nhỏ hơn Class 70 rõ rệt</td></tr>
+              <tr><td><strong>Class 70</strong> (Tròn có gờ)</td><td class="num"><code>0.1836</code></td><td>Lớn hơn <strong>1.7×</strong> diện tích Class 7</td></tr>
+              <tr><td><strong>Class 51</strong> ("F 250")</td><td class="num"><code>0.2092</code></td><td>Lớn hơn <strong>2.4×</strong> diện tích Class 46</td></tr>
+            </tbody>
+          </table>
+          <p style="margin-top:6px;">Kết hợp <strong><code>Max Patch Pooling</code></strong> giữ lại tín hiệu chữ dập nhỏ trên vài patch thay vì bị trung bình hóa như <code>GAP</code> của CNN.</p>
+        </div>
+      </div>
+
+      <div class="fig-card">
+        <img src="figures-step-results/confusion_matrix_11class_v3_dinov2.png" alt="Confusion Matrix 11 class v3" />
+        <div class="fig-cap">Ma trận nhầm lẫn v3 trên 2.524 mẫu Val: 64, 10, 2, 43, 51 đạt 100% Recall (51 F1 99.78%); Class 70 Precision 100%</div>
+      </div>
+    </div>
+
+    <div class="s-foot">
+      <span>Checkpoint chính thức 11 lớp: model/runs/recognition/dinov2_scale_aware_11class_v3/best.pt</span>
+      <span>Slide 6 / 12</span>
+    </div>
+  </section>
+
+  <!-- SLIDE 7: STRESS TEST 50 LỚP VAIPE -->
+  <section class="slide" data-title="7. Tầng 2 Mở Rộng — Benchmark 50 lớp VAIPE">
+    <div class="s-head">
+      <div class="s-title-wrap">
+        <span class="s-kicker">Tầng 2 • Kiểm chứng khả năng mở rộng quy mô lớn (Scalability Stress-Test)</span>
+        <h2 class="s-title">Mở Rộng 50 Lớp VAIPE: Đa Dạng Hình Thái &amp; Các Cặp Thuốc Song Sinh</h2>
+      </div>
+      <span class="badge badge-violet">20.697 ROIs • Tăng Quy Mô 4.5×</span>
+    </div>
+
+    <div class="body">
+      <div class="kpi-strip">
+        <div class="kpi-box">
+          <div class="k-val" style="color:var(--violet);">96.28% / 93.91%</div>
+          <div class="k-lbl">Val Top-1 Acc / Macro F1 (4.360 ảnh)</div>
+        </div>
+        <div class="kpi-box">
+          <div class="k-val" style="color:var(--blue);">94.17% / 89.60%</div>
+          <div class="k-lbl">Held-out Test Top-1 / Macro F1 (4.477 ảnh)</div>
+        </div>
+        <div class="kpi-box">
+          <div class="k-val" style="color:var(--emerald);">+5.00% F1 | -30.4% Lỗi</div>
+          <div class="k-lbl">So với ResNet-50 (Test Acc 91.62%, F1 84.60%)</div>
+        </div>
+        <div class="kpi-box">
+          <div class="k-val" style="color:var(--navy);">22 / 50 lớp &ge; 99%</div>
+          <div class="k-lbl">Số lớp đạt F1 &ge; 99% (ResNet-50 chỉ 9/50)</div>
+        </div>
+      </div>
+
+      <div style="display:grid; grid-template-columns:1.1fr 0.92fr 0.54fr; gap:12px; flex:1; min-height:0;">
+        <div class="fig-card" style="padding:6px;">
+          <img src="figures-step-results/vaipe_50class_f1_comparison.png" alt="50-class F1 comparison" />
+          <div class="fig-cap">F1-Score từng lớp trên Test (4.477 mẫu)</div>
+        </div>
+
+        <div class="col" style="gap:9px;">
+          <div class="card card-emerald">
+            <h3>Đột Phá Nhờ Bảo Toàn Hình Dạng &amp; Tỷ Lệ</h3>
+            <ul>
+              <li><strong>Class 67</strong> (Softgel oval nâu tối): ResNet <code>Resize</code> vuông nhầm toàn bộ <code>40/40</code> sang <code>64</code> tròn đen (F1 <code>0.00%</code>) &rarr; DINOv2 giữ <code>AR=1.35</code> nhảy vọt <strong>94.74% F1 (+94.74%)</strong>.</li>
+              <li><strong>Class 50</strong> (Tam giác kem, chỉ 20 train): <code>67.61%</code> &rarr; <strong>100.00% F1 (+32.39%)</strong>.</li>
+              <li><strong>Class 90</strong> (Sinh ba với <code>89, 99</code>): <code>53.33%</code> &rarr; <strong>88.89% (+35.56%)</strong>; nhóm thuôn trắng tăng Mean F1 <strong>+8.45%</strong>.</li>
+            </ul>
+          </div>
+          <div class="card card-amber">
+            <h3>Phân Tích Điểm Nghẽn Vật Lý Còn Lại</h3>
+            <ul>
+              <li><strong>Song sinh số "5" (<code>47 vs 46</code>):</strong> Cùng tròn nhỏ (<code>diag 0.124 vs 0.135</code>), dập số "5"; lóa/mờ ảnh điện thoại làm <code>21/30</code> mẫu 47 lẫn sang 46 (F1 <code>11.76%</code>).</li>
+              <li><strong>Nhóm tròn trắng (<code>70, 46 vs 7</code>):</strong> <code>38/100</code> mẫu 70 &amp; <code>22/79</code> mẫu 46 bị mất rãnh/chữ dưới ánh sáng phẳng VAIPE.</li>
+              <li><strong>Thiếu mẫu Val/Train cực ít:</strong> Một số lớp như <code>40, 105</code> dao động trên test nhỏ (<code>N=20–21</code>) cần bổ sung thêm mẫu thu thập chuẩn.</li>
+            </ul>
+          </div>
+        </div>
+
+        <div class="fig-card" style="padding:6px;">
+          <img src="figures-step-results/vaipe_50class_top_confused_pairs.png" alt="Top 6 confused pairs" />
+          <div class="fig-cap">Top 6 cặp dễ nhầm nhất</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="s-foot">
+      <span>Dữ liệu &amp; weights tách biệt hoàn toàn: data/processed/vaipe/recognition/yolov7_50class/ &amp; dinov2_scale_aware_50class/best.pt</span>
+      <span>Slide 7 / 12</span>
+    </div>
+  </section>
+
+  <!-- SLIDE 8: TẦNG 3 — DEFECT INSPECTION -->
+  <section class="slide" data-title="8. Tầng 3 — EfficientNetV2-S & Triệt tiêu Báo lỗi oan">
+    <div class="s-head">
+      <div class="s-title-wrap">
+        <span class="s-kicker">Tầng 3 • Kiểm tra phế phẩm ngoại quan (Normal vs Defective)</span>
+        <h2 class="s-title">Tầng 3: EfficientNetV2-S &amp; Triệt Tiêu 16.1% Báo Lỗi Oan</h2>
+      </div>
+      <span class="badge badge-emerald">Model Chính: EfficientNetV2-S (224×224)</span>
+    </div>
+
+    <div class="body">
+      <div class="grid-2" style="flex:0.46;">
+        <div class="card card-blue">
+          <h3><span>Model Chính &amp; Lý Do Chọn EfficientNetV2-S Thay ResNet-50</span></h3>
+          <ul>
+            <li><strong>Theo chuẩn bài báo PharmaVision</strong> dùng <strong>EfficientNetV2-S</strong> (21.46M params, 83 MB, 1280-d) gọn hơn ResNet-50 (25.56M params, 98 MB, 2048-d).</li>
+            <li><strong>Baseline đóng băng:</strong> ít báo lỗi oan hơn ResNet-50 (<code>19/30</code> vs <code>24/30</code>, F2 <code>86.31%</code> vs <code>86.21%</code>); sau fine-tune 2 block cuối (<code>6–7</code>) đạt <strong>100% Recall</strong>, F2 <strong>94.94%</strong> (Val) &amp; <strong>94.00% F1</strong> (Test). <em>(Lưu ý: chưa chạy fine-tune đối đầu cho ResNet-50.)</em></li>
+          </ul>
+        </div>
+        <div class="card card-emerald">
+          <h3><span>3 Bước Cải Tiến Triệt Tiêu Báo Lỗi Oan (False Alarm)</span></h3>
+          <ul>
+            <li><strong>Bước 1 — Ngưỡng theo lớp &amp; Thử nghiệm Contour:</strong> <code>class_thresholds.json</code> hạ FA VAIPE từ <code>16.11% &rarr; 6.33%</code>. Dual-Zone Contour bắt mẻ cạnh tốt trên PillQC (<code>79.1%</code> Recall, <code>2.5 ms</code>) nhưng hỏng trên nền VAIPE nhiễu (<code>83.63%</code> FA).</li>
+            <li><strong>Bước 2 — Hard Negative Mining (09/11):</strong> Trộn PharmaVision + <strong>450 mẫu lành khó VAIPE</strong> (rãnh chia <code>91</code>, chữ nổi <code>89</code>, khớp nang <code>99</code>) &rarr; FA tụt xuống <strong>0.10%</strong> (<code>Class 91/99 = 0.00%</code>).</li>
+            <li><strong>Bước 3 — Domain Adaptation (11/11):</strong> Tinh chỉnh <code>10.8s</code> GPU thêm 44 ảnh nhóm (giải quyết báo oan trên <code>2.betahistin24at</code>) + kết hợp cờ <code>n_boxes &gt; 1</code>.</li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="fig-card" style="flex:0.54;">
+        <img src="figures-step-results/slide_layer3_defect_evolution.png" alt="Layer 3 Defect Evolution" />
+      </div>
+    </div>
+
+    <div class="s-foot">
+      <span>Checkpoints: efficientnetv2s_hard_negatives_20261109/best.pt &amp; efficientnetv2s_captured_v2/best.pt</span>
+      <span>Slide 8 / 12</span>
+    </div>
+  </section>
+
+  <!-- SLIDE 9: CHUYỂN GIAO 5 THUỐC THỰC TẾ CỦA NHÓM -->
+  <section class="slide" data-title="9. Chuyển giao 5 loại thuốc thực tế (data/captured)">
+    <div class="s-head">
+      <div class="s-title-wrap">
+        <span class="s-kicker">Thực nghiệm dữ liệu thật của nhóm (data/captured/)</span>
+        <h2 class="s-title">Làm Sạch Dữ Liệu &amp; Chuyển Giao Nhanh Sang 5 Thuốc Thực Tế</h2>
+      </div>
+      <span class="badge badge-blue">44 Ảnh Tĩnh • Cách Ly 100% Video Test</span>
+    </div>
+
+    <div class="body grid-45-55">
+      <div class="col">
+        <div class="card card-blue">
+          <h3>Chiến Lược Tách Dữ Liệu &amp; Làm Sạch Nhãn</h3>
+          <ul>
+            <li>Tách riêng 5 tên thuốc thật thành bài toán mới (không ép vào 11 ID số của VAIPE) vì bộ thuốc nhóm có ngoại hình khác biệt hoàn toàn.</li>
+            <li>Phát hiện &amp; chuyển ảnh <code>044547976F47092F3A.JPG</code> đặt nhầm sang đúng lớp <code>3.neuropyl800</code> &rarr; bộ train sạch: <strong>34 ảnh normal + 10 ảnh defective</strong>.</li>
+            <li>Giữ nguyên video quay thật <strong>67.2 giây</strong> trong <code>data/captured/test/</code> làm tập kiểm thử độc lập tuyệt đối.</li>
+          </ul>
+        </div>
+
+        <div class="card card-violet">
+          <h3>Hiệu Quả Transfer Learning Từ Mô Hình VAIPE</h3>
+          <ul>
+            <li><strong>Zero-shot trước khi train lại:</strong> Rút đặc trưng trực tiếp từ <code>Scale-Aware DINOv2 v3</code> (Leave-One-Out 1-NN trên 34 ảnh lành) đạt ngay <strong>33 / 34 (97.06%)</strong>!</li>
+            <li><strong>Adapt Tầng 2 (<code>captured_5drugs_dinov2_v1</code>):</strong> Giữ 2 block cuối + Rotation 360°, huấn luyện <strong>15.9 giây</strong> GPU.</li>
+            <li><strong>Adapt Tầng 3 (<code>efficientnetv2s_captured_v2</code>):</strong> Replay PharmaVision + VAIPE Hard-Neg + ảnh nhóm trong <strong>10.8 giây</strong> GPU.</li>
+          </ul>
+        </div>
+
+        <div class="card" style="padding:9px 14px;">
+          <table>
+            <thead><tr><th>Tên thuốc (Captured)</th><th class="num">Normal</th><th class="num">Defective</th><th>Đặc điểm lỗi</th></tr></thead>
+            <tbody>
+              <tr><td><code>0.pracetam800</code></td><td class="num">13</td><td class="num">4</td><td>Mẻ cạnh góc</td></tr>
+              <tr><td><code>1.haxium40</code></td><td class="num">4</td><td class="num">0</td><td>Viên nang tím</td></tr>
+              <tr><td><code>2.betahistin24at</code></td><td class="num">7</td><td class="num">6</td><td>Vỡ đôi / nứt giữa</td></tr>
+              <tr><td><code>3.neuropyl800</code></td><td class="num">7</td><td class="num">0</td><td>Cam chữ "PR 800"</td></tr>
+              <tr><td><code>modom's</code></td><td class="num">3</td><td class="num">0</td><td>Tròn nhỏ trắng xanh</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="col">
+        <div class="fig-card" style="flex:0.62;">
+          <img src="figures-step-results/captured_normal_all.png" alt="Captured Normal 34 images" />
+          <div class="fig-cap">34 ảnh mẫu Lành của 5 loại thuốc thực tế (sau khi làm sạch nhãn 3.neuropyl800)</div>
+        </div>
+        <div class="fig-card" style="flex:0.38; border-color:#fecaca; background:#fffafa;">
+          <img src="figures-step-results/captured_defective.png" alt="Captured Defective 10 images" />
+          <div class="fig-cap" style="color:#b91c1c;">10 ảnh mẫu Lỗi: 4 ca mẻ góc 0.pracetam800 &amp; 6 ca gãy vỡ đôi 2.betahistin24at</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="s-foot">
+      <span>Tổng thời gian thích nghi cả Tầng 2 và Tầng 3 sang 5 thuốc nhóm: chỉ 26.7 giây trên RTX 5060 Ti</span>
+      <span>Slide 9 / 12</span>
+    </div>
+  </section>
+
+  <!-- SLIDE 10: KẾT QUẢ VIDEO TEST ĐỘC LẬP -->
+  <section class="slide" data-title="10. Kết quả End-to-End Video Test (67.2s)">
+    <div class="s-head">
+      <div class="s-title-wrap">
+        <span class="s-kicker">Kiểm chứng End-to-End trên Video độc lập (30 keyframes sạch &amp; 1.008 frames demo)</span>
+        <h2 class="s-title">Kết Quả Video Test 67.2s: Đạt Tuyệt Đối 30 / 30 (33.0 FPS)</h2>
+      </div>
+      <span class="badge badge-emerald">100% Accuracy Toàn Pipeline</span>
+    </div>
+
+    <div class="body grid-55-45">
+      <div class="fig-card" style="background:#0f172a; padding:8px;">
+        <img src="figures-step-results/video_test_ai_predictions.png" alt="Video Test AI Predictions 30 frames" />
+        <div class="fig-cap" style="color:#cbd5e1;">Lưới trực quan 30 khung hình kiểm thử độc lập (Xanh: NORMAL | Đỏ: DEFECTIVE)</div>
+      </div>
+
+      <div class="col">
+        <div class="kpi-strip" style="grid-template-columns:1fr 1fr;">
+          <div class="kpi-box" style="border-left:4px solid var(--emerald);">
+            <div class="k-val" style="color:var(--emerald);">30 / 30 (100%)</div>
+            <div class="k-lbl">Tầng 1 Detection &amp; Tầng 2 Nhận diện 5 thuốc</div>
+          </div>
+          <div class="kpi-box" style="border-left:4px solid var(--blue);">
+            <div class="k-val" style="color:var(--blue);">30.3 ms/frame</div>
+            <div class="k-lbl">~33.0 FPS render 1.008 frames (31.4 ms sync)</div>
+          </div>
+        </div>
+
+        <div class="card card-emerald">
+          <h3>Phân Tách Tuyệt Đối Giữa Viên Lành &amp; Viên Lỗi</h3>
+          <ul>
+            <li><strong>25 / 25 khung hình Lành (0% False Alarm):</strong> Xác suất lỗi <code>p_defect = 0.000 – 0.033</code>; Tầng 2 tự tin <strong>98.6% – 99.7%</strong> ở mọi góc xoay 360° (triệt tiêu hoàn toàn báo oan trên <code>2.betahistin24at</code>).</li>
+            <li><strong>5 / 5 khung hình Lỗi (100% Defect Recall):</strong> Xác suất lỗi <code>p_defect = 0.955 – 1.000</code>, nhận diện đúng tên thuốc <code>67.4% – 98.8%</code>:
+              <div class="tag-row">
+                <span class="tag" style="background:#fee2e2; color:#991b1b;">sec_41: Vỡ tách rời (boxes=2)</span>
+                <span class="tag" style="background:#fee2e2; color:#991b1b;">sec_47/48: Vỡ khép sát (p=1.00)</span>
+                <span class="tag" style="background:#fee2e2; color:#991b1b;">sec_56/57: Mẻ góc (p=0.96–1.00)</span>
+              </div>
+            </li>
+          </ul>
+        </div>
+
+        <div class="card card-blue">
+          <h3>Ý Nghĩa Thực Tế Khi Triển Khai</h3>
+          <ul>
+            <li>Khoảng cách phân tách xác suất giữa viên lành (<code>&le; 0.033</code>) và viên lỗi (<code>&ge; 0.955</code>) đạt độ rộng <strong>&gt; 0.92 điểm</strong>, cực kỳ an toàn để đặt ngưỡng <code>0.40</code> mà không lo rung nhiễu biên.</li>
+            <li>Xuất sẵn video minh chứng trực quan 15 FPS cho 67.2 giây video tại <code>data/captured/test/ai_demo_result.mp4</code>.</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+
+    <div class="s-foot">
+      <span>Script kiểm thử: eval_video_test_3layers.py &amp; render_demo_video_3layers.py trên RTX 5060 Ti 16GB</span>
+      <span>Slide 10 / 12</span>
+    </div>
+  </section>
+
+  <!-- SLIDE 11: ĐÁNH GIÁ & PHÂN TÍCH CHUYÊN SÂU -->
+  <section class="slide" data-title="11. Đánh giá & Phân tích chuyên sâu">
+    <div class="s-head">
+      <div class="s-title-wrap">
+        <span class="s-kicker">Phân tích khoa học • Góc nhìn kỹ thuật &amp; giới hạn thực tế</span>
+        <h2 class="s-title">Đánh Giá Toàn Diện: Những Gì Đã Chứng Minh &amp; Giới Hạn Hiện Tại</h2>
+      </div>
+      <span class="badge badge-amber">Đánh Giá Trung Thực Cho Bảo Vệ Đồ Án</span>
+    </div>
+
+    <div class="body">
+      <div class="grid-2" style="flex:1;">
+        <div class="card card-emerald" style="display:flex; flex-direction:column; gap:8px;">
+          <h3><span>Điểm Mạnh Cốt Lõi Đã Được Chứng Minh</span><span class="badge badge-emerald">Strengths</span></h3>
+          <ul>
+            <li><strong>Tìm đúng nguyên nhân gốc ở Tầng 2:</strong> Không chạy theo tinh chỉnh loss mù quáng; đã chứng minh bằng thống kê BBox về <em>Scale Blindness</em> &rarr; dùng <strong>Scale-Aware DINOv2 + Letterbox + Max Patch Pooling</strong> giải quyết đồng thời 11 lớp (<code>98.10%</code>) và mở rộng 50 lớp (<code>94.17%</code> Test, giải <code>Class 67</code> từ <code>0% &rarr; 94.74%</code>).</li>
+            <li><strong>Xử lý tận gốc False Alarm ở Tầng 3:</strong> Chứng minh thuật toán Contour đơn giản vỡ trận trên nền VAIPE thực tế (<code>83.63% FA</code>), trong khi <strong>Hard Negative Mining</strong> dạy mạng hiểu rãnh chia &amp; chữ nổi giúp giảm FA <strong>160 lần</strong> (<code>16.11% &rarr; 0.10%</code>).</li>
+            <li><strong>Kiến trúc Modular dễ mở rộng:</strong> Chỉ mất <strong>26.7 giây GPU</strong> trên 44 ảnh để thích nghi sang 5 thuốc mới của nhóm với <strong>100% độ chính xác (30/30)</strong> trên video độc lập.</li>
+            <li><strong>An toàn phòng ngừa kẹt/vỡ:</strong> Kết hợp chặt <code>n_boxes &gt; 1</code> với Union Crop +8% và ngưỡng an toàn không thả trong Simulator.</li>
+          </ul>
+        </div>
+
+        <div class="card card-red" style="display:flex; flex-direction:column; gap:8px;">
+          <h3><span>Giới Hạn Thực Tế &amp; Điểm Cần Thẳng Thắn Lưu Ý</span><span class="badge badge-red">Limitations</span></h3>
+          <ul>
+            <li><strong>Giới hạn quang học &amp; góc chụp đơn camera:</strong> Camera soi từ trên cao không nhìn thấy vết nứt ở <strong>mặt úp dưới</strong>; ảnh điện thoại VAIPE thiếu sáng xiên làm mất gờ dập khiến cặp song sinh trắng trơn (<code>47 vs 46</code>: 11.76% F1, <code>70 vs 7</code>) chạm giới hạn vật lý của RGB 2D.</li>
+            <li><strong>Ràng buộc giả định Single-Pill (<code>n_boxes &gt; 1</code>):</strong> Trong code video demo hiện tại, mọi frame có &ge; 2 hộp đều bị gom Union thành 1 crop và gắn nhãn <code>DEFECTIVE</code> (kể cả 2 viên lành đứng cùng frame) &rarr; chỉ phù hợp cho buồng soi từng hốc đơn viên.</li>
+            <li><strong>Khoảng cách từ GPU Lab sang phần cứng Raspberry Pi 4:</strong> Tốc độ <code>33.0 FPS</code> đo trên <code>RTX 5060 Ti</code>; chưa đo độ trễ thực của <code>Scale-Aware DINOv2</code> sau khi lượng tử hóa ONNX/INT8 trên <strong>Raspberry Pi 4</strong>.</li>
+            <li><strong>Quy mô mẫu thực tế &amp; đối chứng Tầng 3:</strong> Tập <code>data/captured/</code> mới có 44 ảnh + 1 video nền carton; chưa thu trong buồng chụp kín gắn LED của máy thật và chưa chạy fine-tune đối chứng cho ResNet-50 ở Tầng 3.</li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="kpi-strip">
+        <div class="kpi-box">
+          <div class="k-val" style="color:var(--blue);">20.697 ROIs</div>
+          <div class="k-lbl">Kiểm chứng 50 lớp VAIPE tách biệt (4.477 ảnh Test)</div>
+        </div>
+        <div class="kpi-box">
+          <div class="k-val" style="color:var(--emerald);">160× Giảm FA</div>
+          <div class="k-lbl">VAIPE False Alarm 16.11% &rarr; 0.10% &amp; PillQC 0.00%</div>
+        </div>
+        <div class="kpi-box">
+          <div class="k-val" style="color:var(--violet);">26.7s Thích Nghi</div>
+          <div class="k-lbl">Transfer sang 5 thuốc nhóm • Đạt 30/30 Video độc lập</div>
+        </div>
+        <div class="kpi-box">
+          <div class="k-val" style="color:var(--amber);">Khoảng Cách Edge</div>
+          <div class="k-lbl">33.0 FPS đo trên RTX 5060 Ti • Chưa đo ONNX trên RPi 4</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="s-foot">
+      <span>Phân tích dựa trên số liệu thực đo và thiết kế thực tế tại DeTai/de-tai-may-dem-va-loai-vien-loi-ai.md</span>
+      <span>Slide 11 / 12</span>
+    </div>
+  </section>
+
+  <!-- SLIDE 12: TỔNG KẾT & HƯỚNG PHÁT TRIỂN -->
+  <section class="slide" data-title="12. Tổng kết Model chính & Lộ trình IoT">
+    <div class="s-head">
+      <div class="s-title-wrap">
+        <span class="s-kicker">Chốt kiến trúc hiện tại &amp; Kế hoạch tích hợp hoàn chỉnh</span>
+        <h2 class="s-title">Tổng Kết Bộ Model Chính Thức &amp; Lộ Trình Đưa Lên Máy IoT</h2>
+      </div>
+      <span class="badge badge-blue">Sẵn Sàng Tích Hợp Phần Cứng</span>
+    </div>
+
+    <div class="body">
+      <div class="card" style="padding:11px 14px;">
+        <h3>Bảng Chốt Model Chính Đang Sử Dụng Toàn Hệ Thống</h3>
+        <table>
+          <thead>
+            <tr>
+              <th>Tầng AI</th>
+              <th>Model Chính Thức Hiện Tại</th>
+              <th>Cơ Chế Đột Phá Áp Dụng</th>
+              <th>Kết Quả Đại Diện</th>
+              <th>Checkpoint Độc Lập</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>Tầng 1</strong><br>Detection</td>
+              <td><strong>YOLOv7</strong> (Single-class <code>pill</code>, 640px)</td>
+              <td>Multi-Box Fragment Rule (<code>n_boxes&gt;1</code>) + Union Crop (+8%) + Scale Export</td>
+              <td><strong>98.92% AP@0.5</strong> VAIPE<br><strong>30/30</strong> Video Test</td>
+              <td><code>yolov7_pill_baseline_20261025_v2/weights/best.pt</code></td>
+            </tr>
+            <tr>
+              <td><strong>Tầng 2</strong><br>Recognition</td>
+              <td><strong>Scale-Aware DINOv2 ViT-B/14</strong><br>(336px + Geo MLP + Cosine Head)</td>
+              <td>Letterbox + <code>[CLS+Mean+Max]</code> Pooling + 6D Physical Scale Fusion</td>
+              <td><strong>98.10%</strong> (11c) | <strong>94.17%</strong> (50c)<br><strong>30/30</strong> (5 thuốc nhóm)</td>
+              <td><code>dinov2_scale_aware_11class_v3</code> / <code>_50class</code> / <code>captured_5drugs_dinov2_v1</code></td>
+            </tr>
+            <tr>
+              <td><strong>Tầng 3</strong><br>Defect</td>
+              <td><strong>EfficientNetV2-S</strong><br>(Fine-tune blocks 6–7, 224px)</td>
+              <td>Hard Negative Mining VAIPE (450 mẫu) + Domain Adapt 5 thuốc nhóm</td>
+              <td><strong>0.10% FA</strong> VAIPE (giảm 160×)<br><strong>25/25 Normal</strong> &amp; <strong>5/5 Defect</strong></td>
+              <td><code>efficientnetv2s_hard_negatives_20261109</code> / <code>efficientnetv2s_captured_v2</code></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="grid-4" style="flex:1;">
+        <div class="card card-blue">
+          <h3>1. Phần Cứng Buồng Chụp</h3>
+          <p>Đóng hộp che sáng kèm <strong>LED chiếu góc xiên (Oblique Lighting)</strong> gắn phía trên hốc đĩa bước <code>28BYJ-48</code> để làm nổi 100% gờ cạnh và chữ dập chìm trên viên trắng.</p>
+        </div>
+        <div class="card card-violet">
+          <h3>2. Dữ Liệu Buồng Soi Thật</h3>
+          <p>Chụp bổ sung tập mẫu trực tiếp ngay trong hốc đĩa thật (đa hướng xoay) để hiệu chỉnh lại bộ cân chỉnh hình học <code>compute_geo()</code> và ngưỡng <code>p_defect</code>.</p>
+        </div>
+        <div class="card card-emerald">
+          <h3>3. Tối Ưu Chạy Edge (Pi 4)</h3>
+          <p>Xuất pipeline sang <strong>ONNX / INT8</strong> (hoặc tách nhánh Inference server nhẹ) và đo cycle time thực tế trên Raspberry Pi 4 cho nhịp dừng từng hốc.</p>
+        </div>
+        <div class="card card-amber">
+          <h3>4. Khép Vòng Điều Khiển</h3>
+          <p>Nối <code>decision_simulator.py</code> với <strong>Servo SG90</strong> 3 góc, <strong>3 cảm biến quang</strong> xác nhận rơi máng (chỉ cộng bộ đếm sau khi rơi) và đồng bộ <strong>ThingsBoard MQTT</strong>.</p>
+        </div>
+      </div>
+    </div>
+
+    <div class="s-foot">
+      <span>Báo cáo tổng hợp: model/reports/BAO-CAO-TONG-KET-AI-20261111.md • Benchmark 50 lớp: recognition-50class-vaipe-benchmark-20261111.md</span>
+      <span>Slide 12 / 12</span>
+    </div>
+  </section>
+
+</div>
+
+<div id="hud">
+  <button id="prevBtn" title="Slide trước (←)">← Trước</button>
+  <select id="slideSelect"></select>
+  <button id="nextBtn" title="Slide tiếp (→)">Sau →</button>
+  <button id="fsBtn" title="Toàn màn hình (F)">Toàn màn hình</button>
+  <button id="printBtn" title="In / Lưu PDF 16:9">Xuất PDF</button>
+</div>
+
+<script>
+  const slides = Array.from(document.querySelectorAll('.slide'));
+  const select = document.getElementById('slideSelect');
+  let current = 0;
+
+  slides.forEach((s, idx) => {
+    const opt = document.createElement('option');
+    opt.value = idx;
+    opt.textContent = s.dataset.title || `Slide ${idx + 1}`;
+    select.appendChild(opt);
+  });
+
+  function scaleActiveSlide() {
+    if (window.matchMedia('print').matches) return;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const scale = Math.min((vw - 24) / 1280, (vh - 64) / 720, 1.35);
+    slides.forEach(s => {
+      s.style.transform = `scale(${scale})`;
+    });
+  }
+
+  function showSlide(idx) {
+    current = (idx + slides.length) % slides.length;
+    slides.forEach((s, i) => s.classList.toggle('active', i === current));
+    select.value = String(current);
+    scaleActiveSlide();
+  }
+
+  document.getElementById('prevBtn').addEventListener('click', () => showSlide(current - 1));
+  document.getElementById('nextBtn').addEventListener('click', () => showSlide(current + 1));
+  select.addEventListener('change', (e) => showSlide(Number(e.target.value)));
+  document.getElementById('fsBtn').addEventListener('click', () => {
+    if (!document.fullscreenElement) document.documentElement.requestFullscreen?.();
+    else document.exitFullscreen?.();
+  });
+  document.getElementById('printBtn').addEventListener('click', () => window.print());
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowRight' || e.key === 'PageDown' || e.key === ' ') {
+      e.preventDefault(); showSlide(current + 1);
+    } else if (e.key === 'ArrowLeft' || e.key === 'PageUp') {
+      e.preventDefault(); showSlide(current - 1);
+    } else if (e.key.toLowerCase() === 'f') {
+      document.getElementById('fsBtn').click();
+    }
+  });
+
+  window.addEventListener('resize', scaleActiveSlide);
+  showSlide(0);
+</script>
+</body>
+</html>

@@ -119,3 +119,38 @@ CUDA_VISIBLE_DEVICES='' OMP_NUM_THREADS=4 .venv/bin/python model/scripts/train_v
 ```
 
 Kết quả và giới hạn ở [báo cáo VAIPE CPU](reports/recognition-vaipe-solution-review-cpu-20261027.md). Script không tải hay đọc test; GPU không được sử dụng.
+
+## Nghiên cứu đối chiếu ảnh mẫu và chi tiết cục bộ — 28/10/2026
+
+Nhánh nghiên cứu mới dùng **viên đang xét + ảnh mẫu train của thuốc mục tiêu**. `train_reference_pair_verifier.py` học một bộ so cặp chung trên embedding PIM và DINOv2 đã lưu; không có đầu phân loại cố định bảy ID. Trong phép đo này vẫn dùng bảy mục tiêu để so với cổng cũ trên cùng tập. Train gồm 7.383 ROI thuộc 40 ID; cặp dương bắt buộc khác nhóm chụp, âm gồm mẫu ngẫu nhiên và mẫu gần giống từ train. 33 ID âm train tách khỏi tất cả ID unknown validation; loại 107. Mỗi mục tiêu có 16 ảnh mẫu từ 16 nhóm train. Cặp dương chỉ có ở các ID có ít nhất hai nhóm chụp.
+
+```bash
+CUDA_VISIBLE_DEVICES='' OPENBLAS_NUM_THREADS=4 OMP_NUM_THREADS=4 \
+  .venv/bin/python model/scripts/train_reference_pair_verifier.py \
+  --out model/runs/recognition/reference_pair_cpu_20261028
+
+# Tiếp tục cùng run và cùng cấu hình sau khi bị ngắt:
+CUDA_VISIBLE_DEVICES='' OPENBLAS_NUM_THREADS=4 OMP_NUM_THREADS=4 \
+  .venv/bin/python model/scripts/train_reference_pair_verifier.py \
+  --out model/runs/recognition/reference_pair_cpu_20261028 --resume
+```
+
+Mặc định CPU, 4 thread, 20 epoch đã định trước, 32 bước/epoch, batch 512, AdamW và cosine LR. `--device cuda` có trong CLI nhưng lần này chỉ thử CPU. `last.pt` lưu model, optimizer, scheduler, epoch và RNG; checkpoint ghi nguyên tử sau mỗi epoch. Resume trở về cuối epoch đã lưu, không tiếp tục giữa một batch. SHA-256 code, feature và manifest cùng cấu hình phải khớp. Đã kiểm thử hai epoch liên tục so với dừng sau epoch 1 rồi resume: trọng số, optimizer, scheduler, loss, learning rate và RNG khớp chính xác trên CPU. Đây là kiểm thử ngắn, không phải thử nghiệm tính tất định CUDA.
+
+`evaluate_reference_patches_cpu.py` dùng DINOv2 ViT-S/14 chính thức có sẵn, giữ nguyên tỷ lệ/toàn bộ ROI bằng letterbox 224 px; bỏ vùng padding khỏi pooling các patch 8×8. Nó so chi tiết cục bộ hai chiều với ảnh mẫu và thử kết hợp điểm cổng PIM gốc. Đây chưa phải segmentation nền viên và chưa phải OCR chữ khắc. Manifest unknown không có crop lưu sẵn nên script cắt từ ảnh gốc theo tọa độ ROI; known dùng crop đã xuất.
+
+```bash
+CUDA_VISIBLE_DEVICES='' OPENBLAS_NUM_THREADS=4 OMP_NUM_THREADS=4 \
+  .venv/bin/python model/scripts/evaluate_reference_patches_cpu.py \
+  --out model/runs/recognition/reference_patches_cpu_20261028
+
+# Cache từng batch cho phép chạy tiếp; không cần optimizer vì encoder đóng băng:
+CUDA_VISIBLE_DEVICES='' OPENBLAS_NUM_THREADS=4 OMP_NUM_THREADS=4 \
+  .venv/bin/python model/scripts/evaluate_reference_patches_cpu.py \
+  --out model/runs/recognition/reference_patches_cpu_20261028 --resume
+
+CUDA_VISIBLE_DEVICES='' RUN_REFERENCE_RESUME_TEST=1 \
+  .venv/bin/python -m unittest discover -s model/tests -p test_reference_verification.py -v
+```
+
+Không cần cài thêm thư viện. Cần các cache `open_set_features_20261026`, `dinov2_vits14_features_20261027`, ROI train/validation, source Torch Hub DINOv2 và trọng số chính thức tại các đường dẫn đã ghi phía trên. Chạy lại từ đầu phải chọn thư mục output mới; script patch đọc gallery của run pair mặc định. Cả hai phép thử chọn biến thể/ngưỡng bằng calibration trước khi tổng hợp phần validation còn lại; validation này đã xem nhiều lần và chỉ là chẩn đoán. Kết quả ở `results.json`, điểm từng ROI ở `scores.npz`; quyết định chọn/bỏ và nguồn nghiên cứu được ghi trong [báo cáo chính](reports/BAO-CAO-TIEN-DO-AI.md). Các script không phát lệnh phần cứng.

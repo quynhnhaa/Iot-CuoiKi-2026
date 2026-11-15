@@ -274,12 +274,13 @@ def simulate_end_to_end(recognition_eval, defect_model, roi_loader, device, thre
         cls_cfg = thresholds_cfg.get('classes', {}).get(str(target_id), {}) if thresholds_cfg else {}
         min_conf = float(cls_cfg.get('min_confidence', CONFIDENCE_THRESHOLD))
         min_margin = float(cls_cfg.get('min_margin', 0.0))
+        defect_thr = float(cls_cfg.get('defect_threshold', DEFECT_THRESHOLD))
 
         # Decision simulation for every sample under this target_id
         pred_is_target = (all_preds == target_idx) & (all_confs >= min_conf) & (all_margins >= min_margin)
         routes = []
         for match, dprob in zip(pred_is_target, all_defect_probs):
-            dstatus = 'defective' if dprob >= DEFECT_THRESHOLD else 'normal'
+            dstatus = 'defective' if dprob >= defect_thr else 'normal'
             dec = decide(Observation(pill_count=1, image_usable=True,
                                     target_matches=bool(match), defect_status=dstatus,
                                     hardware_ready=False))
