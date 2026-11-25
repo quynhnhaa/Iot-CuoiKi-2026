@@ -94,7 +94,7 @@ def test_count_only_counts_every_separate_fragment(tmp_path,monkeypatch,number):
         assert path.name=='detector.onnx', 'Counting must not load recognition/defect models'
         return raw, {'load_ms':0.,'inference_ms':0.}
     monkeypatch.setattr(module,'run_session',detector_only)
-    result=module.predict(Image.new('RGB',(640,640)),tmp_path,detector='yolov7',count_only=True)
+    result=module.predict(Image.new('RGB',(640,640)),tmp_path,detector='yolov7',recognizer='dinov2_base',count_only=True)
     assert result['count']==number==result['box_count']==len(result['objects'])
     assert [o['object_id'] for o in result['objects']]==list(range(1,number+1))
     assert result['detector_config']['confidence']==.25
@@ -115,7 +115,7 @@ def test_defective_single_object_still_counts_as_one(tmp_path,monkeypatch):
                  'defect.onnx':np.array([[-10.,10.]],np.float32)}
         return outputs[path.name], {'load_ms':0.,'inference_ms':0.}
     monkeypatch.setattr(module,'run_session',run)
-    result=module.predict(Image.new('RGB',(640,640)),tmp_path,detector='yolov7')
+    result=module.predict(Image.new('RGB',(640,640)),tmp_path,detector='yolov7',recognizer='dinov2_base')
     assert result['count']==1
     assert result['defect']['status']=='DEFECTIVE'
     assert result['objects'][0]['bbox']==[295.,295.,50.,50.]
@@ -157,7 +157,7 @@ def test_multiple_objects_are_classified_and_counted_by_class(tmp_path,monkeypat
             return [np.array([z],np.float32) for z in [[9,0,0],[0,9,0],[0,9,0]]],{'load_ms':1.,'inference_ms':3.}
         return [np.array([z],np.float32) for z in [[9,0],[0,9],[9,0]]],{'load_ms':1.,'inference_ms':3.}
     monkeypatch.setattr(module,'run_session_many',many,raising=False)
-    result=module.predict(Image.new('RGB',(640,640)),tmp_path,detector='yolov7')
+    result=module.predict(Image.new('RGB',(640,640)),tmp_path,detector='yolov7',recognizer='dinov2_base')
     assert result['count']==3
     assert result['class_counts']=={'A':1,'B':2,'C':0}
     assert sum(result['class_counts'].values())==result['classified_count']==3
@@ -177,12 +177,12 @@ def test_multi_skip_defect_still_classifies_all_objects(tmp_path,monkeypatch):
         assert path.name=='recognition.onnx'
         return [np.array([[1.]],np.float32) for _ in feeds],{}
     monkeypatch.setattr(module,'run_session_many',many,raising=False)
-    result=module.predict(Image.new('RGB',(640,640)),tmp_path,detector='yolov7',defect=False)
+    result=module.predict(Image.new('RGB',(640,640)),tmp_path,detector='yolov7',recognizer='dinov2_base',defect=False)
     assert result['class_counts']=={'B':2}
     assert all('defect' not in o for o in result['objects'])
 
 
-def test_model_session_is_loaded_once_for_multiple_static_batch_crops(monkeypatch):
+def test_model_session_is_loaded_once_for_multiple_static_batch_crops(monkeypatch,tmp_path):
     import sys
     from types import SimpleNamespace
     calls=[]
@@ -195,7 +195,8 @@ def test_model_session_is_loaded_once_for_multiple_static_batch_crops(monkeypatc
                          ExecutionMode=SimpleNamespace(ORT_SEQUENTIAL=0),InferenceSession=Session)
     monkeypatch.setitem(sys.modules,'onnxruntime',fake)
     feeds=({'image':np.array([[i]],np.float32)} for i in range(3))
-    outputs,timing=module.run_session_many(Path('test.onnx'),feeds,2)
+    (tmp_path/'test.onnx').write_bytes(b'x')
+    outputs,timing=module.run_session_many(tmp_path/'test.onnx',feeds,2)
     assert calls==['load','run','run','run']
     assert [int(x[0,0]) for x in outputs]==[1,2,3]
     assert timing['load_ms']>=0 and timing['inference_ms']>=0
@@ -208,7 +209,7 @@ def test_empty_full_pipeline_has_zero_per_class_without_loading_classifier(tmp_p
         assert path.name=='detector.onnx'
         return np.zeros((1,0,6),np.float32),{}
     monkeypatch.setattr(module,'run_session',detector_only)
-    result=module.predict(Image.new('RGB',(640,640)),tmp_path,detector='yolov7')
+    result=module.predict(Image.new('RGB',(640,640)),tmp_path,detector='yolov7',recognizer='dinov2_base')
     assert result['count']==result['classified_count']==result['unclassified_count']==0
     assert result['class_counts']=={'A':0,'B':0}
 
@@ -240,7 +241,7 @@ def test_optional_dust_filter_runs_before_per_class_recognition(tmp_path,monkeyp
         feeds=list(feeds);assert len(feeds)==expected
         return [np.array([[1.]],np.float32) for _ in feeds],{}
     monkeypatch.setattr(module,'run_session_many',many)
-    result=module.predict(Image.new('RGB',(640,640)),tmp_path,detector='yolov7',defect=False,suppress_dust=enabled)
+    result=module.predict(Image.new('RGB',(640,640)),tmp_path,detector='yolov7',recognizer='dinov2_base',defect=False,suppress_dust=enabled)
     assert result['raw_count']==4
     assert result['count']==result['box_count']==expected
     assert result['class_counts']=={'B':expected}
@@ -256,7 +257,7 @@ def test_no_anchor_dust_policy_preserves_fragment_and_flags_review(tmp_path,monk
     (tmp_path/'metadata.json').write_text(json.dumps(dict(format_version=1,recognition_name='test')))
     raw=np.array([[[100,100,10,10,.3,.1]]],np.float32)
     monkeypatch.setattr(module,'run_session',lambda *a:(raw,{}))
-    result=module.predict(Image.new('RGB',(640,640)),tmp_path,detector='yolov7',count_only=True,suppress_dust=True)
+    result=module.predict(Image.new('RGB',(640,640)),tmp_path,detector='yolov7',recognizer='dinov2_base',count_only=True,suppress_dust=True)
     assert result['count']==result['raw_count']==1
     assert result['needs_dust_review'] is True
     assert result['dust_candidates']==[]
@@ -445,3 +446,49 @@ def test_yolo11n_confidence_below_weak_floor_is_honored(tmp_path,monkeypatch):
     _yolo11_setup(tmp_path,monkeypatch,[_yolo11_output([(320,320,100,100,.03)])])
     result=module.predict(Image.new('RGB',(640,640)),tmp_path,count_only=True,confidence=.02,refine_roi=False)
     assert result['count']==1
+
+
+def test_recognizer_config_default_is_dinov2_small_and_validated():
+    assert module.DEFAULT_CONFIG['recognizer']=='dinov2_small'
+    for name in ['dinov2_small','mobileclip2_s0','dinov2_base']:
+        assert module.validate_runtime_config({'recognizer':name})['recognizer']==name
+    for bad in [{'recognizer':'resnet'},{'recognizer':None}]:
+        with pytest.raises(ValueError):module.validate_runtime_config(bad)
+
+
+@pytest.mark.parametrize('name',['dinov2_base','dinov2_small','mobileclip2_s0'])
+def test_recognition_preprocessing_matches_training_transform(name):
+    import sys
+    sys.path.insert(0,str(Path(__file__).resolve().parents[2]/'scripts'))
+    from train_captured_small_encoders import CapturedDataset
+    encoder='mobileclip2_s0' if name=='mobileclip2_s0' else 'dinov2_small'
+    reference=CapturedDataset([],np.zeros(6,np.float32),np.ones(6,np.float32),encoder,train=False).transform
+    image=Image.fromarray(np.random.default_rng(3).integers(0,256,(89,142,3),dtype=np.uint8))
+    spec=module.RECOGNIZERS[name]
+    actual=module.recognition_tensor(image,spec['size'],spec['interpolation'],spec['normalize'])
+    assert actual.shape==(1,3,spec['size'],spec['size']) and actual.dtype==np.float32
+    np.testing.assert_allclose(actual,reference(image).numpy()[None],atol=1e-6)
+
+
+@pytest.mark.parametrize('name,filename',[('dinov2_base','recognition.onnx'),('dinov2_small','recognition_dinov2_small.onnx'),
+                                         ('mobileclip2_s0','recognition_mobileclip2_s0.onnx')])
+def test_predict_uses_selected_recognizer_model(tmp_path,monkeypatch,name,filename):
+    import json
+    (tmp_path/'metadata.json').write_text(json.dumps(dict(format_version=1,recognition_name='captured5',classes=['A','B'],
+                                                         geo_mean=[0]*6,geo_std=[1]*6,defect_threshold=.4)))
+    seen=[];sizes=[]
+    def single(path,feed,threads):
+        seen.append(Path(path).name)
+        if 'detector' in Path(path).name:return np.array([[[320,320,50,50,.8,.1]]],np.float32),{}
+        sizes.append(feed['image'].shape);return np.array([[0.,5.]],np.float32),{}
+    monkeypatch.setattr(module,'run_session',single)
+    result=module.predict(Image.new('RGB',(640,640)),tmp_path,detector='yolov7',recognizer=name,defect=False)
+    assert result['recognizer']==name and result['class_counts']=={'A':0,'B':1}
+    assert filename in seen
+    size=module.RECOGNIZERS[name]['size']
+    assert sizes[-1]==(1,3,size,size)
+
+
+def test_missing_model_file_names_the_file(tmp_path):
+    with pytest.raises(FileNotFoundError,match='recognition_dinov2_small.onnx'):
+        module.run_session_many(tmp_path/'recognition_dinov2_small.onnx',[],1)

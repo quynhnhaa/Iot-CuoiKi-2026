@@ -17,8 +17,14 @@ STD = np.array([.229, .224, .225], dtype=np.float32)
 
 
 DETECTORS=('yolo11n','yolov7')
+# Recognition models: same classes and geometry statistics, different encoder/preprocessing.
+RECOGNIZERS={
+    'dinov2_base':dict(file='recognition.onnx',size=336,interpolation=Image.Resampling.BICUBIC,normalize=True),
+    'dinov2_small':dict(file='recognition_dinov2_small.onnx',size=336,interpolation=Image.Resampling.BICUBIC,normalize=True),
+    'mobileclip2_s0':dict(file='recognition_mobileclip2_s0.onnx',size=256,interpolation=Image.Resampling.BILINEAR,normalize=False),
+}
 DEFAULT_CONFIG=dict(threads=4,confidence=.25,nms_iou=.45,count_only=False,defect=True,suppress_dust=False,
-                    detector='yolo11n',refine_roi=True)
+                    detector='yolo11n',refine_roi=True,recognizer='dinov2_small')
 
 
 def validate_runtime_config(config):
@@ -33,6 +39,8 @@ def validate_runtime_config(config):
             raise ValueError(key+' must be numeric in (0, 1]')
     if result['detector'] not in DETECTORS:
         raise ValueError('detector must be one of: '+', '.join(DETECTORS))
+    if result['recognizer'] not in RECOGNIZERS:
+        raise ValueError('recognizer must be one of: '+', '.join(RECOGNIZERS))
     for key in ['count_only','defect','suppress_dust','refine_roi']:
         if type(result[key]) is not bool:raise ValueError(key+' must be boolean')
     return result
@@ -191,19 +199,21 @@ def geometry(bounds, image_size):
                      max(cw,ch)/min(cw,ch), math.log1p(math.hypot(cw,ch))/10], dtype=np.float32)
 
 
-def normalized_tensor(image):
+def normalized_tensor(image,normalize=True):
     array = np.asarray(image, dtype=np.float32)/255.
-    return np.ascontiguousarray(((array-MEAN)/STD).transpose(2,0,1)[None])
+    if normalize:
+        array = (array-MEAN)/STD
+    return np.ascontiguousarray(array.transpose(2,0,1)[None])
 
 
-def recognition_tensor(image):
+def recognition_tensor(image,size=336,interpolation=Image.Resampling.BICUBIC,normalize=True):
     w, h = image.size
     arr = np.asarray(image)
     color = tuple(int(x) for x in np.array([arr[0,0],arr[0,-1],arr[-1,0],arr[-1,-1]]).mean(0))
-    size = max(w,h)
-    left, top = (size-w)//2, (size-h)//2
-    image = ImageOps.expand(image, (left,top,size-w-left,size-h-top), fill=color)
-    return normalized_tensor(image.resize((336,336), Image.Resampling.BICUBIC))
+    side = max(w,h)
+    left, top = (side-w)//2, (side-h)//2
+    image = ImageOps.expand(image, (left,top,side-w-left,side-h-top), fill=color)
+    return normalized_tensor(image.resize((size,size), interpolation),normalize)
 
 
 def defect_tensor(image):
@@ -299,6 +309,8 @@ def softmax(logits):
 
 def run_session_many(path,feeds,threads):
     import onnxruntime as ort
+    if not Path(path).is_file():
+        raise FileNotFoundError(f'Missing model file: {Path(path).name} (expected at {path})')
     start=time.perf_counter()
     options=ort.SessionOptions()
     options.intra_op_num_threads=threads
@@ -384,7 +396,9 @@ def detect_yolo11n(rgb,bundle,threads,confidence,nms_iou,refine_roi):
     return detections,sources,len(strong),roi,dict(load_ms=load_ms,inference_ms=inference[0])
 
 
-def predict(image,bundle,threads=4,confidence=.25,defect=True,nms_iou=.45,count_only=False,suppress_dust=False,detector='yolo11n',refine_roi=True):
+def predict(image,bundle,threads=4,confidence=.25,defect=True,nms_iou=.45,count_only=False,suppress_dust=False,detector='yolo11n',refine_roi=True,recognizer='dinov2_small'):
+    if recognizer not in RECOGNIZERS:
+        raise ValueError('recognizer must be one of: '+', '.join(RECOGNIZERS))
     if detector not in DETECTORS:
         raise ValueError('detector must be one of: '+', '.join(DETECTORS))
     if threads<1 or not 0<confidence<=1 or not 0<nms_iou<=1:
@@ -434,26 +448,27 @@ def predict(image,bundle,threads=4,confidence=.25,defect=True,nms_iou=.45,count_
                   objects=[dict(object_id=i,bbox=[float(x0),float(y0),float(x1-x0),float(y1-y0)],
                                 score=float(score),category_id=0,source=source)
                            for i,((x0,y0,x1,y1,score),source) in enumerate(zip(detections,sources),1)],
-                  detector=detector,baseline_count=baseline_count,roi=roi)
+                  detector=detector,recognizer=recognizer,baseline_count=baseline_count,roi=roi)
     if suppress_dust:
         result['count_rule']='Each pill or clear separated fragment = 1; tiny debris candidates excluded and flagged for review; no defect exclusion.'
     result.update(class_counts=None if count_only else {str(c):0 for c in metadata['classes']},
                   classified_count=0,unclassified_count=len(detections))
     if len(detections) and not count_only:
+        spec=RECOGNIZERS[recognizer]
         bounds=[crop_bounds(box[:4],image.size) for box in detections]
         mean=np.array(metadata['geo_mean'],np.float32)
         std=np.maximum(np.array(metadata['geo_std'],np.float32),1e-5)
         def recognition_feeds():
             for box in bounds:
                 geo=(geometry(box,image.size)-mean)/std
-                yield {'image':recognition_tensor(image.crop(box)),'geometry':geo[None]}
+                yield {'image':recognition_tensor(image.crop(box),spec['size'],spec['interpolation'],spec['normalize']),'geometry':geo[None]}
         def execute_objects(path,feeds):
             # Static batch-1 ONNX: reuse one session for all crops of this stage.
             if len(bounds)==1:
                 output,timing=run_session(path,next(iter(feeds)),threads)
                 return [output],timing
             return run_session_many(path,feeds,threads)
-        logits,timing=execute_objects(bundle/'recognition.onnx',recognition_feeds())
+        logits,timing=execute_objects(bundle/spec['file'],recognition_feeds())
         for obj,output in zip(result['objects'],logits):
             probs=softmax(output)
             index=int(probs.argmax())
@@ -536,6 +551,7 @@ def main():
     parser.add_argument('--nms-iou',type=float,default=config['nms_iou'])
     parser.add_argument('--count-only',action='store_true',help='Run detector only; count every pill or separate fragment')
     parser.add_argument('--detector',choices=DETECTORS,default=config['detector'])
+    parser.add_argument('--recognizer',choices=tuple(RECOGNIZERS),default=config['recognizer'],help='Recognition model')
     parser.add_argument('--refine-roi',dest='refine_roi',action='store_true',help='YOLO11n only: re-run suspicious clusters on an ROI crop')
     parser.add_argument('--no-refine-roi',dest='refine_roi',action='store_false')
     parser.add_argument('--skip-defect',action='store_true')
@@ -553,7 +569,7 @@ def main():
             image=ImageOps.exif_transpose(raw).convert('RGB')
         result=predict(image,args.bundle,args.threads,args.confidence,not args.skip_defect,
                        nms_iou=args.nms_iou,count_only=args.count_only,suppress_dust=args.suppress_dust,
-                       detector=args.detector,refine_roi=args.refine_roi)
+                       detector=args.detector,refine_roi=args.refine_roi,recognizer=args.recognizer)
     except Exception as error:
         # CLI boundary: an unreadable image or failed model must never look like zero objects.
         failed=True

@@ -1,38 +1,43 @@
 # Chạy nhận diện thuốc trên Raspberry Pi 4
 
-Luồng cho cơ cấu có thể giữ viên đứng yên: **chụp ảnh → phát hiện (YOLO11n + ROI mặc định, hoặc YOLOv7) → lọc bụi tùy chọn → nhận diện/kiểm lỗi từng đối tượng còn lại → cộng số theo lớp → trả JSON**. Gói mặc định dùng model 5 thuốc tự chụp. Không điều khiển motor, servo hoặc mở cổng thả thuốc.
+Luồng cho cơ cấu có thể giữ viên đứng yên: **chụp ảnh → phát hiện (YOLO11n + ROI mặc định, hoặc YOLOv7) → lọc bụi tùy chọn → nhận diện (DINOv2-S mặc định, hoặc MobileCLIP2-S0, DINOv2-B)/kiểm lỗi từng đối tượng còn lại → cộng số theo lớp → trả JSON**. Gói mặc định dùng model 5 thuốc tự chụp. Không điều khiển motor, servo hoặc mở cổng thả thuốc.
 
 ## Tình trạng kiểm chứng
 
 Đã xuất ONNX FP32, đối chiếu output với PyTorch trên ảnh thật trên PC CPU và kiểm thử chương trình độc lập. Chưa chạy trực tiếp trên Raspberry Pi 4; chưa có số đo tốc độ, RAM đỉnh hay độ chính xác trên camera của Pi. Không suy ra tốc độ Pi từ thời gian đo trên PC.
 
-Bốn model FP32 tổng cộng khoảng **564 MiB** (DINOv2 335, YOLOv7 142, EfficientNetV2-S 77, YOLO11n 10 MiB). Bộ nhớ khi chạy lớn hơn kích thước file; chưa xác nhận vừa RAM cho từng phiên bản Pi 4. Runtime nạp và giải phóng lần lượt từng ONNX session, không nạp đồng thời cả ba. Với nhiều đối tượng, tái sử dụng cùng session cho tất cả crop của một tầng; mỗi crop vẫn batch 1. Mỗi lần gọi xử lý một ảnh có thêm chi phí nạp model, được báo riêng trong JSON.
+Sáu model FP32 trong bundle tổng cộng khoảng **695 MiB** (DINOv2-B 335, YOLOv7 142, DINOv2-S 85, EfficientNetV2-S 77, MobileCLIP2-S0 45, YOLO11n 10 MiB), nhưng mỗi lần chạy chỉ nạp detector, **một** model nhận diện (mặc định DINOv2-S) và model kiểm lỗi. Bộ nhớ khi chạy lớn hơn kích thước file; chưa xác nhận vừa RAM cho từng phiên bản Pi 4. Runtime nạp và giải phóng lần lượt từng ONNX session, không nạp đồng thời cả ba. Với nhiều đối tượng, tái sử dụng cùng session cho tất cả crop của một tầng; mỗi crop vẫn batch 1. Mỗi lần gọi xử lý một ảnh có thêm chi phí nạp model, được báo riêng trong JSON.
 
-## 1. Chép gói sang Pi
+## 1. Tải gói về Pi
 
-Trên PC, gói xuất nằm tại `model/runs/pi4/captured5_fp32/`. Chép thư mục này và `infer.py`, `requirements.txt` sang Pi theo cấu trúc:
+Gói được upload lên Hugging Face dưới dạng **thư mục** `pill-ai-pi4/`, không nén nên không cần giải nén:
+
+```bash
+python3 -m venv download-venv
+download-venv/bin/python -m pip install 'huggingface_hub>=0.34,<2'
+download-venv/bin/hf auth login      # chỉ cần nếu repo private
+download-venv/bin/hf download quinha10/pi4-pill-counting-captured5 --include "pill-ai-pi4/*" --local-dir .
+cd pill-ai-pi4
+```
+
+Cập nhật sau này: chạy lại đúng lệnh `hf download`, chỉ file đã thay đổi được tải. Cấu trúc thư mục:
 
 ```text
 pill-ai-pi4/
   infer.py
   runtime-config.json
-  package-manifest.json
+  package-manifest.json      # SHA-256 từng file lúc dựng gói
   requirements.txt
   README.md
   bundle/
     detector.onnx            # YOLOv7
     detector_yolo11n.onnx    # YOLO11n (mặc định)
-    recognition.onnx
+    recognition_dinov2_small.onnx   # nhận diện mặc định
+    recognition_mobileclip2_s0.onnx
+    recognition.onnx                # DINOv2-B
     defect.onnx
     metadata.json
     parity-report.json
-```
-
-Có thể chép file `model/runs/pi4/pill-ai-pi4-fp32.tar.gz` được đóng sẵn, rồi giải nén trên Pi:
-
-```bash
-tar -xzf pill-ai-pi4-fp32.tar.gz
-cd pill-ai-pi4
 ```
 
 ## 2. Môi trường trên Pi
@@ -144,6 +149,93 @@ JSON bổ sung:
 
 Ảnh kết quả vẽ ứng viên bị loại **màu cam `DUST?`**, hiển thị RAW/DUST?/REVIEW; các đối tượng được giữ vẫn đánh số và ghi nhãn. Đây là heuristic phát triển, **không phải model nhận dạng bụi đã train**. Mảnh thật nhỏ/kém tin cậy có thể bị loại nhầm; cần xem lại các ứng viên. Kết quả 14/14 của notebook là development fit sau thiết kế quy tắc, không phải kiểm thử độc lập hoặc nghiệm thu camera Pi.
 
+## Bảng tra cứu
+
+### Tham số dòng lệnh và cấu hình
+
+Giá trị mặc định lấy từ `runtime-config.json`; cờ dòng lệnh ghi đè cấu hình. Dùng `--config duong_dan.json` cho file cấu hình khác. Trong Python gọi `predict(image, bundle, ...)` với các tham số cùng tên.
+
+| Tham số CLI | Khóa cấu hình | Mặc định | Ý nghĩa |
+|---|---|---|---|
+| `--image` | — | bắt buộc | Ảnh đầu vào (đọc EXIF, chuyển RGB) |
+| `--bundle` | — | `bundle/` cạnh `infer.py` | Thư mục chứa model ONNX và `metadata.json` |
+| `--output` | — | `result.json` | File JSON kết quả |
+| `--annotated` | — | không vẽ | File ảnh kết quả có khung, nhãn, tổng số |
+| `--detector {yolo11n,yolov7}` | `detector` | `yolo11n` | Model phát hiện |
+| `--refine-roi` / `--no-refine-roi` | `refine_roi` | bật | Chỉ cho YOLO11n: chạy lại vùng nghi ngờ bằng crop ROI |
+| `--recognizer {dinov2_small,mobileclip2_s0,dinov2_base}` | `recognizer` | `dinov2_small` | Model nhận diện thuốc |
+| `--confidence` | `confidence` | 0.25 | Ngưỡng score để tính là một đối tượng, trong (0, 1] |
+| `--nms-iou` | `nms_iou` | 0.45 | Ngưỡng IoU của NMS, trong (0, 1] |
+| `--threads` | `threads` | 4 | Số luồng CPU của ONNX Runtime |
+| `--count-only` / `--recognize` | `count_only` | tắt | Chỉ đếm (chỉ nạp detector) / nhận diện và đếm theo lớp |
+| `--skip-defect` / `--enable-defect` | `defect` | bật kiểm lỗi | Bỏ / bật tầng kiểm lỗi |
+| `--suppress-dust` / `--no-suppress-dust` | `suppress_dust` | tắt | Lọc vụn li ti (heuristic phát triển) |
+
+### Model trong gói
+
+| File | Vai trò | Đầu vào | Ghi chú |
+|---|---|---|---|
+| `detector_yolo11n.onnx` | Phát hiện (mặc định) | `images` `[1,3,640,640]` | ~10 MiB, đầu ra `[1,5,8400]` (tâm x, y, rộng, cao, score) |
+| `detector.onnx` | Phát hiện YOLOv7 | `image` `[1,3,640,640]` | ~142 MiB, đầu ra `[1,N,6]` |
+| `recognition_dinov2_small.onnx` | Nhận diện **mặc định** (DINOv2-S + hình học) | `image` `[1,3,336,336]` (đệm vuông, bicubic, chuẩn hóa ImageNet), `geometry` `[1,6]` | ~85 MiB, 22,35M tham số, 5 lớp: `0.pracetam800`, `1.haxium40`, `2.betahistin24at`, `3.neuropyl800`, `modom's` |
+| `recognition_mobileclip2_s0.onnx` | Nhận diện nhẹ nhất (MobileCLIP2-S0 + hình học) | `image` `[1,3,256,256]` (đệm vuông, bilinear, RGB 0–1 không chuẩn hóa), `geometry` `[1,6]` | ~45 MiB, 11,68M tham số, cùng 5 lớp |
+| `recognition.onnx` | Nhận diện DINOv2-B (+ hình học) | `image` `[1,3,336,336]` (như DINOv2-S), `geometry` `[1,6]` | ~335 MiB, 87,77M tham số, cùng 5 lớp |
+| `defect.onnx` | Kiểm lỗi (EfficientNetV2-S) | `image` `[1,3,224,224]` | ~77 MiB, 2 lớp normal/defective, ngưỡng lỗi 0.40 |
+| `metadata.json` | Lớp, thống kê hình học, ngưỡng lỗi, SHA-256 | — | `parity-report.json` là kết quả đối chiếu PyTorch/ONNX |
+
+### Tham số của YOLO11n + ROI (cố định trong mã)
+
+| Tham số | Giá trị | Ý nghĩa |
+|---|---|---|
+| Ngưỡng ứng viên yếu | 0.05 | Khung từ 0.05 đến dưới 0.25 chỉ dùng để đề xuất vùng ROI, không tự được đếm |
+| Số crop tối đa mỗi ảnh | 3 | Vượt ngân sách thì `budget_exhausted=true` |
+| Padding crop | 0.35 × cạnh dài khung cụm | |
+| Điều kiện đề xuất | ứng viên nằm >=80% trong khung cụm, diện tích 15–75% khung, lệch tâm >=12% | |
+| Ngưỡng khung trong crop | 0.25 khi chạy, giữ khung >=0.5 | |
+| Điều kiện thay khung cụm | 2–4 khung rõ, phủ >=50% khung cụm, không trùng viên lân cận | Không đạt thì giữ khung cũ |
+
+### Tham số lọc vụn (chỉ khi `--suppress-dust`)
+
+| Tham số | Giá trị |
+|---|---|
+| Số đối tượng mốc tối thiểu | 3 đối tượng có score >=0.70 |
+| Loại khi | diện tích <=10% trung vị mốc **và** score <0.50 |
+
+### Trường kết quả JSON
+
+| Trường | Ý nghĩa |
+|---|---|
+| `count`, `box_count` | Số đối tượng cuối cùng (sau ROI và lọc bụi nếu bật) |
+| `baseline_count` | Số khung từ toàn ảnh trước ROI |
+| `raw_count`, `raw_detections` | Số và khung trước lọc bụi, dạng `[x1,y1,x2,y2,score]` |
+| `scene_status` | `NO_DETECTION`, `SINGLE_BOX`, `MULTIPLE_BOXES` hoặc `ERROR` |
+| `class_counts` | Số đối tượng theo lớp dự đoán (`null` khi `--count-only`) |
+| `classified_count`, `unclassified_count` | Số đã/chưa được phân loại |
+| `objects[*].object_id` | Số thứ tự từ 1, trùng số trên ảnh kết quả |
+| `objects[*].bbox` | `[x, y, w, h]` trong ảnh gốc sau xử lý EXIF |
+| `objects[*].score` | Điểm của detector |
+| `objects[*].source` | `detector` hoặc `roi_refinement` (khung do ROI thay) |
+| `objects[*].recognition` | `label`, `confidence`, `probabilities` của từng lớp |
+| `objects[*].defect` | `status` (`NORMAL`/`DEFECTIVE`) và `p_defect` |
+| `recognition`, `defect` (cấp cao nhất) | Chỉ có khi đúng một đối tượng, giữ cho phần mềm cũ |
+| `detector`, `recognizer` | Detector và model nhận diện đã dùng |
+| `roi` | `events`, `roi_calls`, `proposed_regions`, `budget_exhausted`, `policy`; `null` khi không bật ROI hoặc dùng YOLOv7 |
+| `suppress_dust`, `dust_candidates`, `needs_dust_review`, `dust_policy` | Kết quả lọc vụn; ứng viên bị loại không được đếm |
+| `detector_config` | Ngưỡng, kích thước 640 và `refine_roi` thực tế đã dùng |
+| `timing_ms` | `detector`, `recognition`, `defect` (`load_ms`, `inference_ms`) và `total_ms` |
+| `mode`, `count_rule`, `validation_status` | Chế độ chạy, quy tắc đếm, trạng thái chưa nghiệm thu camera |
+| `error` | Có khi lỗi; lúc đó `count=null` và exit code khác 0, không coi là ảnh trống |
+
+### So sánh ba model nhận diện
+
+| Model | Tham số | Dung lượng ONNX | 30 frame lịch sử qua đường Pi (YOLO11n + ROI) | Thời gian PC CPU mỗi frame* |
+|---|---:|---:|---:|---:|
+| DINOv2-B (`dinov2_base`) | 87,77M | ≈335 MiB | 30/30 | ~786 ms |
+| DINOv2-S (`dinov2_small`, mặc định) | 22,35M | ≈85 MiB | 30/30 | ~268 ms |
+| MobileCLIP2-S0 (`mobileclip2_s0`) | 11,68M | ≈45 MiB | 30/30 | ~184 ms |
+
+\* Đo trên PC, gồm nạp model và các tầng detector; **không đại diện cho Pi 4**. 30 frame này nằm trong dữ liệu đã dùng để fine-tune captured5 (34 ảnh normal), nên chỉ là kiểm tra hồi quy, không chứng minh chất lượng trên camera mới và không chứng minh nhận ra thuốc lạ. Chạy lại: `.venv/bin/python model/deploy/pi4/evaluate_recognizers.py --bundle model/runs/pi4/captured5_fp32`.
+
 ## 4. Xuất lại trên PC nếu thay checkpoint
 
 Không cần xuất lại khi chỉ chép gói đã có. Trên PC, từ thư mục gốc dự án:
@@ -174,7 +266,7 @@ Khi sửa thuật toán, lưu `model/deploy/pi4/infer.py` và chạy lại ô su
 
 Bộ đóng gói `model/deploy/pi4/package.py` thu đúng các file triển khai và tạo `package-manifest.json` trong archive với SHA-256 của từng mã/cấu hình/model. Cell kiểm tra đồng bộ báo file thay đổi hoặc cấu hình chưa lưu; cell đóng gói chạy test trước khi tạo archive mới. Manifest là snapshot nguồn lúc build, không phải kết quả nghiệm thu camera hoặc đo tốc độ Pi.
 
-Từ gốc dự án có thể đóng gói bằng CLI:
+Upload lên Hugging Face dùng notebook `model/notebooks/upload-goi-pi4-huggingface.ipynb`: nó dựng thư mục `model/runs/pi4/pill-ai-pi4/` (gọi `stage_folder` trong `package.py`), kiểm tra khớp nguồn rồi upload thư mục; chỉ file đã đổi được gửi lên. Không cần nén `.tar.gz` nữa, nhưng vẫn có thể dựng gói nén bằng CLI:
 
 ```bash
 .venv/bin/python model/deploy/pi4/package.py \
@@ -182,4 +274,17 @@ Từ gốc dự án có thể đóng gói bằng CLI:
   --output model/runs/pi4/pill-ai-pi4-fp32.tar.gz
 ```
 
-Thêm `--check` để kiểm tra nguồn hiện tại có khớp gói; mã thoát 1 là cần đóng gói lại. Dùng notebook nếu muốn tự chạy test trước bước build. Sau khi build, chạy cell upload Hugging Face, rồi tải và giải nén lại trên Pi. Sửa file trên PC không tự thay file đã upload hoặc file đang ở Pi.
+Thêm `--check` để kiểm tra nguồn hiện tại có khớp gói nén; mã thoát 1 là cần đóng gói lại. Sửa file trên PC không tự thay file đã upload hoặc file đang ở Pi: phải chạy lại notebook upload, rồi `hf download` lại trên Pi.
+
+
+## Thêm model nhận diện DINOv2-S / MobileCLIP2-S0 vào bundle
+
+Hai model này lấy từ checkpoint `model/runs/recognition/captured5_small_encoders_20261125/<encoder>/final.pt` (đã học VAIPE11 rồi fine-tune captured5). Cùng 5 lớp và cùng thống kê hình học với bundle hiện tại, nên dùng chung `metadata.json`. Xuất vào bundle đã có (không động tới model khác):
+
+```bash
+.venv/bin/python model/deploy/pi4/export_recognizers.py \
+  --bundle model/runs/pi4/captured5_fp32 \
+  --samples 'anh_crop_1.jpg' 'anh_crop_2.jpg'
+```
+
+Script xuất ONNX FP32 (opset 17, batch 1), đối chiếu với PyTorch trên các ảnh crop mẫu (sai lệch tối đa cỡ 1e-5 lúc xuất, top-1 khớp), rồi ghi SHA-256 và mô tả vào `metadata.json` (`recognizers`) và `parity-report.json`. Từ chối ghi đè file đã có trừ khi dùng `--force`.

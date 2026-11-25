@@ -13,7 +13,7 @@ def fixture(tmp_path):
     runtime.mkdir();bundle.mkdir()
     for name in ['infer.py','requirements.txt','README.md']:(runtime/name).write_text(name)
     (runtime/'runtime-config.json').write_text('{}')
-    for name in ['detector.onnx','detector_yolo11n.onnx','recognition.onnx','defect.onnx']:(bundle/name).write_bytes(b'example model')
+    for name in ['detector.onnx','detector_yolo11n.onnx','recognition.onnx','recognition_dinov2_small.onnx','recognition_mobileclip2_s0.onnx','defect.onnx']:(bundle/name).write_bytes(b'example model')
     (bundle/'metadata.json').write_text('{}')
     return runtime,bundle,tmp_path/'package.tar.gz'
 
@@ -59,6 +59,7 @@ def test_stage_folder_matches_archive_layout_and_manifest(tmp_path):
     names=sorted(p.relative_to(stage).as_posix() for p in stage.rglob('*') if p.is_file())
     assert names==sorted(['package-manifest.json','infer.py','runtime-config.json','requirements.txt','README.md',
                           'bundle/detector.onnx','bundle/detector_yolo11n.onnx','bundle/recognition.onnx',
+                          'bundle/recognition_dinov2_small.onnx','bundle/recognition_mobileclip2_s0.onnx',
                           'bundle/defect.onnx','bundle/metadata.json'])
     assert json.loads((stage/'package-manifest.json').read_text())['files']==manifest['files']
     assert (stage/'infer.py').read_bytes()==b'infer.py'
@@ -86,3 +87,11 @@ def test_check_sync_folder_detects_source_and_stage_changes(tmp_path):
     (stage/'bundle'/'recognition.onnx').write_bytes(b'tampered')
     status=module.check_sync_folder(stage,runtime,bundle)
     assert not status['up_to_date'] and any('recognition.onnx' in c for c in status['changed'])
+
+
+def test_missing_small_recognizers_are_not_packaged(tmp_path):
+    import pytest
+    runtime,bundle,archive=fixture(tmp_path)
+    (bundle/'recognition_dinov2_small.onnx').unlink()
+    assert not module.check_sync(runtime,bundle,archive)['up_to_date']
+    with pytest.raises(OSError):module.stage_folder(runtime,bundle,tmp_path/'stage')
