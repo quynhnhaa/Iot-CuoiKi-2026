@@ -3,6 +3,7 @@ import argparse
 import hashlib
 import io
 import json
+import shutil
 import tarfile
 from datetime import datetime, timezone
 from pathlib import Path
@@ -56,6 +57,23 @@ def check_sync(runtime_dir,bundle_dir,archive):
     return dict(up_to_date=not changed,changed=changed,built_at_utc=manifest['built_at_utc'])
 
 
+def check_sync_folder(stage_dir,runtime_dir,bundle_dir):
+    """True-to-source check for a staged folder: manifest matches sources AND staged files match the manifest."""
+    stage_dir=Path(stage_dir)
+    try:
+        manifest=json.loads((stage_dir/'package-manifest.json').read_text())
+        if manifest.get('format_version')!=1:raise ValueError('Unsupported package manifest.')
+        current=snapshot(runtime_dir,bundle_dir)
+    except (OSError,ValueError) as error:
+        return dict(up_to_date=False,changed=[str(error)])
+    previous=manifest['files']
+    changed=[name for name in sorted(set(current)|set(previous)) if current.get(name)!=previous.get(name)]
+    for name,entry in previous.items():
+        staged=stage_dir/name.removeprefix('runtime/')
+        if not staged.is_file() or sha256(staged)!=entry['sha256']:changed.append(f'staged copy differs: {name}')
+    return dict(up_to_date=not changed,changed=changed,built_at_utc=manifest['built_at_utc'])
+
+
 def build_package(runtime_dir,bundle_dir,archive):
     archive=Path(archive)
     archive.parent.mkdir(parents=True,exist_ok=True)
@@ -76,6 +94,31 @@ def build_package(runtime_dir,bundle_dir,archive):
         temporary.replace(archive)
     finally:
         temporary.unlink(missing_ok=True)
+    return manifest
+
+
+def stage_folder(runtime_dir,bundle_dir,out_dir):
+    """Write the same tree as the archive (manifest included) to a folder, e.g. for Hub upload.
+
+    An existing out_dir is replaced only if a previous stage created it (has a manifest).
+    """
+    out_dir=Path(out_dir)
+    if out_dir.exists():
+        if not (out_dir/'package-manifest.json').is_file():
+            raise ValueError(f'{out_dir} exists and is not a previous package folder; refusing to delete it.')
+        shutil.rmtree(out_dir)
+    files=source_files(runtime_dir,bundle_dir)
+    before=snapshot(runtime_dir,bundle_dir)
+    manifest=dict(format_version=1,built_at_utc=datetime.now(timezone.utc).isoformat(),files=before)
+    out_dir.mkdir(parents=True)
+    for name,path in files.items():
+        target=out_dir/name.removeprefix('runtime/')
+        target.parent.mkdir(parents=True,exist_ok=True)
+        shutil.copyfile(path,target)
+    (out_dir/'package-manifest.json').write_text(json.dumps(manifest,indent=2)+'\n')
+    if snapshot(runtime_dir,bundle_dir)!=before:
+        shutil.rmtree(out_dir)
+        raise RuntimeError('Sources changed during staging. Rebuild after saving your edits.')
     return manifest
 
 
