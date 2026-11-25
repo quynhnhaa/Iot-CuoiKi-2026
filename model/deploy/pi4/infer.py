@@ -307,42 +307,13 @@ def softmax(logits):
     return p/p.sum()
 
 
-def run_session_many(path,feeds,threads):
-    import onnxruntime as ort
-    if not Path(path).is_file():
-        raise FileNotFoundError(f'Missing model file: {Path(path).name} (expected at {path})')
-    start=time.perf_counter()
-    options=ort.SessionOptions()
-    options.intra_op_num_threads=threads
-    options.inter_op_num_threads=1
-    options.execution_mode=ort.ExecutionMode.ORT_SEQUENTIAL
-    session=ort.InferenceSession(str(path),options,providers=['CPUExecutionProvider'])
-    loaded=time.perf_counter()
-    outputs=[]
-    inference_ms=0.
-    try:
-        for feed in feeds:
-            began=time.perf_counter()
-            outputs.append(session.run(None,feed)[0])
-            inference_ms+=(time.perf_counter()-began)*1000
-    finally:
-        del session
-        gc.collect()
-    return outputs,dict(load_ms=(loaded-start)*1000,inference_ms=inference_ms)
-
-
-def run_session(path,feeds,threads):
-    outputs,timing=run_session_many(path,[feeds],threads)
-    return outputs[0],timing
-
-
 class OnnxSession:
-    """One reusable CPU session (full image plus ROI crops)."""
+    """One CPU ONNX Runtime session."""
     def __init__(self,path,threads):
         import onnxruntime as ort
         path=Path(path)
         if not path.is_file():
-            raise FileNotFoundError(f'Missing detector model: {path.name} (expected at {path})')
+            raise FileNotFoundError(f'Missing model file: {path.name} (expected at {path})')
         options=ort.SessionOptions()
         options.intra_op_num_threads=threads
         options.inter_op_num_threads=1
@@ -356,15 +327,64 @@ def open_session(path,threads):
     return OnnxSession(path,threads)
 
 
-def detect_yolo11n(rgb,bundle,threads,confidence,nms_iou,refine_roi):
+class SessionCache:
+    """Keeps loaded sessions between images so repeated detection does not reload models."""
+    def __init__(self,threads):
+        self.threads=threads
+        self.sessions={}
+    def get(self,path):
+        """Return (session, load_ms); load_ms is 0 on a cache hit."""
+        key=Path(path)
+        if key in self.sessions:
+            return self.sessions[key],0.
+        started=time.perf_counter()
+        session=open_session(key,self.threads)
+        self.sessions[key]=session
+        return session,(time.perf_counter()-started)*1000
+    def close(self):
+        self.sessions.clear()
+        gc.collect()
+
+
+def run_session_many(path,feeds,threads,cache=None):
+    if cache is not None:
+        session,load_ms=cache.get(path)
+    else:
+        started=time.perf_counter()
+        session=open_session(path,threads)
+        load_ms=(time.perf_counter()-started)*1000
+    outputs=[]
+    inference_ms=0.
+    try:
+        for feed in feeds:
+            began=time.perf_counter()
+            outputs.append(session.run(feed))
+            inference_ms+=(time.perf_counter()-began)*1000
+    finally:
+        if cache is None:
+            del session
+            gc.collect()
+    return outputs,dict(load_ms=load_ms,inference_ms=inference_ms)
+
+
+def run_session(path,feeds,threads,cache=None):
+    outputs,timing=run_session_many(path,[feeds],threads,cache)
+    return outputs[0],timing
+
+
+def detect_yolo11n(rgb,bundle,threads,confidence,nms_iou,refine_roi,cache=None):
     """YOLO11n pass at the weak floor, then optional ROI refinement.
 
     Returns (detections [K,5] xyxy+score, per-box source, baseline_count, roi dict|None, timing).
     """
     height,width=rgb.shape[:2]
-    started=time.perf_counter()
-    session=open_session(Path(bundle)/'detector_yolo11n.onnx',threads)
-    load_ms=(time.perf_counter()-started)*1000
+    path=Path(bundle)/'detector_yolo11n.onnx'
+    if cache is not None:
+        session,load_ms=cache.get(path)
+    else:
+        started=time.perf_counter()
+        session=open_session(path,threads)
+        load_ms=(time.perf_counter()-started)*1000
     inference=[0.]
     def run(array,floor):
         tensor,ratio,pad=detector_tensor(array)
@@ -388,15 +408,16 @@ def detect_yolo11n(rgb,bundle,threads,confidence,nms_iou,refine_roi):
             roi=refine_count(strong,candidates,(width,height),detect_crop,ROI_POLICY['max_regions'])
             final=roi['detections']
     finally:
-        del session
-        gc.collect()
+        if cache is None:
+            del session
+            gc.collect()
     detections=np.array([[o['bbox'][0],o['bbox'][1],o['bbox'][0]+o['bbox'][2],o['bbox'][1]+o['bbox'][3],o['score']]
                          for o in final],np.float32).reshape(-1,5)
     sources=[o.get('source','detector') for o in final]
     return detections,sources,len(strong),roi,dict(load_ms=load_ms,inference_ms=inference[0])
 
 
-def predict(image,bundle,threads=4,confidence=.25,defect=True,nms_iou=.45,count_only=False,suppress_dust=False,detector='yolo11n',refine_roi=True,recognizer='dinov2_small'):
+def predict(image,bundle,threads=4,confidence=.25,defect=True,nms_iou=.45,count_only=False,suppress_dust=False,detector='yolo11n',refine_roi=True,recognizer='dinov2_small',cache=None):
     if recognizer not in RECOGNIZERS:
         raise ValueError('recognizer must be one of: '+', '.join(RECOGNIZERS))
     if detector not in DETECTORS:
@@ -410,9 +431,10 @@ def predict(image,bundle,threads=4,confidence=.25,defect=True,nms_iou=.45,count_
         raise ValueError('Unsupported bundle format.')
     rgb=np.asarray(image.convert('RGB'))
     started=time.perf_counter()
+    reuse=dict(cache=cache) if cache is not None else {}
     if detector=='yolov7':
         tensor,ratio,pad=detector_tensor(rgb)
-        output,timing=run_session(bundle/'detector.onnx',{'image':tensor},threads)
+        output,timing=run_session(bundle/'detector.onnx',{'image':tensor},threads,**reuse)
         detections=decode_detections(output,confidence,nms_iou)
         if len(detections):
             detections[:,:4]=restore_boxes(detections[:,:4],ratio,pad,image.size)
@@ -421,7 +443,7 @@ def predict(image,bundle,threads=4,confidence=.25,defect=True,nms_iou=.45,count_
         baseline_count=len(detections);roi=None
     else:
         detections,sources,baseline_count,roi,timing=detect_yolo11n(
-            rgb,bundle,threads,confidence,nms_iou,refine_roi)
+            rgb,bundle,threads,confidence,nms_iou,refine_roi,**reuse)
     raw_detections=detections.copy()
     raw_sources=list(sources)
     raw_objects=[dict(detection_id=i,bbox=[float(x0),float(y0),float(x1-x0),float(y1-y0)],
@@ -465,9 +487,9 @@ def predict(image,bundle,threads=4,confidence=.25,defect=True,nms_iou=.45,count_
         def execute_objects(path,feeds):
             # Static batch-1 ONNX: reuse one session for all crops of this stage.
             if len(bounds)==1:
-                output,timing=run_session(path,next(iter(feeds)),threads)
+                output,timing=run_session(path,next(iter(feeds)),threads,**reuse)
                 return [output],timing
-            return run_session_many(path,feeds,threads)
+            return run_session_many(path,feeds,threads,**reuse)
         logits,timing=execute_objects(bundle/spec['file'],recognition_feeds())
         for obj,output in zip(result['objects'],logits):
             probs=softmax(output)
@@ -533,6 +555,63 @@ def annotate(image,result):
     return canvas
 
 
+IMAGE_EXTENSIONS={'.jpg','.jpeg','.png','.bmp','.webp','.tif','.tiff'}
+
+
+class Predictor:
+    """Loads each ONNX model once and reuses it for every image (camera loop / folder / watch).
+
+    keep_loaded=None keeps models resident except with the large dinov2_base recognizer, which is
+    loaded and released per stage to bound RAM. Options match runtime-config.json.
+    """
+    def __init__(self,bundle,keep_loaded=None,**config):
+        self.bundle=Path(bundle)
+        self.config=validate_runtime_config(config)
+        self.keep_loaded=self.config['recognizer']!='dinov2_base' if keep_loaded is None else bool(keep_loaded)
+        self.cache=SessionCache(self.config['threads']) if self.keep_loaded else None
+    def predict(self,image,**overrides):
+        if 'threads' in overrides:
+            raise ValueError('threads is fixed when the Predictor is created')
+        options=validate_runtime_config(dict(self.config,**overrides))
+        return predict(image,self.bundle,cache=self.cache,**options)
+    def close(self):
+        if self.cache is not None:
+            self.cache.close()
+
+
+def process_directory(predictor,input_dir,output_dir,annotate_images=False,seen=None,settle_seconds=1.0):
+    """Process new images in input_dir with one loaded Predictor; write <stem>.json (and <stem>.jpg).
+
+    Returns [(path, result)]. Files already in `seen` (path, mtime) or modified within settle_seconds
+    (possibly still being written) are skipped. A bad image yields an ERROR result and the loop continues.
+    """
+    input_dir=Path(input_dir);output_dir=Path(output_dir)
+    seen=set() if seen is None else seen
+    now=time.time()
+    processed=[]
+    for path in sorted(p for p in input_dir.iterdir() if p.is_file() and p.suffix.lower() in IMAGE_EXTENSIONS):
+        stat=path.stat();key=(path.name,stat.st_mtime_ns)
+        if key in seen or now-stat.st_mtime<settle_seconds:
+            continue
+        seen.add(key)
+        failed=False;image=None
+        try:
+            with Image.open(path) as raw:
+                image=ImageOps.exif_transpose(raw).convert('RGB')
+            result=predictor.predict(image)
+        except Exception as error:
+            failed=True
+            result=dict(scene_status='ERROR',count=None,box_count=None,error=str(error))
+        result['input_image']=str(path)
+        output_dir.mkdir(parents=True,exist_ok=True)
+        (output_dir/f'{path.stem}.json').write_text(json.dumps(result,indent=2,ensure_ascii=False)+'\n')
+        if annotate_images and not failed:
+            if not cv2.imwrite(str(output_dir/f'{path.stem}.jpg'),annotate(image,result)):
+                raise OSError(f'Cannot write annotated image for {path.name}')
+        processed.append((path,result))
+    return processed
+
+
 def main():
     preliminary=argparse.ArgumentParser(add_help=False)
     preliminary.add_argument('--config',type=Path)
@@ -543,7 +622,14 @@ def main():
     config=load_runtime_config(config_path)
     parser=argparse.ArgumentParser(description=__doc__,parents=[preliminary])
     parser.add_argument('--bundle',type=Path,default=Path(__file__).with_name('bundle'))
-    parser.add_argument('--image',type=Path,required=True)
+    parser.add_argument('--image',type=Path)
+    parser.add_argument('--input-dir',type=Path,help='Process every image in this folder with models loaded once')
+    parser.add_argument('--output-dir',type=Path,help='Folder for <name>.json and <name>.jpg when using --input-dir')
+    parser.add_argument('--watch',action='store_true',help='With --input-dir: keep polling for new images until Ctrl+C')
+    parser.add_argument('--poll-seconds',type=float,default=1.0)
+    parser.add_argument('--no-annotated',action='store_true',help='With --input-dir: skip writing annotated images')
+    parser.add_argument('--keep-loaded',dest='keep_loaded',action='store_true',default=None,help='Keep models in RAM between images (default except dinov2_base)')
+    parser.add_argument('--no-keep-loaded',dest='keep_loaded',action='store_false')
     parser.add_argument('--output',type=Path,default=Path('result.json'))
     parser.add_argument('--annotated',type=Path)
     parser.add_argument('--threads',type=int,default=config['threads'])
@@ -563,6 +649,35 @@ def main():
     args=parser.parse_args()
     if args.threads<1 or not 0<args.confidence<=1 or not 0<args.nms_iou<=1:
         parser.error('threads >= 1 and thresholds in (0, 1] required')
+    if args.input_dir is not None:
+        if args.image is not None or args.output_dir is None:
+            parser.error('--input-dir needs --output-dir and cannot be combined with --image')
+        if not args.input_dir.is_dir():
+            parser.error(f'Not a folder: {args.input_dir}')
+        if args.poll_seconds<=0:
+            parser.error('--poll-seconds must be positive')
+        predictor=Predictor(args.bundle,keep_loaded=args.keep_loaded,threads=args.threads,confidence=args.confidence,
+                            nms_iou=args.nms_iou,count_only=args.count_only,defect=not args.skip_defect,
+                            suppress_dust=args.suppress_dust,detector=args.detector,refine_roi=args.refine_roi,
+                            recognizer=args.recognizer)
+        seen=set();errors=0
+        try:
+            while True:
+                for path,result in process_directory(predictor,args.input_dir,args.output_dir,not args.no_annotated,seen,
+                                                     settle_seconds=1.0 if args.watch else 0.):
+                    errors+=result['scene_status']=='ERROR'
+                    print(json.dumps(dict(image=path.name,count=result['count'],scene_status=result['scene_status'],
+                                          class_counts=result.get('class_counts'),error=result.get('error')),ensure_ascii=False),flush=True)
+                if not args.watch:
+                    break
+                time.sleep(args.poll_seconds)
+        except KeyboardInterrupt:
+            pass
+        finally:
+            predictor.close()
+        return 1 if errors else 0
+    if args.image is None:
+        parser.error('--image or --input-dir is required')
     failed=False
     try:
         with Image.open(args.image) as raw:

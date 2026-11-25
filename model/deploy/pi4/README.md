@@ -106,6 +106,27 @@ Số đếm là ước lượng của detector; viên chạm/chồng hoặc mả
 
 Confidence nhận diện là xác suất softmax trong các lớp đã học, **không phải xác nhận thuốc hợp lệ**. Chưa có nhận diện thuốc lạ hay kiểm tra khớp với thuốc người vận hành chọn. Đếm theo lớp phụ thuộc cả detector lẫn classifier; mỗi mảnh được gán một lớp dự đoán dù không còn đủ hình dạng/chữ, nên phải đánh giá riêng mẫu mảnh vỡ. `NORMAL` không phải lệnh cho phép cơ cấu thả thuốc. Ngưỡng kiểm lỗi 0.40 kế thừa demo hiện có, cần đánh giá lại với camera và điều kiện thực tế của Pi.
 
+## Xử lý nhiều ảnh liên tục (không nạp lại model)
+
+Mỗi lần chạy `infer.py --image ...` hoặc gọi `predict(...)` đơn lẻ đều nạp rồi giải phóng từng model ONNX, nên mỗi ảnh tốn thêm thời gian nạp (trên PC khoảng 15–40% tổng tùy model, trên Pi dự kiến nhiều hơn). Khi chạy liên tục, dùng một trong hai cách sau để chỉ nạp **một lần**:
+
+```bash
+# Cả thư mục, một tiến trình
+.venv/bin/python infer.py --input-dir anh_vao --output-dir ket_qua
+# Theo dõi thư mục: camera ghi ảnh mới vào anh_vao, kết quả tự ghi vào ket_qua; Ctrl+C để dừng
+.venv/bin/python infer.py --input-dir anh_vao --output-dir ket_qua --watch
+```
+
+```python
+from infer import Predictor
+predictor = Predictor('bundle')                 # cấu hình mặc định từ tham số, giống runtime-config.json
+result = predictor.predict(image)               # ảnh PIL RGB; lần đầu nạp model, các lần sau dùng lại
+result = predictor.predict(image, count_only=True)   # ghi đè tùy chọn cho từng ảnh (trừ threads)
+predictor.close()                               # giải phóng RAM
+```
+
+Kết quả giống hệt chạy từng ảnh (đã kiểm tra 6/6 ảnh). `timing_ms[...]['load_ms']` bằng 0 từ ảnh thứ hai. Với model nhẹ (DINOv2-S, MobileCLIP2-S0) RAM giữ lại khoảng 150–250 MiB; với `dinov2_base` mặc định vẫn nạp và giải phóng từng tầng, bật lại bằng `--keep-loaded` nếu đủ RAM. Thời gian suy luận từng viên không đổi.
+
 ## Chọn detector: YOLO11n + ROI (mặc định) hoặc YOLOv7
 
 Mặc định `runtime-config.json` có `"detector": "yolo11n"` và `"refine_roi": true`. Cờ dòng lệnh ghi đè cấu hình:
@@ -157,7 +178,11 @@ Giá trị mặc định lấy từ `runtime-config.json`; cờ dòng lệnh ghi
 
 | Tham số CLI | Khóa cấu hình | Mặc định | Ý nghĩa |
 |---|---|---|---|
-| `--image` | — | bắt buộc | Ảnh đầu vào (đọc EXIF, chuyển RGB) |
+| `--image` | — | bắt buộc nếu không dùng `--input-dir` | Ảnh đầu vào (đọc EXIF, chuyển RGB) |
+| `--input-dir` / `--output-dir` | — | không | Xử lý mọi ảnh trong thư mục bằng **một tiến trình, nạp model một lần**; ghi `<tên>.json` (và `<tên>.jpg`) vào thư mục đầu ra |
+| `--watch`, `--poll-seconds` | — | tắt, 1 giây | Với `--input-dir`: chờ và xử lý ảnh mới cho đến Ctrl+C (bỏ qua file vừa ghi dưới 1 giây) |
+| `--no-annotated` | — | tắt | Với `--input-dir`: không vẽ ảnh kết quả |
+| `--keep-loaded` / `--no-keep-loaded` | — | giữ, trừ khi dùng `dinov2_base` | Giữ model trong RAM giữa các ảnh |
 | `--bundle` | — | `bundle/` cạnh `infer.py` | Thư mục chứa model ONNX và `metadata.json` |
 | `--output` | — | `result.json` | File JSON kết quả |
 | `--annotated` | — | không vẽ | File ảnh kết quả có khung, nhãn, tổng số |

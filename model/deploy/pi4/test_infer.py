@@ -492,3 +492,87 @@ def test_predict_uses_selected_recognizer_model(tmp_path,monkeypatch,name,filena
 def test_missing_model_file_names_the_file(tmp_path):
     with pytest.raises(FileNotFoundError,match='recognition_dinov2_small.onnx'):
         module.run_session_many(tmp_path/'recognition_dinov2_small.onnx',[],1)
+
+
+class RoutedSession:
+    def __init__(self,name):self.name=name
+    def run(self,feed):
+        if 'detector' in self.name:return _yolo11_output([(320,320,100,100,.9)])
+        if 'recognition' in self.name:return np.array([[0.,5.]],np.float32)
+        raise AssertionError(self.name)
+
+
+def _routed_predictor_setup(tmp_path,monkeypatch):
+    import json
+    (tmp_path/'metadata.json').write_text(json.dumps(dict(format_version=1,recognition_name='captured5',classes=['A','B'],
+                                                         geo_mean=[0]*6,geo_std=[1]*6,defect_threshold=.4)))
+    loads=[]
+    monkeypatch.setattr(module,'open_session',lambda path,threads:(loads.append(Path(path).name),RoutedSession(Path(path).name))[1])
+    return loads
+
+
+def test_predictor_loads_each_model_once_across_images(tmp_path,monkeypatch):
+    loads=_routed_predictor_setup(tmp_path,monkeypatch)
+    predictor=module.Predictor(tmp_path,defect=False,refine_roi=False)
+    first=predictor.predict(Image.new('RGB',(640,640)));second=predictor.predict(Image.new('RGB',(640,640)))
+    assert sorted(loads)==['detector_yolo11n.onnx','recognition_dinov2_small.onnx']
+    assert first['count']==second['count']==1 and first['class_counts']==second['class_counts']=={'A':0,'B':1}
+    assert first['timing_ms']['recognition']['load_ms']>=0 and second['timing_ms']['recognition']['load_ms']==0
+    assert second['timing_ms']['detector']['load_ms']==0
+
+
+def test_predictor_without_keep_loaded_reloads_every_image(tmp_path,monkeypatch):
+    loads=_routed_predictor_setup(tmp_path,monkeypatch)
+    predictor=module.Predictor(tmp_path,keep_loaded=False,defect=False,refine_roi=False)
+    predictor.predict(Image.new('RGB',(640,640)));predictor.predict(Image.new('RGB',(640,640)))
+    assert len(loads)==4
+
+
+def test_predictor_keeps_models_by_default_except_the_large_dinov2_base(tmp_path):
+    assert module.Predictor(tmp_path).keep_loaded is True
+    assert module.Predictor(tmp_path,recognizer='mobileclip2_s0').keep_loaded is True
+    assert module.Predictor(tmp_path,recognizer='dinov2_base').keep_loaded is False
+    assert module.Predictor(tmp_path,recognizer='dinov2_base',keep_loaded=True).keep_loaded is True
+
+
+def test_predictor_per_call_overrides_and_thread_override_rejected(tmp_path,monkeypatch):
+    _routed_predictor_setup(tmp_path,monkeypatch)
+    predictor=module.Predictor(tmp_path,defect=False,refine_roi=False)
+    assert predictor.predict(Image.new('RGB',(640,640)),count_only=True)['class_counts'] is None
+    with pytest.raises(ValueError):predictor.predict(Image.new('RGB',(640,640)),threads=2)
+    with pytest.raises(ValueError):predictor.predict(Image.new('RGB',(640,640)),detector='nope')
+
+
+def test_predictor_close_releases_sessions(tmp_path,monkeypatch):
+    loads=_routed_predictor_setup(tmp_path,monkeypatch)
+    predictor=module.Predictor(tmp_path,count_only=True,refine_roi=False)
+    predictor.predict(Image.new('RGB',(640,640)));predictor.close();predictor.predict(Image.new('RGB',(640,640)))
+    assert loads==['detector_yolo11n.onnx','detector_yolo11n.onnx']
+
+
+def test_process_directory_writes_one_json_per_image_and_survives_a_bad_file(tmp_path,monkeypatch):
+    import json
+    bundle=tmp_path/'bundle';bundle.mkdir()
+    loads=_routed_predictor_setup(bundle,monkeypatch)
+    source=tmp_path/'in';source.mkdir();out=tmp_path/'out'
+    Image.new('RGB',(640,640)).save(source/'a.jpg');Image.new('RGB',(640,640)).save(source/'b.png')
+    (source/'broken.jpg').write_bytes(b'not an image');(source/'notes.txt').write_text('ignore')
+    predictor=module.Predictor(bundle,count_only=True,refine_roi=False)
+    seen=set()
+    processed=module.process_directory(predictor,source,out,seen=seen,settle_seconds=0,annotate_images=True)
+    assert sorted(p.name for p,_ in processed)==['a.jpg','b.png','broken.jpg']
+    assert sorted(f.name for f in out.glob('*.json'))==['a.json','b.json','broken.json']
+    assert json.loads((out/'broken.json').read_text())['scene_status']=='ERROR'
+    assert json.loads((out/'a.json').read_text())['count']==1 and (out/'a.jpg').is_file() and not (out/'broken.jpg').exists()
+    assert loads==['detector_yolo11n.onnx']
+    assert module.process_directory(predictor,source,out,seen=seen,settle_seconds=0)==[]
+    Image.new('RGB',(640,640)).save(source/'c.jpg')
+    assert [p.name for p,_ in module.process_directory(predictor,source,out,seen=seen,settle_seconds=0)]==['c.jpg']
+
+
+def test_process_directory_skips_files_still_being_written(tmp_path,monkeypatch):
+    bundle=tmp_path/'bundle';bundle.mkdir();_routed_predictor_setup(bundle,monkeypatch)
+    source=tmp_path/'in';source.mkdir()
+    Image.new('RGB',(64,64)).save(source/'fresh.jpg')
+    predictor=module.Predictor(bundle,count_only=True,refine_roi=False)
+    assert module.process_directory(predictor,source,tmp_path/'out',seen=set(),settle_seconds=3600)==[]
