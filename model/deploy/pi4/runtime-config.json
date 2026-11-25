@@ -8,5 +8,6 @@
   "detector": "yolo11n",
   "refine_roi": true,
   "recognizer": "dinov2_small",
-  "defect_model": "effnet_b2"
+  "defect_model": "effnet_b2",
+  "defect_crop_mode": "margin"
 }

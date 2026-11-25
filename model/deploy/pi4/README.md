@@ -195,6 +195,7 @@ Giá trị mặc định lấy từ `runtime-config.json`; cờ dòng lệnh ghi
 | `--threads` | `threads` | 4 | Số luồng CPU của ONNX Runtime |
 | `--count-only` / `--recognize` | `count_only` | tắt | Chỉ đếm (chỉ nạp detector) / nhận diện và đếm theo lớp |
 | `--defect-model {effnet_b2,effnet_v2s}` | `defect_model` | `effnet_b2` | Model kiểm lỗi |
+| `--defect-crop-mode {margin,mask_others,tight}` | `defect_crop_mode` | `margin` | Vùng đưa vào kiểm lỗi (xem dưới) |
 | `--skip-defect` / `--enable-defect` | `defect` | bật kiểm lỗi | Bỏ / bật tầng kiểm lỗi |
 | `--suppress-dust` / `--no-suppress-dust` | `suppress_dust` | tắt | Lọc vụn li ti (heuristic phát triển) |
 
@@ -207,7 +208,7 @@ Giá trị mặc định lấy từ `runtime-config.json`; cờ dòng lệnh ghi
 | `recognition_dinov2_small.onnx` | Nhận diện **mặc định** (DINOv2-S + hình học) | `image` `[1,3,336,336]` (đệm vuông, bicubic, chuẩn hóa ImageNet), `geometry` `[1,6]` | ~85 MiB, 22,35M tham số, 5 lớp: `0.pracetam800`, `1.haxium40`, `2.betahistin24at`, `3.neuropyl800`, `modom's` |
 | `recognition_mobileclip2_s0.onnx` | Nhận diện nhẹ nhất (MobileCLIP2-S0 + hình học) | `image` `[1,3,256,256]` (đệm vuông, bilinear, RGB 0–1 không chuẩn hóa), `geometry` `[1,6]` | ~45 MiB, 11,68M tham số, cùng 5 lớp |
 | `recognition.onnx` | Nhận diện DINOv2-B (+ hình học) | `image` `[1,3,336,336]` (như DINOv2-S), `geometry` `[1,6]` | ~335 MiB, 87,77M tham số, cùng 5 lớp |
-| `defect_effnet_b2.onnx` | Kiểm lỗi mặc định (EfficientNet-B2, `effb2_aug_s5_20261125`) | `image` `[1,3,256,256]` (resize thẳng, bilinear, chuẩn hóa ImageNet) | ~29 MiB, 7,7M tham số, 2 lớp normal/defective, ngưỡng lỗi 0.40 |
+| `defect_effnet_b2.onnx` | Kiểm lỗi mặc định (EfficientNet-B2, `effb2_aug_nb25_s2_20261125`) | `image` `[1,3,256,256]` (resize thẳng, bilinear, chuẩn hóa ImageNet) | ~29 MiB, 7,7M tham số, 2 lớp normal/defective, ngưỡng lỗi 0.40 |
 | `defect.onnx` | Kiểm lỗi cũ (EfficientNetV2-S, `--defect-model effnet_v2s`) | `image` `[1,3,224,224]` | ~77 MiB, 2 lớp normal/defective, ngưỡng lỗi 0.40 |
 | `metadata.json` | Lớp, thống kê hình học, ngưỡng lỗi, SHA-256 | — | `parity-report.json` là kết quả đối chiếu PyTorch/ONNX |
 
@@ -246,7 +247,7 @@ Giá trị mặc định lấy từ `runtime-config.json`; cờ dòng lệnh ghi
 | `objects[*].recognition` | `label`, `confidence`, `probabilities` của từng lớp |
 | `objects[*].defect` | `status` (`NORMAL`/`DEFECTIVE`) và `p_defect` |
 | `recognition`, `defect` (cấp cao nhất) | Chỉ có khi đúng một đối tượng, giữ cho phần mềm cũ |
-| `detector`, `recognizer`, `defect_model` | Detector, model nhận diện và model kiểm lỗi đã dùng |
+| `detector`, `recognizer`, `defect_model`, `defect_crop_mode` | Detector, model nhận diện, model kiểm lỗi và vùng kiểm lỗi đã dùng |
 | `roi` | `events`, `roi_calls`, `proposed_regions`, `budget_exhausted`, `policy`; `null` khi không bật ROI hoặc dùng YOLOv7 |
 | `suppress_dust`, `dust_candidates`, `needs_dust_review`, `dust_policy` | Kết quả lọc vụn; ứng viên bị loại không được đếm |
 | `detector_config` | Ngưỡng, kích thước 640 và `refine_roi` thực tế đã dùng |
@@ -319,7 +320,7 @@ Script xuất ONNX FP32 (opset 17, batch 1), đối chiếu với PyTorch trên 
 
 ### Thêm model kiểm lỗi EfficientNet-B2
 
-Checkpoint `model/runs/defect/effb2_aug_s5_20261125/final.pt` (huấn luyện trên PharmaVision + 450 ROI VAIPE + 44 ảnh captured, có đổi màu mạnh và lỗi nhân tạo; seed 5 có F2 cao nhất trong 5 seed). Xuất vào bundle đã có:
+Checkpoint `model/runs/defect/effb2_aug_nb25_s2_20261125/final.pt` (huấn luyện trên PharmaVision + 450 ROI VAIPE + ảnh captured, có đổi màu mạnh, lỗi nhân tạo và ghép viên bên cạnh `neighbor_p=0.25`, seed 2). Xuất vào bundle đã có:
 
 ```bash
 .venv/bin/python model/deploy/pi4/export_defect_b2.py \
@@ -327,4 +328,16 @@ Checkpoint `model/runs/defect/effb2_aug_s5_20261125/final.pt` (huấn luyện tr
   --samples 'anh_crop_1.jpg' 'anh_crop_2.jpg'
 ```
 
-Script xuất ONNX FP32 (opset 17, batch 1, 256 px), đối chiếu logit và nhãn NORMAL/DEFECTIVE với PyTorch, ghi SHA-256 và mô tả vào `metadata.json` (`defect_models`) và `parity-report.json`. Từ chối ghi đè trừ khi dùng `--force`. Kiểm tra này chỉ đối chiếu ONNX với `.pt` (60 ảnh: 40 normal, 20 defective, 0 nhãn khác nhau); chưa đo độ chính xác bắt lỗi trên camera Pi và chưa đo tốc độ trên Pi 4.
+Script xuất ONNX FP32 (opset 17, batch 1, 256 px), đối chiếu logit và nhãn NORMAL/DEFECTIVE với PyTorch, ghi SHA-256 và mô tả vào `metadata.json` (`defect_models`) và `parity-report.json`. Từ chối ghi đè trừ khi dùng `--force`. Kiểm tra này chỉ đối chiếu ONNX với `.pt` (26 crop mẫu, 0 nhãn khác nhau, lệch xác suất tối đa khoảng 4e-6); chưa đo độ chính xác bắt lỗi trên camera Pi và chưa đo tốc độ trên Pi 4.
+
+### Vùng đưa vào kiểm lỗi (`--defect-crop-mode`)
+
+Logic lấy từ `nhan-dien-thuoc-anh-video-b2.ipynb`; chỉ đổi vùng ảnh, không đổi file ONNX hay ngưỡng 0,40.
+
+| Chế độ | Vùng kiểm lỗi | Ghi chú |
+|---|---|---|
+| `margin` (mặc định) | Hộp + lề 8% | Như nhận diện và pipeline trước đây |
+| `mask_others` | Như `margin`, nhưng tô các hộp của viên khác bằng màu nền (trung vị các điểm ngoài mọi hộp) | Giảm báo lỗi nhầm do mảnh vỡ viên bên cạnh lọt vào lề |
+| `tight` | Chỉ hộp, không lề | Theo notebook, bắt sứt mép kém hơn (pillQC 86% xuống 77%) và báo nhầm nhiều hơn trên ảnh một viên |
+
+Chưa chọn `mask_others` hoặc `tight` làm mặc định vì chưa đủ ảnh nhiều viên có nhãn để đánh giá. Nhận diện luôn dùng vùng có lề 8%, không đổi theo chế độ này.

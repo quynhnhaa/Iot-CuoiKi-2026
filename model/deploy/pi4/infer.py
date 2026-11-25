@@ -28,8 +28,9 @@ DEFECTS={
     'effnet_b2':dict(file='defect_effnet_b2.onnx',size=256),
     'effnet_v2s':dict(file='defect.onnx',size=224),
 }
+DEFECT_CROP_MODES=('margin','mask_others','tight')  # region fed to the defect model
 DEFAULT_CONFIG=dict(threads=4,confidence=.25,nms_iou=.45,count_only=False,defect=True,suppress_dust=False,
-                    detector='yolo11n',refine_roi=True,recognizer='dinov2_small',defect_model='effnet_b2')
+                    detector='yolo11n',refine_roi=True,recognizer='dinov2_small',defect_model='effnet_b2',defect_crop_mode='margin')
 
 
 def validate_runtime_config(config):
@@ -48,6 +49,8 @@ def validate_runtime_config(config):
         raise ValueError('recognizer must be one of: '+', '.join(RECOGNIZERS))
     if result['defect_model'] not in DEFECTS:
         raise ValueError('defect_model must be one of: '+', '.join(DEFECTS))
+    if result['defect_crop_mode'] not in DEFECT_CROP_MODES:
+        raise ValueError('defect_crop_mode must be one of: '+', '.join(DEFECT_CROP_MODES))
     for key in ['count_only','defect','suppress_dust','refine_roi']:
         if type(result[key]) is not bool:raise ValueError(key+' must be boolean')
     return result
@@ -225,6 +228,41 @@ def recognition_tensor(image,size=336,interpolation=Image.Resampling.BICUBIC,nor
 
 def defect_tensor(image,size=224):
     return normalized_tensor(image.resize((size,size), Image.Resampling.BILINEAR))
+
+
+def defect_crops(image,detections,mode='margin'):
+    """Regions fed to the defect model, one per detection.
+
+    margin: box + 8% margin (as recognition). tight: box only. mask_others: margin crop with the other
+    detections' boxes painted with the median colour of pixels outside all boxes, so a neighbour's
+    fragment inside the margin is not judged as this pill's defect. Mirrors the B2 notebook.
+    """
+    if mode not in DEFECT_CROP_MODES:
+        raise ValueError('defect_crop_mode must be one of: '+', '.join(DEFECT_CROP_MODES))
+    rgb=np.asarray(image.convert('RGB'))
+    height,width=rgb.shape[:2]
+    boxes=[tuple(int(v) for v in d[:4]) for d in detections]
+    background=np.zeros(3,np.uint8)
+    if mode=='mask_others' and len(boxes)>1:
+        outside=np.ones((height,width),bool)
+        for a0,b0,a1,b1 in boxes:outside[max(0,b0):max(0,b1),max(0,a0):max(0,a1)]=False
+        if outside.any():background=np.median(rgb[outside],axis=0).astype(np.uint8)
+    crops=[]
+    for index,det in enumerate(detections):
+        left,top,right,bottom=crop_bounds(det[:4],image.size)
+        x0,y0,x1,y1=boxes[index]
+        x0,y0,x1,y1=max(0,x0),max(0,y0),min(width,x1),min(height,y1)
+        if mode=='tight' and x1>x0 and y1>y0:
+            crops.append(Image.fromarray(rgb[y0:y1,x0:x1]));continue
+        patch=rgb[top:bottom,left:right].copy()
+        if mode=='mask_others':
+            hide=np.zeros(patch.shape[:2],bool)
+            for j,(a0,b0,a1,b1) in enumerate(boxes):
+                if j!=index:hide[max(0,b0-top):max(0,b1-top),max(0,a0-left):max(0,a1-left)]=True
+            hide[max(0,y0-top):max(0,y1-top),max(0,x0-left):max(0,x1-left)]=False
+            patch[hide]=background
+        crops.append(Image.fromarray(patch))
+    return crops
 
 
 def detector_tensor(rgb):
@@ -424,7 +462,9 @@ def detect_yolo11n(rgb,bundle,threads,confidence,nms_iou,refine_roi,cache=None):
     return detections,sources,len(strong),roi,dict(load_ms=load_ms,inference_ms=inference[0])
 
 
-def predict(image,bundle,threads=4,confidence=.25,defect=True,nms_iou=.45,count_only=False,suppress_dust=False,detector='yolo11n',refine_roi=True,recognizer='dinov2_small',defect_model='effnet_b2',cache=None):
+def predict(image,bundle,threads=4,confidence=.25,defect=True,nms_iou=.45,count_only=False,suppress_dust=False,detector='yolo11n',refine_roi=True,recognizer='dinov2_small',defect_model='effnet_b2',defect_crop_mode='margin',cache=None):
+    if defect_crop_mode not in DEFECT_CROP_MODES:
+        raise ValueError('defect_crop_mode must be one of: '+', '.join(DEFECT_CROP_MODES))
     if defect_model not in DEFECTS:
         raise ValueError('defect_model must be one of: '+', '.join(DEFECTS))
     if recognizer not in RECOGNIZERS:
@@ -479,7 +519,7 @@ def predict(image,bundle,threads=4,confidence=.25,defect=True,nms_iou=.45,count_
                   objects=[dict(object_id=i,bbox=[float(x0),float(y0),float(x1-x0),float(y1-y0)],
                                 score=float(score),category_id=0,source=source)
                            for i,((x0,y0,x1,y1,score),source) in enumerate(zip(detections,sources),1)],
-                  detector=detector,recognizer=recognizer,defect_model=defect_model,baseline_count=baseline_count,roi=roi)
+                  detector=detector,recognizer=recognizer,defect_model=defect_model,defect_crop_mode=defect_crop_mode,baseline_count=baseline_count,roi=roi)
     if suppress_dust:
         result['count_rule']='Each pill or clear separated fragment = 1; tiny debris candidates excluded and flagged for review; no defect exclusion.'
     result.update(class_counts=None if count_only else {str(c):0 for c in metadata['classes']},
@@ -512,7 +552,8 @@ def predict(image,bundle,threads=4,confidence=.25,defect=True,nms_iou=.45,count_
         result['timing_ms']['recognition']=timing
         if defect:
             spec_defect=DEFECTS[defect_model]
-            feeds=({'image':defect_tensor(image.crop(box),spec_defect['size'])} for box in bounds)
+            crops=defect_crops(image,detections,defect_crop_mode)
+            feeds=({'image':defect_tensor(crop,spec_defect['size'])} for crop in crops)
             logits,timing=execute_objects(bundle/spec_defect['file'],feeds)
             for obj,output in zip(result['objects'],logits):
                 p=float(softmax(output)[1])
@@ -655,6 +696,7 @@ def main():
     parser.add_argument('--refine-roi',dest='refine_roi',action='store_true',help='YOLO11n only: re-run suspicious clusters on an ROI crop')
     parser.add_argument('--no-refine-roi',dest='refine_roi',action='store_false')
     parser.add_argument('--defect-model',choices=tuple(DEFECTS),default=config['defect_model'],help='Defect classifier')
+    parser.add_argument('--defect-crop-mode',choices=DEFECT_CROP_MODES,default=config['defect_crop_mode'],help='Region given to the defect model')
     parser.add_argument('--skip-defect',action='store_true')
     parser.add_argument('--suppress-dust',action='store_true',help='Optional development dust heuristic; exclusions retained and flagged for review')
     parser.add_argument('--recognize',dest='count_only',action='store_false',help='Override configured count-only mode')
@@ -674,7 +716,7 @@ def main():
         predictor=Predictor(args.bundle,keep_loaded=args.keep_loaded,threads=args.threads,confidence=args.confidence,
                             nms_iou=args.nms_iou,count_only=args.count_only,defect=not args.skip_defect,
                             suppress_dust=args.suppress_dust,detector=args.detector,refine_roi=args.refine_roi,
-                            recognizer=args.recognizer,defect_model=args.defect_model)
+                            recognizer=args.recognizer,defect_model=args.defect_model,defect_crop_mode=args.defect_crop_mode)
         seen=set();errors=0
         try:
             while True:
@@ -699,7 +741,7 @@ def main():
             image=ImageOps.exif_transpose(raw).convert('RGB')
         result=predict(image,args.bundle,args.threads,args.confidence,not args.skip_defect,
                        nms_iou=args.nms_iou,count_only=args.count_only,suppress_dust=args.suppress_dust,
-                       detector=args.detector,refine_roi=args.refine_roi,recognizer=args.recognizer,defect_model=args.defect_model)
+                       detector=args.detector,refine_roi=args.refine_roi,recognizer=args.recognizer,defect_model=args.defect_model,defect_crop_mode=args.defect_crop_mode)
     except Exception as error:
         # CLI boundary: an unreadable image or failed model must never look like zero objects.
         failed=True

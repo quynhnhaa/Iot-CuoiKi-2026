@@ -639,3 +639,60 @@ def test_b2_defect_model_gets_256px_input_and_its_own_file(tmp_path,monkeypatch)
         result=module.predict(Image.new('RGB',(640,640)),tmp_path,detector='yolov7',recognizer='dinov2_base',defect_model=name)
         assert result['defect']['status']=='DEFECTIVE' and result['defect_model']==name
         assert seen[module.DEFECTS[name]['file']]==shape
+
+
+def _notebook_defect_crop(rgb, boxes, index, bounds, mode, background):
+    """Reference copy of make_defect_crop from nhan-dien-thuoc-anh-video-b2.ipynb."""
+    height, width = rgb.shape[:2]
+    x0, y0, x1, y1 = [int(v) for v in boxes[index]]
+    x0, y0, x1, y1 = max(0, x0), max(0, y0), min(width, x1), min(height, y1)
+    if mode == 'tight' and x1 > x0 and y1 > y0:
+        return Image.fromarray(rgb[y0:y1, x0:x1])
+    left, top, right, bottom = bounds
+    patch = rgb[top:bottom, left:right].copy()
+    if mode == 'mask_others':
+        hide = np.zeros(patch.shape[:2], bool)
+        for j, (a0, b0, a1, b1) in enumerate(boxes):
+            if j != index:
+                hide[max(0, int(b0)-top):max(0, int(b1)-top), max(0, int(a0)-left):max(0, int(a1)-left)] = True
+        hide[max(0, y0-top):max(0, y1-top), max(0, x0-left):max(0, x1-left)] = False
+        patch[hide] = background
+    return Image.fromarray(patch)
+
+
+def test_defect_crop_modes_match_notebook_reference():
+    rng=np.random.default_rng(3)
+    rgb=rng.integers(0,255,(300,400,3),dtype=np.uint8)
+    boxes=np.array([[50.4,60.2,150.7,170.9,.9],[140.,80.,230.,190.,.8],[300.,20.,380.,100.,.7]],np.float32)
+    for mode in module.DEFECT_CROP_MODES:
+        crops=module.defect_crops(Image.fromarray(rgb),boxes,mode)
+        assert len(crops)==3
+        ints=[tuple(int(v) for v in b[:4]) for b in boxes]
+        outside=np.ones(rgb.shape[:2],bool)
+        for a0,b0,a1,b1 in ints:outside[max(0,b0):max(0,b1),max(0,a0):max(0,a1)]=False
+        background=np.median(rgb[outside],axis=0).astype(np.uint8)
+        for i,box in enumerate(boxes):
+            expected=_notebook_defect_crop(rgb,ints,i,module.crop_bounds(box[:4],(400,300)),mode,background)
+            assert crops[i].size==expected.size
+            np.testing.assert_array_equal(np.asarray(crops[i]),np.asarray(expected))
+    assert module.defect_crops(Image.fromarray(rgb),boxes,'tight')[0].size!=module.defect_crops(Image.fromarray(rgb),boxes,'margin')[0].size
+
+
+def test_defect_crop_mode_default_validation_and_use(tmp_path,monkeypatch):
+    import json,pytest
+    assert module.DEFAULT_CONFIG['defect_crop_mode']=='margin'
+    assert json.loads(Path(module.__file__).with_name('runtime-config.json').read_text())['defect_crop_mode']=='margin'
+    with pytest.raises(ValueError):module.validate_runtime_config(dict(defect_crop_mode='nope'))
+    (tmp_path/'metadata.json').write_text(json.dumps(dict(format_version=1,recognition_name='captured5',classes=['t'],
+                                                           geo_mean=[0]*6,geo_std=[1]*6,defect_threshold=.4)))
+    sizes={}
+    def run(path,feeds,threads):
+        if path.name=='detector.onnx':return np.array([[[320,320,100,60,.8,.1]]],np.float32),{'load_ms':0.,'inference_ms':0.}
+        if path.name.startswith('defect'):sizes['n']=feeds['image'].shape
+        return (np.array([[1.]],np.float32) if path.name.startswith('recog') else np.array([[1.,2.]],np.float32)),{'load_ms':0.,'inference_ms':0.}
+    monkeypatch.setattr(module,'run_session',run)
+    called=[]
+    real=module.defect_crops
+    monkeypatch.setattr(module,'defect_crops',lambda im,b,m:(called.append(m),real(im,b,m))[1])
+    result=module.predict(Image.new('RGB',(640,640)),tmp_path,detector='yolov7',recognizer='dinov2_base',defect_crop_mode='tight')
+    assert called==['tight'] and result['defect_crop_mode']=='tight'

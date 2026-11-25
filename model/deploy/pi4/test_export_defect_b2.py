@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 ROOT=Path(__file__).resolve().parents[3]
-CHECKPOINT=ROOT/'model/runs/defect/effb2_aug_s5_20261125/final.pt'
+CHECKPOINT=ROOT/'model/runs/defect/effb2_aug_nb25_s2_20261125/final.pt'
 SAMPLES=sorted((ROOT/'data/captured/processed_rois/normal').rglob('*.jpg'))[:3]
 spec=importlib.util.spec_from_file_location('export_defect_b2',Path(__file__).with_name('export_defect_b2.py'))
 

@@ -13,7 +13,7 @@ ROOT=HERE.parents[2]
 sys.path.insert(0,str(HERE))
 import infer
 
-CHECKPOINT=ROOT/'model/runs/defect/effb2_aug_s5_20261125/final.pt'
+CHECKPOINT=ROOT/'model/runs/defect/effb2_aug_nb25_s2_20261125/final.pt'
 NAME='effnet_b2'
 
 
