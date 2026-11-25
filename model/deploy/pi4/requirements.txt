@@ -1,0 +1,7 @@
+# Runtime on Raspberry Pi OS 64-bit (aarch64), Python >= 3.11.
+# Versions used for PC parity: onnxruntime 1.32.0, numpy 2.5.2, Pillow 13.0.0.
+# Ranges allow Python 3.11 on Pi OS Bookworm to select compatible wheels.
+onnxruntime>=1.20,<2
+numpy>=1.26,<3
+Pillow>=10,<14
+opencv-python-headless>=4.8,<5

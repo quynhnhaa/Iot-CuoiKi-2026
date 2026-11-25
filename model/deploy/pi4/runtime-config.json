@@ -1,0 +1,10 @@
+{
+  "threads": 4,
+  "confidence": 0.25,
+  "nms_iou": 0.45,
+  "count_only": false,
+  "defect": true,
+  "suppress_dust": false,
+  "detector": "yolo11n",
+  "refine_roi": true
+}
