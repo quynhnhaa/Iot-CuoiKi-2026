@@ -23,8 +23,13 @@ RECOGNIZERS={
     'dinov2_small':dict(file='recognition_dinov2_small.onnx',size=336,interpolation=Image.Resampling.BICUBIC,normalize=True),
     'mobileclip2_s0':dict(file='recognition_mobileclip2_s0.onnx',size=256,interpolation=Image.Resampling.BILINEAR,normalize=False),
 }
+# Defect (broken/chipped pill) classifiers; same threshold semantics, different backbone and input size.
+DEFECTS={
+    'effnet_b2':dict(file='defect_effnet_b2.onnx',size=256),
+    'effnet_v2s':dict(file='defect.onnx',size=224),
+}
 DEFAULT_CONFIG=dict(threads=4,confidence=.25,nms_iou=.45,count_only=False,defect=True,suppress_dust=False,
-                    detector='yolo11n',refine_roi=True,recognizer='dinov2_small')
+                    detector='yolo11n',refine_roi=True,recognizer='dinov2_small',defect_model='effnet_b2')
 
 
 def validate_runtime_config(config):
@@ -41,6 +46,8 @@ def validate_runtime_config(config):
         raise ValueError('detector must be one of: '+', '.join(DETECTORS))
     if result['recognizer'] not in RECOGNIZERS:
         raise ValueError('recognizer must be one of: '+', '.join(RECOGNIZERS))
+    if result['defect_model'] not in DEFECTS:
+        raise ValueError('defect_model must be one of: '+', '.join(DEFECTS))
     for key in ['count_only','defect','suppress_dust','refine_roi']:
         if type(result[key]) is not bool:raise ValueError(key+' must be boolean')
     return result
@@ -216,8 +223,8 @@ def recognition_tensor(image,size=336,interpolation=Image.Resampling.BICUBIC,nor
     return normalized_tensor(image.resize((size,size), interpolation),normalize)
 
 
-def defect_tensor(image):
-    return normalized_tensor(image.resize((224,224), Image.Resampling.BILINEAR))
+def defect_tensor(image,size=224):
+    return normalized_tensor(image.resize((size,size), Image.Resampling.BILINEAR))
 
 
 def detector_tensor(rgb):
@@ -417,7 +424,9 @@ def detect_yolo11n(rgb,bundle,threads,confidence,nms_iou,refine_roi,cache=None):
     return detections,sources,len(strong),roi,dict(load_ms=load_ms,inference_ms=inference[0])
 
 
-def predict(image,bundle,threads=4,confidence=.25,defect=True,nms_iou=.45,count_only=False,suppress_dust=False,detector='yolo11n',refine_roi=True,recognizer='dinov2_small',cache=None):
+def predict(image,bundle,threads=4,confidence=.25,defect=True,nms_iou=.45,count_only=False,suppress_dust=False,detector='yolo11n',refine_roi=True,recognizer='dinov2_small',defect_model='effnet_b2',cache=None):
+    if defect_model not in DEFECTS:
+        raise ValueError('defect_model must be one of: '+', '.join(DEFECTS))
     if recognizer not in RECOGNIZERS:
         raise ValueError('recognizer must be one of: '+', '.join(RECOGNIZERS))
     if detector not in DETECTORS:
@@ -470,7 +479,7 @@ def predict(image,bundle,threads=4,confidence=.25,defect=True,nms_iou=.45,count_
                   objects=[dict(object_id=i,bbox=[float(x0),float(y0),float(x1-x0),float(y1-y0)],
                                 score=float(score),category_id=0,source=source)
                            for i,((x0,y0,x1,y1,score),source) in enumerate(zip(detections,sources),1)],
-                  detector=detector,recognizer=recognizer,baseline_count=baseline_count,roi=roi)
+                  detector=detector,recognizer=recognizer,defect_model=defect_model,baseline_count=baseline_count,roi=roi)
     if suppress_dust:
         result['count_rule']='Each pill or clear separated fragment = 1; tiny debris candidates excluded and flagged for review; no defect exclusion.'
     result.update(class_counts=None if count_only else {str(c):0 for c in metadata['classes']},
@@ -502,8 +511,9 @@ def predict(image,bundle,threads=4,confidence=.25,defect=True,nms_iou=.45,count_
         result['unclassified_count']=result['count']-result['classified_count']
         result['timing_ms']['recognition']=timing
         if defect:
-            feeds=({'image':defect_tensor(image.crop(box))} for box in bounds)
-            logits,timing=execute_objects(bundle/'defect.onnx',feeds)
+            spec_defect=DEFECTS[defect_model]
+            feeds=({'image':defect_tensor(image.crop(box),spec_defect['size'])} for box in bounds)
+            logits,timing=execute_objects(bundle/spec_defect['file'],feeds)
             for obj,output in zip(result['objects'],logits):
                 p=float(softmax(output)[1])
                 obj['defect']=dict(p_defect=p,status='DEFECTIVE' if p>=metadata['defect_threshold'] else 'NORMAL')
@@ -544,6 +554,10 @@ def annotate(image,result):
         cv2.putText(bgr,f"DUST? {obj['score']:.2f}",(max(0,min(left,width-180)),max(18,top-6)),
                     cv2.FONT_HERSHEY_SIMPLEX,.5,color,1,cv2.LINE_AA)
     lines=[f"COUNT: {result['count']} | "+result['scene_status']]
+    total_ms=result.get('timing_ms',{}).get('total_ms')
+    if total_ms:
+        # Processing speed of this image (detector + recognition + defect), excluding file read/write.
+        lines[0]+=f' | FPS: {1000/total_ms:.2f} ({total_ms:.0f} ms)'
     if result.get('suppress_dust'):
         lines.append(f"RAW: {result['raw_count']} | DUST?: {len(result['dust_candidates'])} | REVIEW: {result['needs_dust_review']}")
     if result.get('class_counts') is not None:
@@ -640,6 +654,7 @@ def main():
     parser.add_argument('--recognizer',choices=tuple(RECOGNIZERS),default=config['recognizer'],help='Recognition model')
     parser.add_argument('--refine-roi',dest='refine_roi',action='store_true',help='YOLO11n only: re-run suspicious clusters on an ROI crop')
     parser.add_argument('--no-refine-roi',dest='refine_roi',action='store_false')
+    parser.add_argument('--defect-model',choices=tuple(DEFECTS),default=config['defect_model'],help='Defect classifier')
     parser.add_argument('--skip-defect',action='store_true')
     parser.add_argument('--suppress-dust',action='store_true',help='Optional development dust heuristic; exclusions retained and flagged for review')
     parser.add_argument('--recognize',dest='count_only',action='store_false',help='Override configured count-only mode')
@@ -659,7 +674,7 @@ def main():
         predictor=Predictor(args.bundle,keep_loaded=args.keep_loaded,threads=args.threads,confidence=args.confidence,
                             nms_iou=args.nms_iou,count_only=args.count_only,defect=not args.skip_defect,
                             suppress_dust=args.suppress_dust,detector=args.detector,refine_roi=args.refine_roi,
-                            recognizer=args.recognizer)
+                            recognizer=args.recognizer,defect_model=args.defect_model)
         seen=set();errors=0
         try:
             while True:
@@ -684,7 +699,7 @@ def main():
             image=ImageOps.exif_transpose(raw).convert('RGB')
         result=predict(image,args.bundle,args.threads,args.confidence,not args.skip_defect,
                        nms_iou=args.nms_iou,count_only=args.count_only,suppress_dust=args.suppress_dust,
-                       detector=args.detector,refine_roi=args.refine_roi,recognizer=args.recognizer)
+                       detector=args.detector,refine_roi=args.refine_roi,recognizer=args.recognizer,defect_model=args.defect_model)
     except Exception as error:
         # CLI boundary: an unreadable image or failed model must never look like zero objects.
         failed=True

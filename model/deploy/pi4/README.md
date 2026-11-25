@@ -1,12 +1,12 @@
 # Chạy nhận diện thuốc trên Raspberry Pi 4
 
-Luồng cho cơ cấu có thể giữ viên đứng yên: **chụp ảnh → phát hiện (YOLO11n + ROI mặc định, hoặc YOLOv7) → lọc bụi tùy chọn → nhận diện (DINOv2-S mặc định, hoặc MobileCLIP2-S0, DINOv2-B)/kiểm lỗi từng đối tượng còn lại → cộng số theo lớp → trả JSON**. Gói mặc định dùng model 5 thuốc tự chụp. Không điều khiển motor, servo hoặc mở cổng thả thuốc.
+Luồng cho cơ cấu có thể giữ viên đứng yên: **chụp ảnh → phát hiện (YOLO11n + ROI mặc định, hoặc YOLOv7) → lọc bụi tùy chọn → nhận diện (DINOv2-S mặc định, hoặc MobileCLIP2-S0, DINOv2-B)/kiểm lỗi (EfficientNet-B2 mặc định, hoặc EfficientNetV2-S) từng đối tượng còn lại → cộng số theo lớp → trả JSON**. Gói mặc định dùng model 5 thuốc tự chụp. Không điều khiển motor, servo hoặc mở cổng thả thuốc.
 
 ## Tình trạng kiểm chứng
 
 Đã xuất ONNX FP32, đối chiếu output với PyTorch trên ảnh thật trên PC CPU và kiểm thử chương trình độc lập. Chưa chạy trực tiếp trên Raspberry Pi 4; chưa có số đo tốc độ, RAM đỉnh hay độ chính xác trên camera của Pi. Không suy ra tốc độ Pi từ thời gian đo trên PC.
 
-Sáu model FP32 trong bundle tổng cộng khoảng **695 MiB** (DINOv2-B 335, YOLOv7 142, DINOv2-S 85, EfficientNetV2-S 77, MobileCLIP2-S0 45, YOLO11n 10 MiB), nhưng mỗi lần chạy chỉ nạp detector, **một** model nhận diện (mặc định DINOv2-S) và model kiểm lỗi. Bộ nhớ khi chạy lớn hơn kích thước file; chưa xác nhận vừa RAM cho từng phiên bản Pi 4. Runtime nạp và giải phóng lần lượt từng ONNX session, không nạp đồng thời cả ba. Với nhiều đối tượng, tái sử dụng cùng session cho tất cả crop của một tầng; mỗi crop vẫn batch 1. Mỗi lần gọi xử lý một ảnh có thêm chi phí nạp model, được báo riêng trong JSON.
+Bảy model FP32 trong bundle tổng cộng khoảng **725 MiB** (DINOv2-B 335, YOLOv7 142, DINOv2-S 85, EfficientNetV2-S 77, MobileCLIP2-S0 45, EfficientNet-B2 29, YOLO11n 10 MiB), nhưng mỗi lần chạy chỉ nạp detector, **một** model nhận diện (mặc định DINOv2-S) và **một** model kiểm lỗi (mặc định EfficientNet-B2). Bộ nhớ khi chạy lớn hơn kích thước file; chưa xác nhận vừa RAM cho từng phiên bản Pi 4. Runtime nạp và giải phóng lần lượt từng ONNX session, không nạp đồng thời cả ba. Với nhiều đối tượng, tái sử dụng cùng session cho tất cả crop của một tầng; mỗi crop vẫn batch 1. Mỗi lần gọi xử lý một ảnh có thêm chi phí nạp model, được báo riêng trong JSON.
 
 ## 1. Tải gói về Pi
 
@@ -35,7 +35,8 @@ pill-ai-pi4/
     recognition_dinov2_small.onnx   # nhận diện mặc định
     recognition_mobileclip2_s0.onnx
     recognition.onnx                # DINOv2-B
-    defect.onnx
+    defect_effnet_b2.onnx           # kiểm lỗi mặc định
+    defect.onnx                     # kiểm lỗi EfficientNetV2-S
     metadata.json
     parity-report.json
 ```
@@ -85,7 +86,7 @@ Ngưỡng confidence mặc định **0.25** và NMS IoU **0.45**, khớp cấu h
 
 Chạy bình thường không cần thêm cờ để nhận diện và đếm theo lớp: `class_counts` ví dụ `{"1.haxium40": 3, "3.neuropyl800": 2, ...}`. Cùng một lớp có thể có cả viên lành và mảnh lỗi; tất cả vẫn được đếm.
 
-Ảnh kết quả có bảng tổng theo lớp, nhãn/confidence/tình trạng từng đối tượng nếu bật phân loại, tổng `COUNT` và số thứ tự `#1`, `#2`... tương ứng `object_id` trong JSON. Lỗi đọc ảnh hoặc chạy model có `count=null`, `scene_status=ERROR` và exit code khác 0; không coi là ảnh trống.
+Ảnh kết quả có dòng đầu `COUNT | trạng thái | FPS (ms)` — FPS = 1000 / `timing_ms.total_ms` của ảnh đó (detector + nhận diện + kiểm lỗi, không gồm đọc/ghi file), cùng bảng tổng theo lớp, nhãn/confidence/tình trạng từng đối tượng nếu bật phân loại, tổng `COUNT` và số thứ tự `#1`, `#2`... tương ứng `object_id` trong JSON. Lỗi đọc ảnh hoặc chạy model có `count=null`, `scene_status=ERROR` và exit code khác 0; không coi là ảnh trống.
 
 Thử `--threads 2` và `--threads 4` để đo lựa chọn tốt hơn trên máy thật. `--skip-defect` bỏ tầng kiểm lỗi để đo riêng detector + nhận diện.
 
@@ -193,6 +194,7 @@ Giá trị mặc định lấy từ `runtime-config.json`; cờ dòng lệnh ghi
 | `--nms-iou` | `nms_iou` | 0.45 | Ngưỡng IoU của NMS, trong (0, 1] |
 | `--threads` | `threads` | 4 | Số luồng CPU của ONNX Runtime |
 | `--count-only` / `--recognize` | `count_only` | tắt | Chỉ đếm (chỉ nạp detector) / nhận diện và đếm theo lớp |
+| `--defect-model {effnet_b2,effnet_v2s}` | `defect_model` | `effnet_b2` | Model kiểm lỗi |
 | `--skip-defect` / `--enable-defect` | `defect` | bật kiểm lỗi | Bỏ / bật tầng kiểm lỗi |
 | `--suppress-dust` / `--no-suppress-dust` | `suppress_dust` | tắt | Lọc vụn li ti (heuristic phát triển) |
 
@@ -205,7 +207,8 @@ Giá trị mặc định lấy từ `runtime-config.json`; cờ dòng lệnh ghi
 | `recognition_dinov2_small.onnx` | Nhận diện **mặc định** (DINOv2-S + hình học) | `image` `[1,3,336,336]` (đệm vuông, bicubic, chuẩn hóa ImageNet), `geometry` `[1,6]` | ~85 MiB, 22,35M tham số, 5 lớp: `0.pracetam800`, `1.haxium40`, `2.betahistin24at`, `3.neuropyl800`, `modom's` |
 | `recognition_mobileclip2_s0.onnx` | Nhận diện nhẹ nhất (MobileCLIP2-S0 + hình học) | `image` `[1,3,256,256]` (đệm vuông, bilinear, RGB 0–1 không chuẩn hóa), `geometry` `[1,6]` | ~45 MiB, 11,68M tham số, cùng 5 lớp |
 | `recognition.onnx` | Nhận diện DINOv2-B (+ hình học) | `image` `[1,3,336,336]` (như DINOv2-S), `geometry` `[1,6]` | ~335 MiB, 87,77M tham số, cùng 5 lớp |
-| `defect.onnx` | Kiểm lỗi (EfficientNetV2-S) | `image` `[1,3,224,224]` | ~77 MiB, 2 lớp normal/defective, ngưỡng lỗi 0.40 |
+| `defect_effnet_b2.onnx` | Kiểm lỗi mặc định (EfficientNet-B2, `effb2_aug_s5_20261125`) | `image` `[1,3,256,256]` (resize thẳng, bilinear, chuẩn hóa ImageNet) | ~29 MiB, 7,7M tham số, 2 lớp normal/defective, ngưỡng lỗi 0.40 |
+| `defect.onnx` | Kiểm lỗi cũ (EfficientNetV2-S, `--defect-model effnet_v2s`) | `image` `[1,3,224,224]` | ~77 MiB, 2 lớp normal/defective, ngưỡng lỗi 0.40 |
 | `metadata.json` | Lớp, thống kê hình học, ngưỡng lỗi, SHA-256 | — | `parity-report.json` là kết quả đối chiếu PyTorch/ONNX |
 
 ### Tham số của YOLO11n + ROI (cố định trong mã)
@@ -243,7 +246,7 @@ Giá trị mặc định lấy từ `runtime-config.json`; cờ dòng lệnh ghi
 | `objects[*].recognition` | `label`, `confidence`, `probabilities` của từng lớp |
 | `objects[*].defect` | `status` (`NORMAL`/`DEFECTIVE`) và `p_defect` |
 | `recognition`, `defect` (cấp cao nhất) | Chỉ có khi đúng một đối tượng, giữ cho phần mềm cũ |
-| `detector`, `recognizer` | Detector và model nhận diện đã dùng |
+| `detector`, `recognizer`, `defect_model` | Detector, model nhận diện và model kiểm lỗi đã dùng |
 | `roi` | `events`, `roi_calls`, `proposed_regions`, `budget_exhausted`, `policy`; `null` khi không bật ROI hoặc dùng YOLOv7 |
 | `suppress_dust`, `dust_candidates`, `needs_dust_review`, `dust_policy` | Kết quả lọc vụn; ứng viên bị loại không được đếm |
 | `detector_config` | Ngưỡng, kích thước 640 và `refine_roi` thực tế đã dùng |
@@ -313,3 +316,15 @@ Hai model này lấy từ checkpoint `model/runs/recognition/captured5_small_enc
 ```
 
 Script xuất ONNX FP32 (opset 17, batch 1), đối chiếu với PyTorch trên các ảnh crop mẫu (sai lệch tối đa cỡ 1e-5 lúc xuất, top-1 khớp), rồi ghi SHA-256 và mô tả vào `metadata.json` (`recognizers`) và `parity-report.json`. Từ chối ghi đè file đã có trừ khi dùng `--force`.
+
+### Thêm model kiểm lỗi EfficientNet-B2
+
+Checkpoint `model/runs/defect/effb2_aug_s5_20261125/final.pt` (huấn luyện trên PharmaVision + 450 ROI VAIPE + 44 ảnh captured, có đổi màu mạnh và lỗi nhân tạo; seed 5 có F2 cao nhất trong 5 seed). Xuất vào bundle đã có:
+
+```bash
+.venv/bin/python model/deploy/pi4/export_defect_b2.py \
+  --bundle model/runs/pi4/captured5_fp32 \
+  --samples 'anh_crop_1.jpg' 'anh_crop_2.jpg'
+```
+
+Script xuất ONNX FP32 (opset 17, batch 1, 256 px), đối chiếu logit và nhãn NORMAL/DEFECTIVE với PyTorch, ghi SHA-256 và mô tả vào `metadata.json` (`defect_models`) và `parity-report.json`. Từ chối ghi đè trừ khi dùng `--force`. Kiểm tra này chỉ đối chiếu ONNX với `.pt` (60 ảnh: 40 normal, 20 defective, 0 nhãn khác nhau); chưa đo độ chính xác bắt lỗi trên camera Pi và chưa đo tốc độ trên Pi 4.

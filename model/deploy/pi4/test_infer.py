@@ -115,7 +115,7 @@ def test_defective_single_object_still_counts_as_one(tmp_path,monkeypatch):
                  'defect.onnx':np.array([[-10.,10.]],np.float32)}
         return outputs[path.name], {'load_ms':0.,'inference_ms':0.}
     monkeypatch.setattr(module,'run_session',run)
-    result=module.predict(Image.new('RGB',(640,640)),tmp_path,detector='yolov7',recognizer='dinov2_base')
+    result=module.predict(Image.new('RGB',(640,640)),tmp_path,detector='yolov7',recognizer='dinov2_base',defect_model='effnet_v2s')
     assert result['count']==1
     assert result['defect']['status']=='DEFECTIVE'
     assert result['objects'][0]['bbox']==[295.,295.,50.,50.]
@@ -157,7 +157,7 @@ def test_multiple_objects_are_classified_and_counted_by_class(tmp_path,monkeypat
             return [np.array([z],np.float32) for z in [[9,0,0],[0,9,0],[0,9,0]]],{'load_ms':1.,'inference_ms':3.}
         return [np.array([z],np.float32) for z in [[9,0],[0,9],[9,0]]],{'load_ms':1.,'inference_ms':3.}
     monkeypatch.setattr(module,'run_session_many',many,raising=False)
-    result=module.predict(Image.new('RGB',(640,640)),tmp_path,detector='yolov7',recognizer='dinov2_base')
+    result=module.predict(Image.new('RGB',(640,640)),tmp_path,detector='yolov7',recognizer='dinov2_base',defect_model='effnet_v2s')
     assert result['count']==3
     assert result['class_counts']=={'A':1,'B':2,'C':0}
     assert sum(result['class_counts'].values())==result['classified_count']==3
@@ -576,3 +576,66 @@ def test_process_directory_skips_files_still_being_written(tmp_path,monkeypatch)
     Image.new('RGB',(64,64)).save(source/'fresh.jpg')
     predictor=module.Predictor(bundle,count_only=True,refine_roi=False)
     assert module.process_directory(predictor,source,tmp_path/'out',seen=set(),settle_seconds=3600)==[]
+
+
+def _annotation_texts(monkeypatch,result):
+    texts=[]
+    original=module.cv2.putText
+    monkeypatch.setattr(module.cv2,'putText',lambda img,text,*a,**k:(texts.append(text),original(img,text,*a,**k))[1])
+    module.annotate(Image.new('RGB',(640,640)),result)
+    return texts
+
+
+def test_annotated_frame_shows_fps_from_total_time(monkeypatch):
+    result=dict(count=0,scene_status='NO_DETECTION',objects=[],detections=[],class_counts=None,timing_ms=dict(total_ms=500.))
+    assert any('FPS: 2.00' in t and '500 ms' in t for t in _annotation_texts(monkeypatch,result))
+
+
+def test_annotated_frame_without_timing_omits_fps(monkeypatch):
+    for timing in [{},dict(total_ms=0.)]:
+        result=dict(count=0,scene_status='NO_DETECTION',objects=[],detections=[],class_counts=None,timing_ms=timing)
+        assert not any('FPS' in t for t in _annotation_texts(monkeypatch,result))
+
+
+def test_defect_model_default_is_b2_and_validated():
+    assert module.DEFAULT_CONFIG['defect_model']=='effnet_b2'
+    assert module.DEFECTS['effnet_b2']==dict(file='defect_effnet_b2.onnx',size=256)
+    assert module.DEFECTS['effnet_v2s']==dict(file='defect.onnx',size=224)
+    import json
+    assert json.loads(Path(module.__file__).with_name('runtime-config.json').read_text())['defect_model']=='effnet_b2'
+    import pytest
+    with pytest.raises(ValueError):module.validate_runtime_config(dict(defect_model='nope'))
+    with pytest.raises(ValueError):module.predict(Image.new('RGB',(64,64)),'.',defect_model='nope')
+
+
+def test_defect_tensor_size_follows_model():
+    assert module.defect_tensor(Image.new('RGB',(50,80))).shape==(1,3,224,224)
+    assert module.defect_tensor(Image.new('RGB',(50,80)),256).shape==(1,3,256,256)
+
+
+def test_b2_defect_model_gets_256px_input_and_its_own_file(tmp_path,monkeypatch):
+    import json
+    metadata=dict(format_version=1,recognition_name='captured5',classes=['test'],
+                  geo_mean=[0]*6,geo_std=[1]*6,defect_threshold=.4)
+    (tmp_path/'metadata.json').write_text(json.dumps(metadata))
+    seen={}
+    def run(path,feeds,threads):
+        outputs={'detector.onnx':np.array([[[320,320,50,50,.8,.1]]],np.float32),
+                 'recognition.onnx':np.array([[1.]],np.float32),
+                 'defect.onnx':np.array([[-10.,10.]],np.float32),
+                 'defect_effnet_b2.onnx':np.array([[-10.,10.]],np.float32)}
+        if path.name.startswith('defect'):
+            seen[path.name]=feeds['image'].shape
+        return outputs[path.name],{'load_ms':0.,'inference_ms':0.}
+    def many(path,feeds,threads):
+        inputs=list(feeds)
+        if path.name.startswith('defect'):
+            seen[path.name]=inputs[0]['image'].shape
+            return [np.array([[-10.,10.]],np.float32)],{'load_ms':0.,'inference_ms':0.}
+        return [np.array([[1.]],np.float32)],{'load_ms':0.,'inference_ms':0.}
+    monkeypatch.setattr(module,'run_session',run)
+    monkeypatch.setattr(module,'run_session_many',many)
+    for name,shape in [('effnet_b2',(1,3,256,256)),('effnet_v2s',(1,3,224,224))]:
+        result=module.predict(Image.new('RGB',(640,640)),tmp_path,detector='yolov7',recognizer='dinov2_base',defect_model=name)
+        assert result['defect']['status']=='DEFECTIVE' and result['defect_model']==name
+        assert seen[module.DEFECTS[name]['file']]==shape

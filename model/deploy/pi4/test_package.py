@@ -13,7 +13,7 @@ def fixture(tmp_path):
     runtime.mkdir();bundle.mkdir()
     for name in ['infer.py','requirements.txt','README.md']:(runtime/name).write_text(name)
     (runtime/'runtime-config.json').write_text('{}')
-    for name in ['detector.onnx','detector_yolo11n.onnx','recognition.onnx','recognition_dinov2_small.onnx','recognition_mobileclip2_s0.onnx','defect.onnx']:(bundle/name).write_bytes(b'example model')
+    for name in ['detector.onnx','detector_yolo11n.onnx','recognition.onnx','recognition_dinov2_small.onnx','recognition_mobileclip2_s0.onnx','defect.onnx','defect_effnet_b2.onnx']:(bundle/name).write_bytes(b'example model')
     (bundle/'metadata.json').write_text('{}')
     return runtime,bundle,tmp_path/'package.tar.gz'
 
@@ -60,7 +60,7 @@ def test_stage_folder_matches_archive_layout_and_manifest(tmp_path):
     assert names==sorted(['package-manifest.json','infer.py','runtime-config.json','requirements.txt','README.md',
                           'bundle/detector.onnx','bundle/detector_yolo11n.onnx','bundle/recognition.onnx',
                           'bundle/recognition_dinov2_small.onnx','bundle/recognition_mobileclip2_s0.onnx',
-                          'bundle/defect.onnx','bundle/metadata.json'])
+                          'bundle/defect.onnx','bundle/defect_effnet_b2.onnx','bundle/metadata.json'])
     assert json.loads((stage/'package-manifest.json').read_text())['files']==manifest['files']
     assert (stage/'infer.py').read_bytes()==b'infer.py'
     module.stage_folder(runtime,bundle,stage)  # restaging replaces the previous stage

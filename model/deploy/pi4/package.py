@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 RUNTIME_FILES=('infer.py','runtime-config.json','requirements.txt','README.md')
-BUNDLE_FILES=('detector.onnx','detector_yolo11n.onnx','recognition.onnx','recognition_dinov2_small.onnx','recognition_mobileclip2_s0.onnx','defect.onnx','metadata.json')
+BUNDLE_FILES=('detector.onnx','detector_yolo11n.onnx','recognition.onnx','recognition_dinov2_small.onnx','recognition_mobileclip2_s0.onnx','defect.onnx','defect_effnet_b2.onnx','metadata.json')
 PREFIX='pill-ai-pi4'
 
 

@@ -7,5 +7,6 @@
   "suppress_dust": false,
   "detector": "yolo11n",
   "refine_roi": true,
-  "recognizer": "dinov2_small"
+  "recognizer": "dinov2_small",
+  "defect_model": "effnet_b2"
 }
