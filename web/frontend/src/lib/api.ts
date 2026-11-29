@@ -91,6 +91,24 @@ async function requestFile(path: string): Promise<{ blob: Blob; filename: string
   return { blob: await response.blob(), filename: match?.[1] ?? 'thong-ke.csv' }
 }
 
+async function requestForm<T>(path: string, formData: FormData): Promise<T> {
+  const bearer = tokenStore.read()
+  const response = await fetch(`${BASE}${path}`, {
+    method: 'POST',
+    headers: bearer ? { Authorization: `Bearer ${bearer}` } : {},
+    body: formData,
+  })
+  if (response.status === 401) {
+    tokenStore.write(null)
+    onUnauthorized?.()
+  }
+  if (!response.ok) {
+    const body = await response.json().catch(() => null)
+    throw new ApiError(body?.detail ?? `Lỗi ${response.status}`, response.status)
+  }
+  return response.json() as Promise<T>
+}
+
 // --- Xác thực ---------------------------------------------------------------
 
 export type Role = 'admin' | 'operator' | 'viewer' | 'machine'
@@ -207,6 +225,48 @@ export type User = {
 
 export type UserCreated = User & { api_key: string | null }
 
+// --- Phát hành OTA Model AI -------------------------------------------------
+
+export type ReleaseStatus = 'draft' | 'published' | 'archived'
+export type DeviceOtaState = 'idle' | 'downloading' | 'verifying' | 'applied' | 'rolled_back' | 'failed'
+
+export type ModelRelease = {
+  id: number
+  version: string
+  status: ReleaseStatus
+  filename: string
+  sha256: string
+  size_bytes: number
+  changelog: string | null
+  manifest: Record<string, unknown>
+  created_at: string
+  published_at: string | null
+}
+
+export type DeviceOtaStatus = {
+  machine_user_id: number
+  machine_username: string
+  current_version: string | null
+  target_version: string | null
+  state: DeviceOtaState
+  last_error: string | null
+  updated_at: string | null
+}
+
+export type TrainingJobStatus = 'pending' | 'running' | 'done' | 'failed'
+
+export type TrainingJob = {
+  id: number
+  target_version: string
+  status: TrainingJobStatus
+  note: string | null
+  release_id: number | null
+  log: string | null
+  created_at: string
+  started_at: string | null
+  finished_at: string | null
+}
+
 // --- Thống kê ---------------------------------------------------------------
 
 export type StatsPeriod = 'day' | 'week' | 'month'
@@ -307,6 +367,27 @@ export const api = {
     recognition_label?: string | null
     note?: string | null
   }) => request<Target>('/targets', { method: 'POST', body: JSON.stringify(payload) }),
+  createTargetWithImages: (payload: {
+    code: string
+    name: string
+    recognition_label?: string | null
+    note?: string | null
+    images: File[]
+  }) => {
+    const form = new FormData()
+    form.append('code', payload.code)
+    form.append('name', payload.name)
+    if (payload.recognition_label?.trim()) {
+      form.append('recognition_label', payload.recognition_label.trim())
+    }
+    if (payload.note?.trim()) form.append('note', payload.note.trim())
+    for (const img of payload.images) form.append('images', img)
+    return requestForm<Target>('/targets/with-images', form)
+  },
+
+  listTrainingJobs: () => request<TrainingJob[]>('/training-jobs'),
+  createTrainingJob: (payload: { target_version: string; note?: string | null }) =>
+    request<TrainingJob>('/training-jobs', { method: 'POST', body: JSON.stringify(payload) }),
 
   listBatches: () => request<Batch[]>('/batches'),
   getBatch: (id: number) => request<BatchDetail>(`/batches/${id}`),
@@ -345,4 +426,15 @@ export const api = {
   resetTotp: (id: number) => request<User>(`/users/${id}/reset-totp`, { method: 'POST' }),
   rotateApiKey: (id: number) =>
     request<UserCreated>(`/users/${id}/rotate-api-key`, { method: 'POST' }),
+
+  listModelReleases: () => request<ModelRelease[]>('/model-releases'),
+  uploadModelRelease: (file: File, changelog?: string) => {
+    const form = new FormData()
+    form.append('file', file)
+    if (changelog?.trim()) form.append('changelog', changelog.trim())
+    return requestForm<ModelRelease>('/model-releases', form)
+  },
+  publishModelRelease: (id: number) =>
+    request<ModelRelease>(`/model-releases/${id}/publish`, { method: 'POST' }),
+  listDeviceOtaStatuses: () => request<DeviceOtaStatus[]>('/model-releases/devices'),
 }

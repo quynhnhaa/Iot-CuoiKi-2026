@@ -59,6 +59,10 @@ class Settings(BaseSettings):
     min_target_images: int = 2
     max_target_image_bytes: int = 10 * 1024 * 1024
 
+    # Kho luu goi model OTA (.tar.gz) de phat hanh cho Raspberry Pi.
+    model_releases_dir: Path = BACKEND_DIR / 'storage' / 'releases'
+    max_model_bundle_bytes: int = 500 * 1024 * 1024
+
     # Email yeu cau train lai. De trong SMTP host hoac danh sach nguoi nhan
     # thi nut yeu cau train se bao loi cau hinh, khong gia lap da gui email.
     smtp_host: str = ''

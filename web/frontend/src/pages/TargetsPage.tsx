@@ -1,19 +1,45 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { Link } from 'react-router-dom'
 
-import { Alert, Card, EmptyState, Field, PageHeader } from '../components/ui'
-import { api, type Target } from '../lib/api'
-import { RoleGate } from '../lib/auth'
+import { Alert, Badge, Card, EmptyState, Field, PageHeader, type Status } from '../components/ui'
+import { api, type Target, type TrainingJob, type TrainingJobStatus } from '../lib/api'
+import { RoleGate, useAuth } from '../lib/auth'
 
 const EMPTY_FORM = { code: '', name: '', recognition_label: '', note: '' }
 
+const JOB_STATUS_BADGE: Record<TrainingJobStatus, { status: Status; label: string }> = {
+  pending: { status: 'neutral', label: 'Chờ máy GPU' },
+  running: { status: 'warning', label: 'Đang train' },
+  done: { status: 'good', label: 'Hoàn thành' },
+  failed: { status: 'critical', label: 'Lỗi' },
+}
+
+function formatTime(iso: string | null): string {
+  if (!iso) return '—'
+  return new Date(iso).toLocaleString('vi-VN')
+}
+
 export function TargetsPage() {
+  const { can } = useAuth()
   const [targets, setTargets] = useState<Target[]>([])
+  const [jobs, setJobs] = useState<TrainingJob[]>([])
   const [form, setForm] = useState(EMPTY_FORM)
+  const [images, setImages] = useState<File[]>([])
+  const [trainVersion, setTrainVersion] = useState('')
+  const [trainNote, setTrainNote] = useState('')
+  const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [notice, setNotice] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
+  const imageInputRef = useRef<HTMLInputElement | null>(null)
 
   async function reload() {
-    setTargets(await api.listTargets())
+    const [targetList, jobList] = await Promise.all([
+      api.listTargets(),
+      can('admin') ? api.listTrainingJobs() : Promise.resolve([]),
+    ])
+    setTargets(targetList)
+    setJobs(jobList)
   }
 
   useEffect(() => {
@@ -22,19 +48,60 @@ export function TargetsPage() {
       .finally(() => setLoading(false))
   }, [])
 
-  async function submit() {
+  async function submitTarget() {
+    setBusy(true)
+    setError(null)
+    setNotice(null)
     try {
-      await api.createTarget({
-        code: form.code,
-        name: form.name,
-        recognition_label: form.recognition_label || null,
-        note: form.note || null,
-      })
+      if (images.length > 0) {
+        await api.createTargetWithImages({
+          code: form.code,
+          name: form.name,
+          recognition_label: form.recognition_label || null,
+          note: form.note || null,
+          images,
+        })
+        setNotice(`Đã thêm mẫu "${form.code}" kèm ${images.length} ảnh mẫu để phục vụ train.`)
+      } else {
+        await api.createTarget({
+          code: form.code,
+          name: form.name,
+          recognition_label: form.recognition_label || null,
+          note: form.note || null,
+        })
+        setNotice(`Đã thêm mẫu "${form.code}".`)
+      }
       setForm(EMPTY_FORM)
-      setError(null)
+      setImages([])
+      if (imageInputRef.current) imageInputRef.current.value = ''
       await reload()
     } catch (err) {
       setError((err as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function submitTrainJob() {
+    if (!trainVersion.trim()) return
+    setBusy(true)
+    setError(null)
+    setNotice(null)
+    try {
+      const created = await api.createTrainingJob({
+        target_version: trainVersion.trim(),
+        note: trainNote.trim() || null,
+      })
+      setTrainVersion('')
+      setTrainNote('')
+      setNotice(
+        `Đã tạo yêu cầu train #${created.id} (v${created.target_version}). Máy GPU chạy train_worker.py sẽ tự động tải ảnh về, train và gửi gói .tar.gz trả về mục Phiên bản AI.`,
+      )
+      await reload()
+    } catch (err) {
+      setError((err as Error).message)
+    } finally {
+      setBusy(false)
     }
   }
 
@@ -42,7 +109,7 @@ export function TargetsPage() {
     <div className="stack">
       <PageHeader
         title="Mẫu chuẩn"
-        description="Loại viên mà một mẻ đếm đối chiếu từng viên với nó."
+        description="Loại viên mà một mẻ đếm đối chiếu từng viên với nó; có thể tải ảnh mẫu để máy GPU train lại."
       />
 
       {error && (
@@ -50,9 +117,14 @@ export function TargetsPage() {
           <p>{error}</p>
         </Alert>
       )}
+      {notice && (
+        <Alert variant="info">
+          <p>{notice}</p>
+        </Alert>
+      )}
 
       <RoleGate roles={['admin']}>
-        <Card title="Thêm mẫu chuẩn">
+        <Card title="Thêm mẫu chuẩn (kèm ảnh để train)">
           <div className="field-grid">
             <Field label="Mã">
               <input
@@ -84,10 +156,60 @@ export function TargetsPage() {
                 onChange={(e) => setForm({ ...form, note: e.target.value })}
               />
             </Field>
+            <Field
+              label="Ảnh mẫu (tùy chọn — từ 2 ảnh trở lên để train)"
+              hint="Chọn nhiều ảnh JPG/PNG/WebP ở các góc/mặt khác nhau của viên thuốc."
+            >
+              <input
+                ref={imageInputRef}
+                type="file"
+                accept="image/jpeg,image/png,image/webp"
+                multiple
+                onChange={(e) => setImages(Array.from(e.target.files ?? []))}
+              />
+            </Field>
           </div>
           <div className="actions">
-            <button className="btn" onClick={() => void submit()} disabled={!form.code || !form.name}>
-              Thêm mẫu chuẩn
+            <button
+              className="btn"
+              onClick={() => void submitTarget()}
+              disabled={!form.code || !form.name || busy}
+            >
+              {images.length > 0 ? `Thêm mẫu kèm ${images.length} ảnh` : 'Thêm mẫu chuẩn'}
+            </button>
+          </div>
+        </Card>
+
+        <Card title="Gửi yêu cầu Train cho máy GPU">
+          <div className="field-grid">
+            <Field
+              label="Phiên bản model mới"
+              hint="Ví dụ: 1.1.0 (chưa trùng phiên bản đã có ở mục Phiên bản AI)."
+            >
+              <input
+                value={trainVersion}
+                placeholder="1.1.0"
+                onChange={(e) => setTrainVersion(e.target.value)}
+              />
+            </Field>
+            <Field label="Ghi chú yêu cầu train">
+              <input
+                value={trainNote}
+                placeholder="Ví dụ: Bổ sung mẫu thuốc mới vừa chụp"
+                onChange={(e) => setTrainNote(e.target.value)}
+              />
+            </Field>
+          </div>
+          <div className="actions">
+            <button
+              className="btn"
+              onClick={() => void submitTrainJob()}
+              disabled={!trainVersion.trim() || busy}
+            >
+              Gửi lệnh Train
+            </button>
+            <button className="btn secondary" onClick={() => void reload()} disabled={busy}>
+              Làm mới trạng thái
             </button>
           </div>
         </Card>
@@ -95,7 +217,7 @@ export function TargetsPage() {
 
       <section className="card">
         <div className="card-header">
-          <h2>Danh sách</h2>
+          <h2>Danh sách mẫu chuẩn</h2>
         </div>
         {loading ? (
           <div className="empty">
@@ -130,6 +252,59 @@ export function TargetsPage() {
           </div>
         )}
       </section>
+
+      <RoleGate roles={['admin']}>
+        <section className="card">
+          <div className="card-header">
+            <h2>Lịch sử yêu cầu Train</h2>
+          </div>
+          {jobs.length === 0 ? (
+            <EmptyState icon="layers" title="Chưa có yêu cầu train nào">
+              Sau khi tải ít nhất 2 ảnh mẫu, bấm "Gửi lệnh Train" để máy GPU tự động lấy ảnh về huấn luyện.
+            </EmptyState>
+          ) : (
+            <div className="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>#</th>
+                    <th>Phiên bản</th>
+                    <th>Trạng thái</th>
+                    <th>Ghi chú / Nhật ký</th>
+                    <th>Tạo lúc</th>
+                    <th>Xong lúc</th>
+                    <th></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {jobs.map((job) => {
+                    const look = JOB_STATUS_BADGE[job.status]
+                    return (
+                      <tr key={job.id}>
+                        <td className="nums">#{job.id}</td>
+                        <td className="cell-strong">v{job.target_version}</td>
+                        <td>
+                          <Badge status={look.status}>{look.label}</Badge>
+                        </td>
+                        <td className="cell-reason">{job.log ?? job.note ?? '—'}</td>
+                        <td className="nums">{formatTime(job.created_at)}</td>
+                        <td className="nums">{formatTime(job.finished_at)}</td>
+                        <td>
+                          {job.status === 'done' && job.release_id && (
+                            <Link className="btn secondary" to="/model-releases">
+                              Xem & Xuất bản
+                            </Link>
+                          )}
+                        </td>
+                      </tr>
+                    )
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+      </RoleGate>
     </div>
   )
 }

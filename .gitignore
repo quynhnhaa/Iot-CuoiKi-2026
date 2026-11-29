@@ -53,4 +53,6 @@ web/backend/.venv/
 web/backend/*.db
 web/backend/*.sqlite3
 web/backend/instance/
+web/backend/storage/
+data/target-images/
 web/frontend/*.tsbuildinfo
