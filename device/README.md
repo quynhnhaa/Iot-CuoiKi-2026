@@ -127,3 +127,21 @@ python model/scripts/train_worker.py \
 
 4. Worker tự tải `dataset.zip`, huấn luyện, đóng gói `.tar.gz` và đẩy ngược về trang **Phiên bản AI** (trạng thái *Bản nháp*).
 5. Admin mở **Phiên bản AI**, bấm **Xuất bản** → Raspberry Pi tự động tải về và áp dụng.
+
+## 8. Giao ước tích hợp nhanh với nhánh Phần cứng (GPIO / Cảm biến / Động cơ)
+
+Hai nhánh **AI + OTA** và **Phần cứng** tách biệt hoàn toàn — bên AI không can thiệp chân GPIO, bên phần cứng không cần sửa code OTA. Chỉ cần khớp đúng **3 điểm**:
+
+1. **Đường dẫn đọc model cố định:** Dịch vụ chạy chính trên Pi đặt tên là `pill-ai.service` (`systemd`) và luôn nạp model từ `/opt/pill-counter/models/current/`. Khi có bản mới, `ota_updater.py` tự đổi symlink và `systemctl restart pill-ai.service`.
+2. **Tệp khóa chống ngắt ngang mẻ đếm:**
+   - Khi bắt đầu chạy mẻ (bật động cơ): tạo tệp rỗng `/run/pill-counter/batch.running`.
+   - Khi tạm dừng hoặc kết thúc mẻ: xóa tệp `/run/pill-counter/batch.running`.
+3. **Bảng hành động theo 5 nhãn AI & báo cáo về Web (`X-API-Key`):**
+
+| Nhãn AI trả về | `release_allowed` | Hành động của Phần cứng (GPIO) | Gọi Web API |
+|---|:--:|---|---|
+| `ACCEPTED` | `true` | Gạt/mở cửa sang **ô thuốc Đạt** | `POST /api/batches/{id}/events` → khi cảm biến rơi kích hoạt, gọi `PATCH /api/batches/{id}/events/{event_id}/drop` (`{"drop_confirmed": true}`) |
+| `DEFECTIVE` | `true` | Gạt sang **ô Loại (sứt/vỡ)** | Như trên (xác nhận đã rơi vào ô loại, không cộng vào số viên đạt) |
+| `WRONG_DRUG` | `false` | **Không thả**, dừng động cơ + báo lỗi | `POST /api/batches/{id}/events` *(không gọi `/drop`)* |
+| `MULTIPLE_PILLS` | `false` | **Không thả**, dừng động cơ + báo lỗi | `POST /api/batches/{id}/events` *(không gọi `/drop`)* |
+| `EMPTY_FRAME` | `false` | Bỏ qua, chạy tiếp | Có thể bỏ qua hoặc gửi `POST /api/batches/{id}/events` |
