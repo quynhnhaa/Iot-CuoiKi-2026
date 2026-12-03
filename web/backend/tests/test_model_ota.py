@@ -264,4 +264,8 @@ def test_device_ota_helpers_block_traversal_and_cross_origin(tmp_path):
     assert old is not None
     mod.rollback_release(models_dir, old)
     assert (models_dir / 'current.txt').read_text(encoding='utf-8').strip() == '1.0.0'
-    assert (models_dir / 'previous.txt').read_text(encoding='utf-8').strip() == '1.0.0'
+    if (models_dir / 'previous').is_symlink():
+        assert (models_dir / 'current').resolve() == v1.resolve()
+        assert (models_dir / 'previous').resolve() == v1.resolve()
+    else:
+        assert (models_dir / 'previous.txt').read_text(encoding='utf-8').strip() == '1.0.0'
