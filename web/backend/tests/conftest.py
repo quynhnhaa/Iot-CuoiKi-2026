@@ -57,13 +57,13 @@ def client(session_factory):
 def make_user(client, username, role, password='mat-khau-rat-dai-123'):
     """Tao tai khoan truc tiep trong DB, bo qua API de khong can admin san co."""
     from app.core.security import generate_api_key, hash_api_key, hash_password
-    from app.models import Role, User
+    from app.models import API_KEY_ROLES, Role, User
 
     session = client.session_factory()
     try:
         user = User(username=username, role=role)
         api_key = None
-        if Role(role) is Role.MACHINE:
+        if Role(role) in API_KEY_ROLES:
             api_key = generate_api_key()
             user.api_key_hash = hash_api_key(api_key)
         else:

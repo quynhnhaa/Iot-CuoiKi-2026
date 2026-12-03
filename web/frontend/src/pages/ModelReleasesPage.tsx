@@ -150,8 +150,9 @@ export function ModelReleasesPage() {
                   <th>Trạng thái</th>
                   <th>Dung lượng</th>
                   <th>SHA-256</th>
+                  <th>Tạo lúc / Nguồn</th>
+                  <th>Xuất bản</th>
                   <th>Ghi chú</th>
-                  <th>Xuất bản lúc</th>
                   <th></th>
                 </tr>
               </thead>
@@ -168,8 +169,21 @@ export function ModelReleasesPage() {
                       <td className="nums" title={rel.sha256}>
                         <code>{rel.sha256.slice(0, 12)}…</code>
                       </td>
+                      <td className="nums">
+                        <div>{formatTime(rel.created_at)}</div>
+                        <div className="muted">{rel.uploaded_by_username ?? '—'}</div>
+                      </td>
+                      <td className="nums">
+                        {rel.published_at ? (
+                          <>
+                            <div>{formatTime(rel.published_at)}</div>
+                            <div className="muted">{rel.published_by_username ?? '—'}</div>
+                          </>
+                        ) : (
+                          '—'
+                        )}
+                      </td>
                       <td className="cell-reason">{rel.changelog ?? '—'}</td>
-                      <td className="nums">{formatTime(rel.published_at)}</td>
                       <td>
                         {rel.status !== 'published' && (
                           <button

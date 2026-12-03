@@ -1,21 +1,23 @@
-"""API hang doi train model AI giua Web Server (admin) va May GPU Worker (X-API-Key)."""
+"""API hang doi train model AI giua Web Server (admin) va May GPU Worker (role trainer)."""
 from __future__ import annotations
 
-import io
 import json
+import os
 import re
+import tempfile
 import zipfile
 from pathlib import Path
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile, status
-from fastapi.responses import StreamingResponse
-from sqlalchemy import func, select
+from fastapi.responses import FileResponse
+from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
+from starlette.background import BackgroundTask
 
-from app.api.deps import require_admin, require_machine
-from app.api.model_releases import VERSION_RE, _parse_and_verify_bundle
+from app.api.deps import require_admin, require_trainer
+from app.api.model_releases import VERSION_RE, stream_and_verify_bundle
 from app.config import get_settings
 from app.db import get_session
 from app.models import (
@@ -51,6 +53,21 @@ def _to_job_read(job: TrainingJob) -> TrainingJobRead:
         started_at=job.started_at,
         finished_at=job.finished_at,
     )
+
+
+def _require_owned_running_job(session: Session, job_id: int, trainer: User) -> TrainingJob:
+    """Chi cho phep dung worker da claim va khi job con dang RUNNING."""
+    job = session.get(TrainingJob, job_id)
+    if job is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, 'Không tìm thấy yêu cầu train')
+    if job.worker_user_id != trainer.id:
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            'Yêu cầu train này không thuộc về máy GPU hiện tại',
+        )
+    if TrainingJobStatus(job.status) is not TrainingJobStatus.RUNNING:
+        raise HTTPException(status.HTTP_409_CONFLICT, 'Yêu cầu train không ở trạng thái đang chạy')
+    return job
 
 
 @router.get('', response_model=list[TrainingJobRead], dependencies=[Depends(require_admin)])
@@ -101,22 +118,38 @@ def create_training_job(
 
 @router.post('/claim', response_model=TrainingJobClaimRead)
 def claim_next_training_job(
-    machine: User = Depends(require_machine),
+    trainer: User = Depends(require_trainer),
     session: Session = Depends(get_session),
 ) -> TrainingJobClaimRead | Response:
-    job = session.scalar(
-        select(TrainingJob)
+    """Nhan job pending bang UPDATE co dieu kien de chong 2 worker lay trung 1 job."""
+    claimed_job: TrainingJob | None = None
+    candidate_ids = session.scalars(
+        select(TrainingJob.id)
         .where(TrainingJob.status == TrainingJobStatus.PENDING)
         .order_by(TrainingJob.id.asc())
-    )
-    if job is None:
-        return Response(status_code=status.HTTP_204_NO_CONTENT)
+        .limit(10)
+    ).all()
 
-    job.status = TrainingJobStatus.RUNNING
-    job.worker_user_id = machine.id
-    job.started_at = utcnow()
-    session.commit()
-    session.refresh(job)
+    for candidate_id in candidate_ids:
+        result = session.execute(
+            update(TrainingJob)
+            .where(
+                TrainingJob.id == candidate_id,
+                TrainingJob.status == TrainingJobStatus.PENDING,
+            )
+            .values(
+                status=TrainingJobStatus.RUNNING,
+                worker_user_id=trainer.id,
+                started_at=utcnow(),
+            )
+        )
+        session.commit()
+        if result.rowcount == 1:
+            claimed_job = session.get(TrainingJob, candidate_id)
+            break
+
+    if claimed_job is None:
+        return Response(status_code=status.HTTP_204_NO_CONTENT)
 
     targets = session.scalars(select(Target).order_by(Target.id)).all()
     counts = dict(
@@ -137,63 +170,72 @@ def claim_next_training_job(
     ]
 
     return TrainingJobClaimRead(
-        id=job.id,
-        target_version=job.target_version,
-        note=job.note,
-        dataset_url=f'/api/training-jobs/{job.id}/dataset.zip',
-        complete_url=f'/api/training-jobs/{job.id}/complete',
-        fail_url=f'/api/training-jobs/{job.id}/fail',
+        id=claimed_job.id,
+        target_version=claimed_job.target_version,
+        note=claimed_job.note,
+        dataset_url=f'/api/training-jobs/{claimed_job.id}/dataset.zip',
+        complete_url=f'/api/training-jobs/{claimed_job.id}/complete',
+        fail_url=f'/api/training-jobs/{claimed_job.id}/fail',
         targets=dataset_targets,
     )
 
 
-@router.get('/{job_id}/dataset.zip', dependencies=[Depends(require_machine)])
-def download_training_dataset(job_id: int, session: Session = Depends(get_session)) -> StreamingResponse:
-    job = session.get(TrainingJob, job_id)
-    if job is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, 'Không tìm thấy yêu cầu train')
+@router.get('/{job_id}/dataset.zip')
+def download_training_dataset(
+    job_id: int,
+    trainer: User = Depends(require_trainer),
+    session: Session = Depends(get_session),
+) -> FileResponse:
+    job = _require_owned_running_job(session, job_id, trainer)
 
     settings = get_settings()
     targets = {target.id: target for target in session.scalars(select(Target)).all()}
     images = session.scalars(select(TargetImage).order_by(TargetImage.target_id, TargetImage.id)).all()
 
-    buf = io.BytesIO()
-    manifest_entries: list[dict] = []
-    with zipfile.ZipFile(buf, mode='w', compression=zipfile.ZIP_DEFLATED) as archive:
-        for img in images:
-            target = targets.get(img.target_id)
-            if target is None:
-                continue
-            disk_path = settings.target_images_dir / str(img.target_id) / img.stored_name
-            if not disk_path.is_file():
-                continue
-            safe_code = re.sub(r'[^A-Za-z0-9._-]+', '_', target.code)
-            arc_name = f'{safe_code}/{img.stored_name}'
-            archive.write(disk_path, arcname=arc_name)
-            manifest_entries.append(
-                {
-                    'target_id': target.id,
-                    'target_code': target.code,
-                    'target_name': target.name,
-                    'recognition_label': target.recognition_label,
-                    'file': arc_name,
-                    'original_name': img.original_name,
-                }
-            )
-        archive.writestr(
-            'dataset_manifest.json',
-            json.dumps(
-                {'job_id': job.id, 'target_version': job.target_version, 'images': manifest_entries},
-                ensure_ascii=False,
-                indent=2,
-            ),
-        )
+    tmp_handle = tempfile.NamedTemporaryFile(prefix=f'dataset-job-{job.id}-', suffix='.zip', delete=False)
+    tmp_path = Path(tmp_handle.name)
+    tmp_handle.close()
 
-    buf.seek(0)
-    return StreamingResponse(
-        buf,
+    manifest_entries: list[dict] = []
+    try:
+        with zipfile.ZipFile(tmp_path, mode='w', compression=zipfile.ZIP_DEFLATED) as archive:
+            for img in images:
+                target = targets.get(img.target_id)
+                if target is None:
+                    continue
+                disk_path = settings.target_images_dir / str(img.target_id) / img.stored_name
+                if not disk_path.is_file():
+                    continue
+                safe_code = re.sub(r'[^A-Za-z0-9._-]+', '_', target.code)
+                arc_name = f'{safe_code}/{img.stored_name}'
+                archive.write(disk_path, arcname=arc_name)
+                manifest_entries.append(
+                    {
+                        'target_id': target.id,
+                        'target_code': target.code,
+                        'target_name': target.name,
+                        'recognition_label': target.recognition_label,
+                        'file': arc_name,
+                        'original_name': img.original_name,
+                    }
+                )
+            archive.writestr(
+                'dataset_manifest.json',
+                json.dumps(
+                    {'job_id': job.id, 'target_version': job.target_version, 'images': manifest_entries},
+                    ensure_ascii=False,
+                    indent=2,
+                ),
+            )
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+    return FileResponse(
+        path=tmp_path,
         media_type='application/zip',
-        headers={'Content-Disposition': f'attachment; filename="training-dataset-job-{job.id}.zip"'},
+        filename=f'training-dataset-job-{job.id}.zip',
+        background=BackgroundTask(tmp_path.unlink, missing_ok=True),
     )
 
 
@@ -202,31 +244,27 @@ async def complete_training_job(
     job_id: int,
     file: UploadFile = File(),
     log: str | None = Form(default=None),
-    machine: User = Depends(require_machine),
+    trainer: User = Depends(require_trainer),
     session: Session = Depends(get_session),
 ) -> TrainingJobRead:
-    job = session.get(TrainingJob, job_id)
-    if job is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, 'Không tìm thấy yêu cầu train')
-    if TrainingJobStatus(job.status) is not TrainingJobStatus.RUNNING:
-        raise HTTPException(status.HTTP_409_CONFLICT, 'Yêu cầu train không ở trạng thái đang chạy')
+    job = _require_owned_running_job(session, job_id, trainer)
 
     settings = get_settings()
-    content = await file.read(settings.max_model_bundle_bytes + 1)
-    if len(content) > settings.max_model_bundle_bytes:
-        raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, 'Gói model vượt quá dung lượng cho phép')
-
-    version, manifest, bundle_sha256 = _parse_and_verify_bundle(content)
+    version, manifest, bundle_sha256, size_bytes, tmp_path = await stream_and_verify_bundle(
+        file,
+        settings.model_releases_dir,
+        settings.max_model_bundle_bytes,
+    )
     if version != job.target_version:
+        tmp_path.unlink(missing_ok=True)
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_CONTENT,
             f'Phiên bản trong gói ({version}) không khớp phiên bản yêu cầu ({job.target_version})',
         )
 
     stored_name = f'model-v{version}-{uuid4().hex[:12]}.tar.gz'
-    settings.model_releases_dir.mkdir(parents=True, exist_ok=True)
     destination = settings.model_releases_dir / stored_name
-    destination.write_bytes(content)
+    os.replace(tmp_path, destination)
 
     release = ModelRelease(
         version=version,
@@ -234,10 +272,10 @@ async def complete_training_job(
         filename=Path(file.filename or f'pill-model-v{version}.tar.gz').name[:255],
         stored_name=stored_name,
         sha256=bundle_sha256,
-        size_bytes=len(content),
+        size_bytes=size_bytes,
         manifest_json=json.dumps(manifest, ensure_ascii=False),
         changelog=job.note or manifest.get('notes') or f'Tạo từ yêu cầu train #{job.id}',
-        uploaded_by=machine.id,
+        uploaded_by=trainer.id,
     )
     session.add(release)
     try:
@@ -263,12 +301,10 @@ async def complete_training_job(
 def fail_training_job(
     job_id: int,
     payload: TrainingJobFail,
-    _: User = Depends(require_machine),
+    trainer: User = Depends(require_trainer),
     session: Session = Depends(get_session),
 ) -> TrainingJobRead:
-    job = session.get(TrainingJob, job_id)
-    if job is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, 'Không tìm thấy yêu cầu train')
+    job = _require_owned_running_job(session, job_id, trainer)
     job.status = TrainingJobStatus.FAILED
     job.log = payload.log.strip()
     job.finished_at = utcnow()

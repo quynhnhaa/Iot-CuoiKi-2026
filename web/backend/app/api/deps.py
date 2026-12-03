@@ -96,5 +96,7 @@ require_operator = require_roles(Role.ADMIN, Role.OPERATOR)
 require_recorder = require_roles(Role.MACHINE, Role.OPERATOR)
 # Chi danh cho thiet bi (Raspberry Pi) dung X-API-Key.
 require_machine = require_roles(Role.MACHINE)
+# Chi danh cho may GPU worker (train_worker.py) dung X-API-Key.
+require_trainer = require_roles(Role.TRAINER)
 # Quan tri tai khoan va mau chuan.
 require_admin = require_roles(Role.ADMIN)

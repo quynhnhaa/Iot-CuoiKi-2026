@@ -63,16 +63,6 @@ class Settings(BaseSettings):
     model_releases_dir: Path = BACKEND_DIR / 'storage' / 'releases'
     max_model_bundle_bytes: int = 500 * 1024 * 1024
 
-    # Email yeu cau train lai. De trong SMTP host hoac danh sach nguoi nhan
-    # thi nut yeu cau train se bao loi cau hinh, khong gia lap da gui email.
-    smtp_host: str = ''
-    smtp_port: int = 587
-    smtp_username: str = ''
-    smtp_password: str = ''
-    smtp_from: str = ''
-    smtp_use_tls: bool = True
-    train_notification_emails: str = ''
-
     @property
     def cors_origin_list(self) -> list[str]:
         return [origin.strip() for origin in self.cors_origins.split(',') if origin.strip()]
@@ -80,10 +70,6 @@ class Settings(BaseSettings):
     @property
     def decision_simulator_path(self) -> Path:
         return self.model_dir / 'src' / 'common' / 'decision_simulator.py'
-
-    @property
-    def train_notification_recipients(self) -> list[str]:
-        return [email.strip() for email in self.train_notification_emails.split(',') if email.strip()]
 
 
 @lru_cache

@@ -79,6 +79,8 @@ def test_ota_upload_publish_download_and_report(client, tmp_path, monkeypatch):
     rel1 = up1.json()
     assert rel1['version'] == '1.0.0'
     assert rel1['status'] == 'draft'
+    assert rel1['uploaded_by_username'] == 'ota-admin'
+    assert rel1['published_by_username'] is None
     assert client.get('/api/device/model/latest', headers=pi_hdrs).status_code == 404
     assert client.get('/api/device/model/1.0.0/download', headers=pi_hdrs).status_code == 404
 
@@ -86,6 +88,7 @@ def test_ota_upload_publish_download_and_report(client, tmp_path, monkeypatch):
     pub1 = client.post(f'/api/model-releases/{rel1["id"]}/publish', headers=admin_hdrs)
     assert pub1.status_code == 200
     assert pub1.json()['status'] == 'published'
+    assert pub1.json()['published_by_username'] == 'ota-admin'
 
     latest = client.get('/api/device/model/latest', headers=pi_hdrs)
     assert latest.status_code == 200
@@ -120,3 +123,9 @@ def test_ota_upload_publish_download_and_report(client, tmp_path, monkeypatch):
     client.post(f'/api/model-releases/{rel2["id"]}/publish', headers=admin_hdrs)
     releases = {r['version']: r['status'] for r in client.get('/api/model-releases', headers=admin_hdrs).json()}
     assert releases == {'1.1.0': 'published', '1.0.0': 'archived'}
+
+    # Phan trang limit / offset
+    page1 = client.get('/api/model-releases?limit=1&offset=0', headers=admin_hdrs).json()
+    page2 = client.get('/api/model-releases?limit=1&offset=1', headers=admin_hdrs).json()
+    assert [r['version'] for r in page1] == ['1.1.0']
+    assert [r['version'] for r in page2] == ['1.0.0']

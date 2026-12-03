@@ -52,7 +52,9 @@ Tệp đầu ra mặc định nằm tại `model/runs/bundles/pill-model-v1.0.0.
 1. Đăng nhập Web bằng tài khoản `admin`, vào mục **Phiên bản AI** (`/model-releases`).
 2. Chọn tệp `.tar.gz` vừa đóng gói, nhập ghi chú rồi bấm **Tải lên gói model** (backend tự kiểm tra cấu trúc gói và `SHA-256` từng tệp, lưu ở trạng thái *Bản nháp*).
 3. Bấm **Xuất bản** để chuyển thành bản đang phát hành. Nếu cần hạ cấp toàn bộ máy Pi về bản cũ, chỉ cần bấm **Quay lại bản này** ở phiên bản cũ hơn.
-4. Vào mục **Tài khoản**, tạo một tài khoản vai trò `Thiết bị` (`machine`) và lưu lại `X-API-Key` để cấp cho Raspberry Pi.
+4. Vào mục **Tài khoản**, tạo riêng **2 tài khoản dùng `X-API-Key`** để giới hạn quyền tối thiểu:
+   - Vai trò `Thiết bị (Pi)` (`machine`) cho Raspberry Pi (chỉ ghi sự kiện đếm & tải OTA).
+   - Vai trò `Máy train GPU` (`trainer`) cho máy chạy `train_worker.py` (chỉ nhận job train, tải dataset & nộp gói `.tar.gz`).
 
 ## 5. Bước 3 — Cài đặt 1 lần lên Raspberry Pi
 
@@ -63,11 +65,14 @@ bash device/install_pi.sh
 sudo nano /etc/pill-counter/device.env
 ```
 
+Script tự cài thêm `/etc/tmpfiles.d/pill-counter.conf` để thư mục `/run/pill-counter` (trên `tmpfs`) luôn được tạo lại sau mỗi lần reboot Pi.
+
 Điền địa chỉ Web Backend và API key vào `/etc/pill-counter/device.env`:
 
 ```env
+# http:// chỉ dùng thử trong LAN; ra khỏi LAN/Internet BẮT BUỘC dùng https://
 OTA_SERVER_URL=http://192.168.1.10:8000
-OTA_MACHINE_API_KEY=<API key của tài khoản machine>
+OTA_MACHINE_API_KEY=<API key của tài khoản vai trò machine>
 OTA_MODELS_DIR=/opt/pill-counter/models
 OTA_BATCH_LOCK_FILE=/run/pill-counter/batch.running
 OTA_AI_SERVICE=pill-ai.service
@@ -109,20 +114,20 @@ Khi Web đặt trên một máy (ví dụ `192.168.1.20:8000` chạy với `--ho
 
 1. Trên Web, đăng nhập `admin` → vào **Mẫu chuẩn**, thêm mẫu thuốc kèm **từ 2 ảnh trở lên**.
 2. Ở mục **Gửi yêu cầu Train cho máy GPU**, nhập phiên bản mới (vd `1.1.0`) rồi bấm **Gửi lệnh Train**.
-3. Trên máy GPU (hoặc trên chính máy bạn khi test với `127.0.0.1`), chạy `train_worker.py` với `API_KEY` của một tài khoản `machine`:
+3. Trên máy GPU (hoặc trên chính máy bạn khi test với `127.0.0.1`), chạy `train_worker.py` với `API_KEY` của tài khoản vai trò **`Máy train GPU` (`trainer`)**:
 
 ```bash
 # Test nhanh toàn bộ luồng (chế độ --demo):
 python model/scripts/train_worker.py \
   --server-url http://127.0.0.1:8000 \
-  --api-key "<API_KEY>" \
+  --api-key "<TRAINER_API_KEY>" \
   --demo --once
 
-# Chạy liên tục trên máy GPU qua mạng LAN (dùng lệnh train thật):
+# Chạy liên tục trên máy GPU qua mạng LAN (dùng script cầu nối thật):
 python model/scripts/train_worker.py \
   --server-url http://192.168.1.20:8000 \
-  --api-key "<API_KEY>" \
-  --train-cmd "python scripts/my_train_and_export.py"
+  --api-key "<TRAINER_API_KEY>" \
+  --train-cmd "python model/scripts/run_train_and_export.py --weights-dir model/runs/exported_onnx"
 ```
 
 4. Worker tự tải `dataset.zip`, huấn luyện, đóng gói `.tar.gz` và đẩy ngược về trang **Phiên bản AI** (trạng thái *Bản nháp*).

@@ -2,14 +2,15 @@
 from __future__ import annotations
 
 import hashlib
-import io
 import json
+import os
 import re
 import tarfile
+import tempfile
 from pathlib import Path, PurePosixPath
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
 from fastapi.responses import FileResponse
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -35,12 +36,27 @@ from app.schemas.model_release import (
 )
 
 VERSION_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$')
+CHUNK_BYTES = 1024 * 1024
 
 router = APIRouter(prefix='/model-releases', tags=['model-releases'])
 device_router = APIRouter(prefix='/device/model', tags=['device-ota'])
 
 
-def _to_release_read(release: ModelRelease) -> ModelReleaseRead:
+def _resolve_usernames(session: Session, releases: list[ModelRelease]) -> dict[int, str]:
+    user_ids = {
+        uid
+        for release in releases
+        for uid in (release.uploaded_by, release.published_by)
+        if uid is not None
+    }
+    if not user_ids:
+        return {}
+    rows = session.execute(select(User.id, User.username).where(User.id.in_(user_ids))).all()
+    return {row[0]: row[1] for row in rows}
+
+
+def _to_release_read(release: ModelRelease, usernames: dict[int, str] | None = None) -> ModelReleaseRead:
+    lookup = usernames or {}
     return ModelReleaseRead(
         id=release.id,
         version=release.version,
@@ -50,6 +66,8 @@ def _to_release_read(release: ModelRelease) -> ModelReleaseRead:
         size_bytes=release.size_bytes,
         changelog=release.changelog,
         manifest=json.loads(release.manifest_json),
+        uploaded_by_username=lookup.get(release.uploaded_by) if release.uploaded_by else None,
+        published_by_username=lookup.get(release.published_by) if release.published_by else None,
         created_at=release.created_at,
         published_at=release.published_at,
     )
@@ -62,11 +80,20 @@ def _is_safe_member_name(name: str) -> bool:
     return '..' not in pure.parts
 
 
-def _parse_and_verify_bundle(content: bytes) -> tuple[str, dict, str]:
-    """Kiem tra tep .tar.gz hop le, co manifest.json va khop SHA-256 tung tep."""
-    bundle_sha256 = hashlib.sha256(content).hexdigest()
+def _hash_stream(stream) -> str:
+    digest = hashlib.sha256()
+    while True:
+        chunk = stream.read(CHUNK_BYTES)
+        if not chunk:
+            break
+        digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _verify_bundle_file(bundle_path: Path) -> tuple[str, dict]:
+    """Kiem tra tep .tar.gz tren dia hop le, co manifest.json va khop SHA-256 tung tep."""
     try:
-        archive = tarfile.open(fileobj=io.BytesIO(content), mode='r:gz')
+        archive = tarfile.open(bundle_path, mode='r:gz')
     except (tarfile.TarError, OSError) as error:
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -133,7 +160,7 @@ def _parse_and_verify_bundle(content: bytes) -> tuple[str, dict, str]:
                     f'Thiếu tệp "{rel_name}" đã khai báo trong manifest.json',
                 )
             extracted = archive.extractfile(member)
-            actual_hash = hashlib.sha256(extracted.read()).hexdigest() if extracted else ''
+            actual_hash = _hash_stream(extracted) if extracted else ''
             expected = str(expected_hash).removeprefix('sha256:').strip().lower()
             if actual_hash != expected:
                 raise HTTPException(
@@ -141,16 +168,61 @@ def _parse_and_verify_bundle(content: bytes) -> tuple[str, dict, str]:
                     f'Tệp "{rel_name}" trong gói bị sai mã kiểm tra SHA-256',
                 )
 
-    return version, manifest, bundle_sha256
+    return version, manifest
+
+
+async def stream_and_verify_bundle(
+    upload: UploadFile,
+    dest_dir: Path,
+    max_bytes: int,
+) -> tuple[str, dict, str, int, Path]:
+    """Stream goi upload ra tep tam tren dia (tranh ngon RAM), kiem SHA-256 va manifest."""
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    tmp_handle = tempfile.NamedTemporaryFile(
+        dir=dest_dir,
+        prefix='.upload-',
+        suffix='.tar.gz.tmp',
+        delete=False,
+    )
+    tmp_path = Path(tmp_handle.name)
+    digest = hashlib.sha256()
+    size_bytes = 0
+    try:
+        with tmp_handle:
+            while True:
+                chunk = await upload.read(CHUNK_BYTES)
+                if not chunk:
+                    break
+                size_bytes += len(chunk)
+                if size_bytes > max_bytes:
+                    raise HTTPException(
+                        status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                        'Gói model vượt quá dung lượng cho phép',
+                    )
+                digest.update(chunk)
+                tmp_handle.write(chunk)
+
+        version, manifest = _verify_bundle_file(tmp_path)
+        return version, manifest, digest.hexdigest(), size_bytes, tmp_path
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
 
 
 # --- Admin endpoints ---------------------------------------------------------
 
 
 @router.get('', response_model=list[ModelReleaseRead], dependencies=[Depends(require_admin)])
-def list_releases(session: Session = Depends(get_session)) -> list[ModelReleaseRead]:
-    rows = session.scalars(select(ModelRelease).order_by(ModelRelease.id.desc())).all()
-    return [_to_release_read(row) for row in rows]
+def list_releases(
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    session: Session = Depends(get_session),
+) -> list[ModelReleaseRead]:
+    rows = session.scalars(
+        select(ModelRelease).order_by(ModelRelease.id.desc()).offset(offset).limit(limit)
+    ).all()
+    usernames = _resolve_usernames(session, rows)
+    return [_to_release_read(row, usernames) for row in rows]
 
 
 @router.post('', response_model=ModelReleaseRead, status_code=status.HTTP_201_CREATED)
@@ -161,16 +233,14 @@ async def upload_release(
     session: Session = Depends(get_session),
 ) -> ModelReleaseRead:
     settings = get_settings()
-    content = await file.read(settings.max_model_bundle_bytes + 1)
-    if len(content) > settings.max_model_bundle_bytes:
-        raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, 'Gói model vượt quá dung lượng cho phép')
-
-    version, manifest, bundle_sha256 = _parse_and_verify_bundle(content)
+    version, manifest, bundle_sha256, size_bytes, tmp_path = await stream_and_verify_bundle(
+        file,
+        settings.model_releases_dir,
+        settings.max_model_bundle_bytes,
+    )
     stored_name = f'model-v{version}-{uuid4().hex[:12]}.tar.gz'
-
-    settings.model_releases_dir.mkdir(parents=True, exist_ok=True)
     destination = settings.model_releases_dir / stored_name
-    destination.write_bytes(content)
+    os.replace(tmp_path, destination)
 
     note_text = (changelog or manifest.get('notes') or '').strip() or None
     release = ModelRelease(
@@ -179,7 +249,7 @@ async def upload_release(
         filename=Path(file.filename or f'pill-model-v{version}.tar.gz').name[:255],
         stored_name=stored_name,
         sha256=bundle_sha256,
-        size_bytes=len(content),
+        size_bytes=size_bytes,
         manifest_json=json.dumps(manifest, ensure_ascii=False),
         changelog=note_text,
         uploaded_by=admin.id,
@@ -196,7 +266,7 @@ async def upload_release(
         ) from None
 
     session.refresh(release)
-    return _to_release_read(release)
+    return _to_release_read(release, _resolve_usernames(session, [release]))
 
 
 @router.post('/{release_id}/publish', response_model=ModelReleaseRead)
@@ -223,7 +293,7 @@ def publish_release(
     release.published_at = utcnow()
     session.commit()
     session.refresh(release)
-    return _to_release_read(release)
+    return _to_release_read(release, _resolve_usernames(session, [release]))
 
 
 @router.get('/devices', response_model=list[DeviceOtaStatusRead], dependencies=[Depends(require_admin)])

@@ -5,7 +5,7 @@ set -euo pipefail
 INSTALL_ROOT="/opt/pill-counter"
 CONFIG_DIR="/etc/pill-counter"
 
-sudo mkdir -p "${INSTALL_ROOT}/device" "${INSTALL_ROOT}/models/releases" "${CONFIG_DIR}" /run/pill-counter
+sudo mkdir -p "${INSTALL_ROOT}/device" "${INSTALL_ROOT}/models/releases" "${CONFIG_DIR}"
 sudo cp -r "$(dirname "$0")"/* "${INSTALL_ROOT}/device/"
 
 if [ ! -f "${CONFIG_DIR}/device.env" ]; then
@@ -14,9 +14,13 @@ if [ ! -f "${CONFIG_DIR}/device.env" ]; then
   echo "Da tao ${CONFIG_DIR}/device.env — hay dien OTA_SERVER_URL va OTA_MACHINE_API_KEY."
 fi
 
+# Tao /run/pill-counter ben vung qua moi lan reboot (/run la tmpfs)
+sudo cp "${INSTALL_ROOT}/device/systemd/pill-counter.tmpfiles.conf" /etc/tmpfiles.d/pill-counter.conf
+sudo systemd-tmpfiles --create /etc/tmpfiles.d/pill-counter.conf
+
 sudo cp "${INSTALL_ROOT}/device/systemd/pill-ota.service" /etc/systemd/system/
 sudo cp "${INSTALL_ROOT}/device/systemd/pill-ota.timer" /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl enable --now pill-ota.timer
 
-echo "Da cai xong pill-ota.timer. Kiem tra log bang: journalctl -u pill-ota.service -f"
+echo "Da cai xong pill-ota.timer va tmpfiles.d. Kiem tra log bang: journalctl -u pill-ota.service -f"

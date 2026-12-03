@@ -43,7 +43,8 @@ export const ROLE_LABEL: Record<Role, string> = {
   admin: 'Quản trị',
   operator: 'Vận hành',
   viewer: 'Chỉ xem',
-  machine: 'Thiết bị',
+  machine: 'Thiết bị (Pi)',
+  trainer: 'Máy train GPU',
 }
 
 export function Badge({

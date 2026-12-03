@@ -29,7 +29,7 @@ def _make_bundle(version: str) -> bytes:
     return buf.getvalue()
 
 
-def test_training_job_end_to_end_with_gpu_worker(client, tmp_path, monkeypatch):
+def test_training_job_end_to_end_with_trainer_role_and_ownership(client, tmp_path, monkeypatch):
     from app.config import get_settings
 
     settings = get_settings()
@@ -37,8 +37,16 @@ def test_training_job_end_to_end_with_gpu_worker(client, tmp_path, monkeypatch):
     monkeypatch.setattr(settings, 'model_releases_dir', tmp_path / 'releases')
 
     admin_hdrs = auth_headers(client, 'train-admin', 'admin')
-    _, worker_key = make_user(client, 'gpu-worker-1', 'machine')
-    worker_hdrs = {'X-API-Key': worker_key}
+    _, pi_key = make_user(client, 'pi-field-1', 'machine')
+    _, trainer1_key = make_user(client, 'gpu-worker-1', 'trainer')
+    _, trainer2_key = make_user(client, 'gpu-worker-2', 'trainer')
+    pi_hdrs = {'X-API-Key': pi_key}
+    worker1_hdrs = {'X-API-Key': trainer1_key}
+    worker2_hdrs = {'X-API-Key': trainer2_key}
+
+    # Pi (machine) khong duoc goi training-jobs; trainer khong duoc goi device OTA
+    assert client.post('/api/training-jobs/claim', headers=pi_hdrs).status_code == 403
+    assert client.get('/api/device/model/latest', headers=worker1_hdrs).status_code == 403
 
     # Chua co anh mau -> tao job bi chan 409
     assert (
@@ -68,8 +76,8 @@ def test_training_job_end_to_end_with_gpu_worker(client, tmp_path, monkeypatch):
     job = created.json()
     assert job['status'] == 'pending'
 
-    # GPU Worker claim job
-    claim = client.post('/api/training-jobs/claim', headers=worker_hdrs)
+    # Trainer 1 claim job
+    claim = client.post('/api/training-jobs/claim', headers=worker1_hdrs)
     assert claim.status_code == 200
     claimed = claim.json()
     assert claimed['id'] == job['id']
@@ -78,10 +86,14 @@ def test_training_job_end_to_end_with_gpu_worker(client, tmp_path, monkeypatch):
     assert claimed['targets'][0]['image_count'] == 2
 
     # Claim tiep khi khong con pending -> 204
-    assert client.post('/api/training-jobs/claim', headers=worker_hdrs).status_code == 204
+    assert client.post('/api/training-jobs/claim', headers=worker2_hdrs).status_code == 204
 
-    # GPU Worker tai dataset.zip
-    ds = client.get(claimed['dataset_url'], headers=worker_hdrs)
+    # Trainer 2 khong phai chu job -> 403 o ca dataset, complete, fail
+    assert client.get(claimed['dataset_url'], headers=worker2_hdrs).status_code == 403
+    assert client.post(claimed['fail_url'], headers=worker2_hdrs, json={'log': 'phá'}).status_code == 403
+
+    # Trainer 1 tai dataset.zip
+    ds = client.get(claimed['dataset_url'], headers=worker1_hdrs)
     assert ds.status_code == 200
     with zipfile.ZipFile(io.BytesIO(ds.content), 'r') as zf:
         names = zf.namelist()
@@ -89,11 +101,11 @@ def test_training_job_end_to_end_with_gpu_worker(client, tmp_path, monkeypatch):
         manifest = json.loads(zf.read('dataset_manifest.json').decode('utf-8'))
         assert len(manifest['images']) == 2
 
-    # GPU Worker gui goi .tar.gz hoan thanh -> tu tao ModelRelease draft
+    # Trainer 1 gui goi .tar.gz hoan thanh -> tu tao ModelRelease draft
     bundle = _make_bundle('2.0.0')
     done = client.post(
         claimed['complete_url'],
-        headers=worker_hdrs,
+        headers=worker1_hdrs,
         data={'log': 'Train xong tren RTX 3060'},
         files={'file': ('pill-model-v2.0.0.tar.gz', bundle, 'application/gzip')},
     )
@@ -102,7 +114,12 @@ def test_training_job_end_to_end_with_gpu_worker(client, tmp_path, monkeypatch):
     assert done_job['status'] == 'done'
     assert done_job['release_id'] is not None
 
+    # Job da done -> khong duoc tai lai dataset hoac ghi de fail (409)
+    assert client.get(claimed['dataset_url'], headers=worker1_hdrs).status_code == 409
+    assert client.post(claimed['fail_url'], headers=worker1_hdrs, json={'log': 'ghi de'}).status_code == 409
+
     releases = client.get('/api/model-releases', headers=admin_hdrs).json()
     assert len(releases) == 1
     assert releases[0]['version'] == '2.0.0'
     assert releases[0]['status'] == 'draft'
+    assert releases[0]['uploaded_by_username'] == 'gpu-worker-1'

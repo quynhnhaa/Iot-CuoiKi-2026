@@ -15,6 +15,8 @@ class ModelReleaseRead(BaseModel):
     size_bytes: int
     changelog: str | None
     manifest: dict[str, Any]
+    uploaded_by_username: str | None = None
+    published_by_username: str | None = None
     created_at: datetime
     published_at: datetime | None
 

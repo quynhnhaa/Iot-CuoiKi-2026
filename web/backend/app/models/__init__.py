@@ -6,7 +6,7 @@ from app.models.target import Target
 from app.models.target_image import TargetImage
 from app.models.training_job import TrainingJob, TrainingJobStatus
 from app.models.tray_result import TrayResult
-from app.models.user import HUMAN_ROLES, RecoveryCode, Role, User
+from app.models.user import API_KEY_ROLES, HUMAN_ROLES, RecoveryCode, Role, User
 
 __all__ = [
     'Base',
@@ -25,5 +25,6 @@ __all__ = [
     'User',
     'Role',
     'HUMAN_ROLES',
+    'API_KEY_ROLES',
     'RecoveryCode',
 ]

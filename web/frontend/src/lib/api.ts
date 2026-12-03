@@ -111,7 +111,7 @@ async function requestForm<T>(path: string, formData: FormData): Promise<T> {
 
 // --- Xác thực ---------------------------------------------------------------
 
-export type Role = 'admin' | 'operator' | 'viewer' | 'machine'
+export type Role = 'admin' | 'operator' | 'viewer' | 'machine' | 'trainer'
 
 export type LoginChallenge = {
   stage: 'totp_required' | 'enrollment_required'
@@ -239,6 +239,8 @@ export type ModelRelease = {
   size_bytes: number
   changelog: string | null
   manifest: Record<string, unknown>
+  uploaded_by_username: string | null
+  published_by_username: string | null
   created_at: string
   published_at: string | null
 }

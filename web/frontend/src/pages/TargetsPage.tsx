@@ -19,6 +19,14 @@ function formatTime(iso: string | null): string {
   return new Date(iso).toLocaleString('vi-VN')
 }
 
+const STALE_PENDING_MINUTES = 5
+
+function isStalePending(job: TrainingJob): boolean {
+  if (job.status !== 'pending') return false
+  const ageMs = Date.now() - new Date(job.created_at).getTime()
+  return ageMs > STALE_PENDING_MINUTES * 60 * 1000
+}
+
 export function TargetsPage() {
   const { can } = useAuth()
   const [targets, setTargets] = useState<Target[]>([])
@@ -258,6 +266,15 @@ export function TargetsPage() {
           <div className="card-header">
             <h2>Lịch sử yêu cầu Train</h2>
           </div>
+          {jobs.some(isStalePending) && (
+            <Alert variant="caution">
+              <p>
+                Có yêu cầu train đã chờ hơn {STALE_PENDING_MINUTES} phút chưa được nhận — hãy kiểm tra xem
+                máy GPU đã bật <code>train_worker.py</code> (dùng API key vai trò{' '}
+                <strong>Máy train GPU</strong>) hay chưa.
+              </p>
+            </Alert>
+          )}
           {jobs.length === 0 ? (
             <EmptyState icon="layers" title="Chưa có yêu cầu train nào">
               Sau khi tải ít nhất 2 ảnh mẫu, bấm "Gửi lệnh Train" để máy GPU tự động lấy ảnh về huấn luyện.
