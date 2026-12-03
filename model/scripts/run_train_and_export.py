@@ -6,16 +6,18 @@ Nhan dung giao uoc bien moi truong ma `model/scripts/train_worker.py` truyen vao
   - TARGET_VERSION : phien ban model can xuat (vd: 1.2.0)
 
 Cach dung:
-  # 1. Dung truc tiep lam --train-cmd cho train_worker.py (ket hop lenh train that):
+  # 1. Dung truc tiep lam --train-cmd cho train_worker.py (co du co eval de qua Publish Quality Gate):
   python model/scripts/train_worker.py \
     --server-url http://192.168.1.20:8000 \
     --api-key "<TRAINER_API_KEY>" \
-    --train-cmd "python model/scripts/run_train_and_export.py --weights-dir model/runs/exported_onnx"
+    --train-cmd "python model/scripts/run_train_and_export.py --weights-dir model/runs/exported_onnx --eval-predictions model/runs/exported_onnx/eval_predictions.csv --eval-dataset-id vaipe_plus_web_val"
 
-  # 2. Hoac goi kem 1 lenh train tuy chinh (nhan them bien PREPARED_MANIFEST_CSV):
+  # 2. Hoac goi kem 1 lenh train + eval tuy chinh (nhan them bien PREPARED_MANIFEST_CSV, EVAL_OUTPUT):
   python model/scripts/run_train_and_export.py \
     --trainer-cmd ".venv/Scripts/python model/scripts/train_recognition_pim.py --device cuda" \
-    --weights-dir model/runs/exported_onnx
+    --weights-dir model/runs/exported_onnx \
+    --eval-predictions model/runs/exported_onnx/eval_predictions.csv \
+    --eval-dataset-id vaipe_plus_web_val
 """
 from __future__ import annotations
 

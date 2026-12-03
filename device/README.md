@@ -27,31 +27,48 @@ Tài liệu này hướng dẫn quy trình **đóng gói → xuất bản trên 
 
 > Dịch vụ AI chính (`pill-ai.service`) chỉ cần luôn đọc model từ đường dẫn cố định `/opt/pill-counter/models/current/`.
 
-## 3. Bước 1 — Đóng gói model (trên Máy Train)
+## 3. Bước 1 — Đánh giá & Đóng gói model (trên Máy Train)
 
-Đóng gói từ thư mục chứa trọng số (khuyến nghị xuất sang `.onnx`) và `config.json`:
+Sau khi train lại mô hình **Recognition (FGVC-PIM)** trên tập thuốc cũ + thuốc mới (giữ cố định trọng số **Detector** và **Defect** trong cùng thư mục xuất), chạy bước đánh giá để sinh `evaluation.json` rồi đóng gói `.tar.gz`:
 
 ```bash
+# 1. Đánh giá mô hình Recognition trên tập kiểm thử (gồm cả thuốc cũ và thuốc mới)
+#    và kiểm tra SHA-256 / tương thích Detector, Defect (và Verifier nếu có):
+python model/scripts/evaluate_recognition_bundle.py \
+  --export-dir model/runs/export_v1 \
+  --predictions model/runs/export_v1/eval_predictions.csv \
+  --dataset-id vaipe_plus_web_val \
+  --targets MC-064,MC-091
+
+# 2. Đóng gói kèm evaluation.json (tự động nhúng vào manifest.json):
 python model/scripts/package_model_bundle.py \
   --version 1.0.0 \
   --input-dir model/runs/export_v1 \
+  --eval-report model/runs/export_v1/evaluation.json \
   --targets MC-064,MC-091 \
   --notes "Cập nhật mẫu thuốc mới"
 ```
 
-Nếu muốn tạo nhanh gói mẫu (demo) để kiểm thử luồng OTA trước khi có trọng số thật:
+Nếu muốn tạo nhanh gói mẫu (`--demo`) để kiểm thử đường truyền OTA trong mạng LAN cô lập trước khi có trọng số thật:
 
 ```bash
 python model/scripts/package_model_bundle.py --version 1.0.0 --demo
 ```
 
-Tệp đầu ra mặc định nằm tại `model/runs/bundles/pill-model-v1.0.0.tar.gz` kèm `manifest.json` và mã `SHA-256` cho từng tệp.
+> **Lưu ý về Publish Quality Gate cho gói Demo:** Mặc định backend chặn xuất bản gói `demo` (`WEB_QUALITY_GATE_ALLOW_DEMO_PUBLISH=false`). Chỉ khi test luồng LAN cô lập mới đặt `WEB_QUALITY_GATE_ALLOW_DEMO_PUBLISH=true` trong `web/.env` và khởi động lại backend.
+
+Tệp đầu ra mặc định nằm tại `model/runs/bundles/pill-model-v1.0.0.tar.gz` kèm `manifest.json` (`bundle_kind`, `evaluation`, và mã `SHA-256` từng tệp).
 
 ## 4. Bước 2 — Tải lên & Xuất bản trên Web (Admin)
 
 1. Đăng nhập Web bằng tài khoản `admin`, vào mục **Phiên bản AI** (`/model-releases`).
-2. Chọn tệp `.tar.gz` vừa đóng gói, nhập ghi chú rồi bấm **Tải lên gói model** (backend tự kiểm tra cấu trúc gói và `SHA-256` từng tệp, lưu ở trạng thái *Bản nháp*).
-3. Bấm **Xuất bản** để chuyển thành bản đang phát hành. Nếu cần hạ cấp toàn bộ máy Pi về bản cũ, chỉ cần bấm **Quay lại bản này** ở phiên bản cũ hơn.
+2. Chọn tệp `.tar.gz` vừa đóng gói, nhập ghi chú rồi bấm **Tải lên gói model** (backend tự kiểm tra cấu trúc gói, `SHA-256` từng tệp và định dạng `manifest.evaluation`, lưu ở trạng thái *Bản nháp*).
+3. Kiểm tra cột **Cổng chất lượng (Publish Quality Gate)** — nút **Xuất bản** chỉ mở khi gói đạt đủ điều kiện (có thể cấu hình ngưỡng qua `web/.env`):
+   - Không phải gói `demo` (trừ khi bật `WEB_QUALITY_GATE_ALLOW_DEMO_PUBLISH=true` để test LAN cô lập).
+   - Có báo cáo đánh giá Recognition trên cả lớp thuốc cũ & mới: `Accuracy >= 0.95`, `Macro F1 >= 0.95`, mọi `Per-class F1 >= 0.90`.
+   - Khi so sánh trên cùng tập kiểm thử (`dataset_fingerprint`) với bản đang chạy: `Macro F1` không tụt quá `0.5` điểm phần trăm (`WEB_QUALITY_GATE_MAX_MACRO_F1_DROP=0.005`); nếu khác tập kiểm thử sẽ hiện cảnh báo và không tính delta trực tiếp.
+   - Mô hình cố định Detector/Defect khớp `SHA-256` & tương thích; nếu có Verifier thì phải khớp `SHA-256` với Recognition mới, khớp số lớp và có kết quả đánh giá sau cập nhật.
+   - Bấm **Xuất bản** (phục vụ thử nghiệm đồ án — cơ chế khóa cấp phát thuốc thực tế trong `decision_simulator.py` vẫn giữ nguyên). Khi cần hạ cấp khẩn cấp về bản cũ đã lưu trữ (`archived`) đạt ngưỡng tối thiểu, bấm **Quay lại bản này**.
 4. Vào mục **Tài khoản**, tạo riêng **2 tài khoản dùng `X-API-Key`** để giới hạn quyền tối thiểu:
    - Vai trò `Thiết bị (Pi)` (`machine`) cho Raspberry Pi (chỉ ghi sự kiện đếm & tải OTA).
    - Vai trò `Máy train GPU` (`trainer`) cho máy chạy `train_worker.py` (chỉ nhận job train, tải dataset & nộp gói `.tar.gz`).
@@ -94,7 +111,7 @@ Từ lúc này trở đi, `pill-ota.timer` tự chạy mỗi 2 phút:
 
 ## 6. Chạy thử mô phỏng OTA ngay trên máy tính Windows (chưa cần Pi thật)
 
-1. Chạy Web Backend ở `http://127.0.0.1:8000`, tải lên và **Xuất bản** gói demo `v1.0.0`.
+1. Nếu dùng gói `--demo` để test đường truyền cục bộ, thêm `WEB_QUALITY_GATE_ALLOW_DEMO_PUBLISH=true` vào `web/.env` (nhớ tắt lại về `false` sau khi test). Chạy Web Backend ở `http://127.0.0.1:8000`, tải lên gói `v1.0.0` và bấm **Xuất bản**.
 2. Tạo tài khoản `machine` lấy `API_KEY`.
 3. Chạy 1 chu kỳ giả lập trên máy tính (tắt `systemd`):
 
@@ -117,21 +134,27 @@ Khi Web đặt trên một máy (ví dụ `192.168.1.20:8000` chạy với `--ho
 3. Trên máy GPU (hoặc trên chính máy bạn khi test với `127.0.0.1`), chạy `train_worker.py` với `API_KEY` của tài khoản vai trò **`Máy train GPU` (`trainer`)**:
 
 ```bash
-# Test nhanh toàn bộ luồng (chế độ --demo):
+# 1. Test nhanh đường truyền trong mạng LAN cô lập (chế độ --demo):
+#    Lưu ý: mặc định Publish Quality Gate chặn gói Demo. Muốn bấm Xuất bản gói demo
+#    khi test LAN, đặt WEB_QUALITY_GATE_ALLOW_DEMO_PUBLISH=true trong web/.env.
 python model/scripts/train_worker.py \
   --server-url http://127.0.0.1:8000 \
   --api-key "<TRAINER_API_KEY>" \
   --demo --once
 
-# Chạy liên tục trên máy GPU qua mạng LAN (dùng script cầu nối thật):
+# 2. Chạy trên máy GPU qua mạng LAN (train Recognition + tự động evaluate để qua Quality Gate):
+#    Bắt buộc truyền một trong các cờ --eval-predictions, --eval-metrics-json hoặc --eval-cmd
+#    để run_train_and_export.py sinh EXPORT_DIR/evaluation.json nhúng vào manifest.json.
 python model/scripts/train_worker.py \
   --server-url http://192.168.1.20:8000 \
   --api-key "<TRAINER_API_KEY>" \
-  --train-cmd "python model/scripts/run_train_and_export.py --weights-dir model/runs/exported_onnx"
+  --train-cmd "python model/scripts/run_train_and_export.py --weights-dir model/runs/exported_onnx --eval-predictions model/runs/exported_onnx/eval_predictions.csv --eval-dataset-id vaipe_plus_web_val"
 ```
 
-4. Worker tự tải `dataset.zip`, huấn luyện, đóng gói `.tar.gz` và đẩy ngược về trang **Phiên bản AI** (trạng thái *Bản nháp*).
-5. Admin mở **Phiên bản AI**, bấm **Xuất bản** → Raspberry Pi tự động tải về và áp dụng.
+4. Worker tự tải `dataset.zip`, huấn luyện Recognition, chạy đánh giá (`evaluation.json`), đóng gói `.tar.gz` và đẩy ngược về trang **Phiên bản AI** (trạng thái *Bản nháp*).
+5. Admin mở **Phiên bản AI**, kiểm tra kết quả **Cổng chất lượng**:
+   - Nếu gói đạt cổng (**`Đạt cổng`** — hoặc gói `--demo` khi đã bật `WEB_QUALITY_GATE_ALLOW_DEMO_PUBLISH=true` trong môi trường test LAN cô lập), nút **Xuất bản** sẽ mở → bấm **Xuất bản** để Raspberry Pi tự động tải về và áp dụng cho thử nghiệm đồ án.
+   - Nếu gói thiếu `evaluation.json` hoặc trượt ngưỡng, nút **Xuất bản** sẽ bị khóa kèm lý do cụ thể ngay trên bảng.
 
 ## 8. Giao ước tích hợp nhanh với nhánh Phần cứng (GPIO / Cảm biến / Động cơ)
 

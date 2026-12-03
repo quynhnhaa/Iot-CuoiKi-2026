@@ -6,9 +6,11 @@ Luong hoat dong (khong can mo port tren may GPU):
   3. Chay lenh train that (--train-cmd) hoac che do --demo de test luong LAN/local.
   4. Dong goi ket qua thanh .tar.gz bang package_model_bundle.py.
   5. Gui nguoc tep .tar.gz ve POST /api/training-jobs/{id}/complete -> Web tu tao ban nhap
-     trong muc "Phien ban AI (OTA)" de admin bam Xuat ban cho Raspberry Pi tai ve.
+     trong muc "Phien ban AI (OTA)". Ban nhap phai dat Publish Quality Gate (co evaluation.json
+     tu --eval-predictions/--eval-metrics-json/--eval-cmd; hoac bat WEB_QUALITY_GATE_ALLOW_DEMO_PUBLISH=true
+     khi test LAN co lap voi --demo) thi nut Xuat ban moi mo.
 
-Vi du chay thu tren 1 may (hoac qua mang LAN):
+Vi du chay thu tren 1 may (che do --demo, can WEB_QUALITY_GATE_ALLOW_DEMO_PUBLISH=true neu muon bam Xuat ban):
     python model/scripts/train_worker.py \
         --server-url http://127.0.0.1:8000 \
         --api-key "<TRAINER_API_KEY>" \
