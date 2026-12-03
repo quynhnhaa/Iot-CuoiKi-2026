@@ -1,7 +1,7 @@
 """GPU Training Worker chay tren may co GPU (vd: RTX 3060) trong cung mang LAN hoac Internet.
 
 Luong hoat dong (khong can mo port tren may GPU):
-  1. Dinh ky goi POST /api/training-jobs/claim (bang X-API-Key cua tai khoan machine).
+  1. Dinh ky goi POST /api/training-jobs/claim (bang X-API-Key cua tai khoan trainer).
   2. Neu co job moi -> tai dataset.zip (anh mau nguoi dung da upload tren Web) va giai nen.
   3. Chay lenh train that (--train-cmd) hoac che do --demo de test luong LAN/local.
   4. Dong goi ket qua thanh .tar.gz bang package_model_bundle.py.
@@ -11,23 +11,27 @@ Luong hoat dong (khong can mo port tren may GPU):
 Vi du chay thu tren 1 may (hoac qua mang LAN):
     python model/scripts/train_worker.py \
         --server-url http://127.0.0.1:8000 \
-        --api-key "<MACHINE_API_KEY>" \
+        --api-key "<TRAINER_API_KEY>" \
         --demo --once
 """
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import os
+import re
 import shutil
+import stat
 import subprocess
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 import zipfile
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SCRIPT_DIR.parents[1]
@@ -35,12 +39,108 @@ sys.path.insert(0, str(SCRIPT_DIR))
 
 from package_model_bundle import build_demo_files, collect_input_files, package_bundle  # noqa: E402
 
+VERSION_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$')
+CHUNK_BYTES = 1024 * 1024
+MAX_DATASET_ZIP_BYTES = 2 * 1024 * 1024 * 1024
+MAX_EXTRACTED_DATASET_BYTES = 4 * 1024 * 1024 * 1024
+
+
+def _ensure_within(root: Path, candidate: Path, label: str) -> Path:
+    resolved_root = root.resolve()
+    resolved_candidate = candidate.resolve()
+    if resolved_candidate != resolved_root and resolved_root not in resolved_candidate.parents:
+        raise RuntimeError(f'Duong dan {label} vuot ra ngoai thu muc cho phep: {candidate}')
+    return resolved_candidate
+
+
+def _resolve_same_origin_url(server_url: str, path_or_url: str) -> str:
+    base = urllib.parse.urlparse(server_url)
+    parsed = urllib.parse.urlparse(path_or_url)
+    if parsed.scheme or parsed.netloc:
+        if (parsed.scheme.lower(), parsed.netloc.lower()) != (base.scheme.lower(), base.netloc.lower()):
+            raise RuntimeError(f'Tu choi URL ngoai may chu goc: {path_or_url}')
+        if not parsed.path.startswith('/api/'):
+            raise RuntimeError(f'Duong dan API khong hop le: {path_or_url}')
+        return path_or_url
+    if not path_or_url.startswith('/api/'):
+        raise RuntimeError(f'Duong dan API khong hop le: {path_or_url}')
+    return f'{server_url}{path_or_url}'
+
+
+class _SameOriginRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def __init__(self, expected_scheme: str, expected_netloc: str) -> None:
+        super().__init__()
+        self._expected_scheme = expected_scheme.lower()
+        self._expected_netloc = expected_netloc.lower()
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        target = urllib.parse.urlparse(newurl)
+        if (target.scheme.lower(), target.netloc.lower()) != (
+            self._expected_scheme,
+            self._expected_netloc,
+        ):
+            raise urllib.error.HTTPError(
+                newurl,
+                code,
+                'Tu choi chuyen huong sang may chu khac de bao ve X-API-Key',
+                headers,
+                fp,
+            )
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _safe_extract_zip(
+    zip_path: Path,
+    destination: Path,
+    *,
+    max_extracted_bytes: int = MAX_EXTRACTED_DATASET_BYTES,
+) -> None:
+    if destination.exists():
+        shutil.rmtree(destination)
+    destination.mkdir(parents=True, exist_ok=True)
+
+    total_written = 0
+    with zipfile.ZipFile(zip_path, 'r') as zf:
+        for info in zf.infolist():
+            mode = (info.external_attr >> 16) & 0o170000
+            if mode == stat.S_IFLNK:
+                raise RuntimeError(f'Khong chap nhan symlink trong dataset.zip: {info.filename}')
+            if info.is_dir():
+                continue
+
+            raw_name = info.filename
+            if not raw_name or raw_name.startswith('/') or '\\' in raw_name or ':' in raw_name:
+                raise RuntimeError(f'Duong dan khong an toan trong dataset.zip: {raw_name}')
+            pure = PurePosixPath(raw_name)
+            if pure.is_absolute() or '..' in pure.parts or any(part in ('', '.') for part in pure.parts):
+                raise RuntimeError(f'Duong dan khong an toan trong dataset.zip: {raw_name}')
+
+            target = destination / Path(*pure.parts)
+            _ensure_within(destination, target, f'tep dataset {raw_name}')
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with zf.open(info, 'r') as src, target.open('wb') as dst:
+                while True:
+                    chunk = src.read(CHUNK_BYTES)
+                    if not chunk:
+                        break
+                    total_written += len(chunk)
+                    if total_written > max_extracted_bytes:
+                        raise RuntimeError('Dung luong giai nen dataset vuot qua gioi han cho phep')
+                    dst.write(chunk)
+
 
 class TrainingWorkerClient:
     def __init__(self, server_url: str, api_key: str, timeout: float = 60.0) -> None:
         self.server_url = server_url.rstrip('/')
+        parsed = urllib.parse.urlparse(self.server_url)
+        if parsed.scheme not in ('http', 'https') or not parsed.netloc:
+            raise ValueError(f'URL may chu khong hop le: {server_url}')
+        self._parsed_server = parsed
         self.api_key = api_key
         self.timeout = timeout
+        self._opener = urllib.request.build_opener(
+            _SameOriginRedirectHandler(parsed.scheme, parsed.netloc)
+        )
 
     def claim_next(self) -> dict | None:
         req = urllib.request.Request(
@@ -49,54 +149,80 @@ class TrainingWorkerClient:
             headers={'X-API-Key': self.api_key},
             method='POST',
         )
-        with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+        with self._opener.open(req, timeout=self.timeout) as resp:
             if resp.status == 204:
                 return None
-            return json.loads(resp.read().decode('utf-8'))
+            return json.loads(resp.read(2 * 1024 * 1024).decode('utf-8'))
 
     def download_dataset(self, dataset_url: str, dest_zip: Path) -> None:
-        url = dataset_url if dataset_url.startswith('http') else f'{self.server_url}{dataset_url}'
+        url = _resolve_same_origin_url(self.server_url, dataset_url)
         req = urllib.request.Request(url, headers={'X-API-Key': self.api_key}, method='GET')
         dest_zip.parent.mkdir(parents=True, exist_ok=True)
-        with urllib.request.urlopen(req, timeout=max(self.timeout, 300.0)) as resp:
-            with dest_zip.open('wb') as handle:
-                shutil.copyfileobj(resp, handle)
+        total = 0
+        try:
+            with self._opener.open(req, timeout=max(self.timeout, 300.0)) as resp:
+                with dest_zip.open('wb') as handle:
+                    while True:
+                        chunk = resp.read(CHUNK_BYTES)
+                        if not chunk:
+                            break
+                        total += len(chunk)
+                        if total > MAX_DATASET_ZIP_BYTES:
+                            raise RuntimeError('Tep dataset.zip vuot qua dung luong cho phep')
+                        handle.write(chunk)
+        except Exception:
+            dest_zip.unlink(missing_ok=True)
+            raise
 
     def complete_job(self, complete_url: str, bundle_path: Path, log: str) -> dict:
-        url = complete_url if complete_url.startswith('http') else f'{self.server_url}{complete_url}'
+        """Stream tep .tar.gz theo khoi 1 MB de khong ngon RAM khi model nang hang tram MB."""
+        url = _resolve_same_origin_url(self.server_url, complete_url)
+        parsed = urllib.parse.urlparse(url)
+        path_with_query = parsed.path + (f'?{parsed.query}' if parsed.query else '')
         boundary = f'----PillWorkerBoundary{uuid.uuid4().hex}'
-        body_parts: list[bytes] = []
+        safe_filename = re.sub(r'[^A-Za-z0-9._-]+', '_', bundle_path.name)
 
-        body_parts.append(
+        prefix = (
             f'--{boundary}\r\n'
             f'Content-Disposition: form-data; name="log"\r\n\r\n'
-            f'{log}\r\n'.encode('utf-8')
-        )
-        file_bytes = bundle_path.read_bytes()
-        body_parts.append(
+            f'{log}\r\n'
             f'--{boundary}\r\n'
-            f'Content-Disposition: form-data; name="file"; filename="{bundle_path.name}"\r\n'
-            f'Content-Type: application/gzip\r\n\r\n'.encode('utf-8')
-        )
-        body_parts.append(file_bytes)
-        body_parts.append(f'\r\n--{boundary}--\r\n'.encode('utf-8'))
-        payload = b''.join(body_parts)
+            f'Content-Disposition: form-data; name="file"; filename="{safe_filename}"\r\n'
+            f'Content-Type: application/gzip\r\n\r\n'
+        ).encode('utf-8')
+        suffix = f'\r\n--{boundary}--\r\n'.encode('utf-8')
+        file_size = bundle_path.stat().st_size
+        content_length = len(prefix) + file_size + len(suffix)
 
-        req = urllib.request.Request(
-            url,
-            data=payload,
-            headers={
-                'X-API-Key': self.api_key,
-                'Content-Type': f'multipart/form-data; boundary={boundary}',
-                'Content-Length': str(len(payload)),
-            },
-            method='POST',
-        )
-        with urllib.request.urlopen(req, timeout=max(self.timeout, 300.0)) as resp:
-            return json.loads(resp.read().decode('utf-8'))
+        conn_cls = http.client.HTTPSConnection if parsed.scheme == 'https' else http.client.HTTPConnection
+        conn = conn_cls(parsed.hostname, parsed.port, timeout=max(self.timeout, 300.0))
+        try:
+            conn.putrequest('POST', path_with_query)
+            conn.putheader('X-API-Key', self.api_key)
+            conn.putheader('Content-Type', f'multipart/form-data; boundary={boundary}')
+            conn.putheader('Content-Length', str(content_length))
+            conn.endheaders()
+
+            conn.send(prefix)
+            with bundle_path.open('rb') as handle:
+                while True:
+                    chunk = handle.read(CHUNK_BYTES)
+                    if not chunk:
+                        break
+                    conn.send(chunk)
+            conn.send(suffix)
+
+            resp = conn.getresponse()
+            body = resp.read(2 * 1024 * 1024)
+            if resp.status < 200 or resp.status >= 300:
+                detail = body.decode('utf-8', errors='replace')
+                raise RuntimeError(f'Server tra loi {resp.status} khi nop goi model: {detail}')
+            return json.loads(body.decode('utf-8'))
+        finally:
+            conn.close()
 
     def fail_job(self, fail_url: str, log: str) -> None:
-        url = fail_url if fail_url.startswith('http') else f'{self.server_url}{fail_url}'
+        url = _resolve_same_origin_url(self.server_url, fail_url)
         payload = json.dumps({'log': log[:3900]}).encode('utf-8')
         req = urllib.request.Request(
             url,
@@ -105,7 +231,7 @@ class TrainingWorkerClient:
             method='POST',
         )
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout):
+            with self._opener.open(req, timeout=self.timeout):
                 pass
         except Exception as error:  # noqa: BLE001
             print(f'[WORKER] Khong gui duoc bao cao loi len server: {error}', file=sys.stderr)
@@ -123,29 +249,36 @@ def process_one_job(
         print('[WORKER] Khong co yeu cau train nao dang cho.')
         return False
 
-    job_id = job['id']
-    version = job['target_version']
-    target_codes = [t['code'] for t in job.get('targets', [])]
+    raw_job_id = job.get('id')
+    if isinstance(raw_job_id, bool) or not isinstance(raw_job_id, int) or raw_job_id <= 0:
+        raise RuntimeError(f'Ma job khong hop le tu server: {raw_job_id!r}')
+    job_id = raw_job_id
+
+    version = str(job.get('target_version', '')).strip()
+    if not VERSION_RE.match(version):
+        client.fail_job(str(job['fail_url']), f'Phien ban muc tieu khong hop le: {version!r}')
+        return True
+
+    target_codes = [str(t['code']) for t in job.get('targets', [])]
     print(f'[WORKER] Da nhan job #{job_id}: version=v{version}, targets={target_codes}')
 
+    work_root.mkdir(parents=True, exist_ok=True)
     job_dir = work_root / f'job_{job_id}_v{version}'
+    _ensure_within(work_root, job_dir, 'thu muc job')
     dataset_zip = job_dir / 'dataset.zip'
     dataset_dir = job_dir / 'dataset'
     export_dir = job_dir / 'export'
     bundle_path = job_dir / f'pill-model-v{version}.tar.gz'
 
     try:
-        client.download_dataset(job['dataset_url'], dataset_zip)
-        if dataset_dir.exists():
-            shutil.rmtree(dataset_dir)
-        with zipfile.ZipFile(dataset_zip, 'r') as zf:
-            zf.extractall(dataset_dir)
+        client.download_dataset(str(job['dataset_url']), dataset_zip)
+        _safe_extract_zip(dataset_zip, dataset_dir)
         manifest = json.loads((dataset_dir / 'dataset_manifest.json').read_text(encoding='utf-8'))
         image_count = len(manifest.get('images', []))
         print(f'[WORKER] Da tai {image_count} anh mau vao {dataset_dir}')
 
         if demo:
-            files = build_demo_files(version, target_codes)
+            files: dict[str, bytes | Path] = build_demo_files(version, target_codes)
             log_text = f'Che do demo: da dong goi v{version} tu {image_count} anh mau ({", ".join(target_codes)})'
         else:
             if not train_cmd:
@@ -172,12 +305,12 @@ def process_one_job(
             notes=job.get('note') or log_text,
         )
         print(f'[WORKER] Da dong goi {bundle_path} ({info["size_bytes"]} bytes, sha256={info["sha256"][:12]}...)')
-        client.complete_job(job['complete_url'], bundle_path, log_text)
+        client.complete_job(str(job['complete_url']), bundle_path, log_text)
         print(f'[WORKER] Da gui goi v{version} ve Web Server thanh cong!')
         return True
     except Exception as error:  # noqa: BLE001
         print(f'[WORKER] Job #{job_id} that bai: {error}', file=sys.stderr)
-        client.fail_job(job['fail_url'], str(error))
+        client.fail_job(str(job['fail_url']), str(error))
         return True
 
 

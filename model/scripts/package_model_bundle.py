@@ -20,7 +20,7 @@ import json
 import re
 import tarfile
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 VERSION_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$')
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -48,18 +48,33 @@ def validate_version(version: str) -> str:
     return cleaned
 
 
-def collect_input_files(input_dir: Path) -> dict[str, bytes]:
+def _validate_archive_relpath(name: str) -> str:
+    if not name or name.startswith('/') or '\\' in name or ':' in name or name == 'manifest.json':
+        raise ValueError(f'Ten tep trong goi khong hop le: {name!r}')
+    pure = PurePosixPath(name)
+    if pure.is_absolute() or '..' in pure.parts or any(part in ('', '.') for part in pure.parts):
+        raise ValueError(f'Ten tep trong goi khong hop le: {name!r}')
+    return pure.as_posix()
+
+
+def collect_input_files(input_dir: Path) -> dict[str, Path]:
     if not input_dir.exists() or not input_dir.is_dir():
         raise FileNotFoundError(f'Khong tim thay thu muc dau vao: {input_dir}')
 
-    files: dict[str, bytes] = {}
+    files: dict[str, Path] = {}
+    root = input_dir.resolve()
     for path in sorted(input_dir.rglob('*')):
+        if path.is_symlink():
+            raise ValueError(f'Khong chap nhan symlink trong thu muc model: {path}')
         if not path.is_file():
             continue
+        resolved = path.resolve()
+        if root not in resolved.parents:
+            raise ValueError(f'Tep nam ngoai thu muc dau vao: {path}')
         rel = path.relative_to(input_dir).as_posix()
         if rel == 'manifest.json':
             continue
-        files[rel] = path.read_bytes()
+        files[_validate_archive_relpath(rel)] = path
 
     if not files:
         raise ValueError(f'Thu muc {input_dir} khong co tep nao de dong goi.')
@@ -86,7 +101,7 @@ def build_demo_files(version: str, targets: list[str]) -> dict[str, bytes]:
 def package_bundle(
     *,
     version: str,
-    files: dict[str, bytes],
+    files: dict[str, bytes | Path],
     output_path: Path,
     targets: list[str] | None = None,
     notes: str | None = None,
@@ -95,7 +110,16 @@ def package_bundle(
     version = validate_version(version)
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
-    file_hashes = {name: sha256_bytes(content) for name, content in sorted(files.items())}
+    file_hashes: dict[str, str] = {}
+    normalized_files: dict[str, bytes | Path] = {}
+    for raw_name, content in sorted(files.items()):
+        name = _validate_archive_relpath(raw_name)
+        normalized_files[name] = content
+        if isinstance(content, Path):
+            file_hashes[name] = sha256_file(content)
+        else:
+            file_hashes[name] = sha256_bytes(content)
+
     manifest = {
         'schema_version': 1,
         'version': version,
@@ -112,18 +136,21 @@ def package_bundle(
         manifest_info.size = len(manifest_bytes)
         archive.addfile(manifest_info, io.BytesIO(manifest_bytes))
 
-        for name in sorted(files):
-            payload = files[name]
-            info = tarfile.TarInfo(name=name)
-            info.size = len(payload)
-            archive.addfile(info, io.BytesIO(payload))
+        for name in sorted(normalized_files):
+            payload = normalized_files[name]
+            if isinstance(payload, Path):
+                archive.add(payload, arcname=name, recursive=False)
+            else:
+                info = tarfile.TarInfo(name=name)
+                info.size = len(payload)
+                archive.addfile(info, io.BytesIO(payload))
 
     return {
         'version': version,
         'output_path': str(output_path),
         'size_bytes': output_path.stat().st_size,
         'sha256': sha256_file(output_path),
-        'file_count': len(files),
+        'file_count': len(normalized_files),
         'manifest': manifest,
     }
 

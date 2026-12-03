@@ -59,6 +59,16 @@ def main() -> int:
                 finished_at DATETIME
             )
         '''))
+        connection.execute(text('''
+            CREATE UNIQUE INDEX IF NOT EXISTS uq_model_releases_single_published
+            ON model_releases (status)
+            WHERE status = 'published'
+        '''))
+        connection.execute(text('''
+            CREATE UNIQUE INDEX IF NOT EXISTS uq_training_jobs_active_version
+            ON training_jobs (target_version)
+            WHERE status IN ('pending', 'running')
+        '''))
     print('Xong: da co cac bang model_releases, device_ota_status, training_jobs.')
     return 0
 

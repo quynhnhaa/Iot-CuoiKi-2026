@@ -12,9 +12,10 @@ from uuid import uuid4
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
 from fastapi.responses import FileResponse
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 
 from app.api.deps import require_admin, require_machine
 from app.config import get_settings
@@ -37,6 +38,8 @@ from app.schemas.model_release import (
 
 VERSION_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$')
 CHUNK_BYTES = 1024 * 1024
+MAX_MANIFEST_BYTES = 1 * 1024 * 1024
+MAX_UNCOMPRESSED_MULTIPLIER = 4
 
 router = APIRouter(prefix='/model-releases', tags=['model-releases'])
 device_router = APIRouter(prefix='/device/model', tags=['device-ota'])
@@ -73,24 +76,64 @@ def _to_release_read(release: ModelRelease, usernames: dict[int, str] | None = N
     )
 
 
-def _is_safe_member_name(name: str) -> bool:
-    if not name or name.startswith('/') or name.startswith('\\'):
-        return False
-    pure = PurePosixPath(name)
-    return '..' not in pure.parts
+def _safe_manifest_notes(manifest: dict) -> str:
+    notes = manifest.get('notes')
+    return notes.strip() if isinstance(notes, str) else ''
 
 
-def _hash_stream(stream) -> str:
+def _normalize_member_name(raw_name: str, *, allow_empty_dir: bool = False) -> str:
+    """Chuan hoa ten tep trong tar va tu choi moi duong dan vuot thu muc / co backslash."""
+    if not raw_name or raw_name.startswith('/') or '\\' in raw_name or ':' in raw_name:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            'Gói nén chứa đường dẫn không an toàn',
+        )
+    raw_pure = PurePosixPath(raw_name)
+    if raw_pure.is_absolute() or '..' in raw_pure.parts:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            'Gói nén chứa đường dẫn không an toàn',
+        )
+
+    cleaned = raw_name
+    while cleaned.startswith('./'):
+        cleaned = cleaned[2:]
+    cleaned = cleaned.rstrip('/') if allow_empty_dir else cleaned
+    if cleaned in ('', '.'):
+        if allow_empty_dir:
+            return ''
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            'Gói nén chứa đường dẫn không an toàn',
+        )
+
+    pure = PurePosixPath(cleaned)
+    if pure.is_absolute() or '..' in pure.parts or any(part in ('', '.') for part in pure.parts):
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            'Gói nén chứa đường dẫn không an toàn',
+        )
+    return pure.as_posix()
+
+
+def _hash_stream(stream, *, max_bytes: int) -> tuple[str, int]:
     digest = hashlib.sha256()
+    total = 0
     while True:
         chunk = stream.read(CHUNK_BYTES)
         if not chunk:
             break
+        total += len(chunk)
+        if total > max_bytes:
+            raise HTTPException(
+                status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                'Dung lượng sau giải nén của gói model vượt quá giới hạn cho phép',
+            )
         digest.update(chunk)
-    return digest.hexdigest()
+    return digest.hexdigest(), total
 
 
-def _verify_bundle_file(bundle_path: Path) -> tuple[str, dict]:
+def _verify_bundle_file(bundle_path: Path, *, max_uncompressed_bytes: int) -> tuple[str, dict]:
     """Kiem tra tep .tar.gz tren dia hop le, co manifest.json va khop SHA-256 tung tep."""
     try:
         archive = tarfile.open(bundle_path, mode='r:gz')
@@ -103,19 +146,32 @@ def _verify_bundle_file(bundle_path: Path) -> tuple[str, dict]:
     with archive:
         members: dict[str, tarfile.TarInfo] = {}
         for member in archive.getmembers():
-            normalized = member.name.lstrip('./')
-            if not _is_safe_member_name(normalized):
-                raise HTTPException(
-                    status.HTTP_422_UNPROCESSABLE_CONTENT,
-                    'Gói nén chứa đường dẫn không an toàn',
-                )
             if member.issym() or member.islnk():
                 raise HTTPException(
                     status.HTTP_422_UNPROCESSABLE_CONTENT,
-                    'Gói nén không được chứa symlink',
+                    'Gói nén không được chứa symlink hoặc hardlink',
                 )
-            if member.isfile():
-                members[normalized] = member
+            if member.isdev() or member.isfifo():
+                raise HTTPException(
+                    status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    'Gói nén chứa tệp đặc biệt không được phép',
+                )
+            if member.isdir():
+                _normalize_member_name(member.name, allow_empty_dir=True)
+                continue
+            if not member.isfile():
+                raise HTTPException(
+                    status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    'Gói nén chứa mục không hợp lệ',
+                )
+
+            normalized = _normalize_member_name(member.name)
+            if normalized in members:
+                raise HTTPException(
+                    status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    f'Gói nén chứa nhiều tệp trùng tên "{normalized}"',
+                )
+            members[normalized] = member
 
         manifest_member = members.get('manifest.json')
         if manifest_member is None:
@@ -123,12 +179,23 @@ def _verify_bundle_file(bundle_path: Path) -> tuple[str, dict]:
                 status.HTTP_422_UNPROCESSABLE_CONTENT,
                 'Gói model thiếu tệp manifest.json ở thư mục gốc',
             )
+        if manifest_member.size > MAX_MANIFEST_BYTES:
+            raise HTTPException(
+                status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                'Tệp manifest.json vượt quá dung lượng cho phép',
+            )
 
         manifest_file = archive.extractfile(manifest_member)
         if manifest_file is None:
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, 'Không đọc được manifest.json')
+        manifest_raw = manifest_file.read(MAX_MANIFEST_BYTES + 1)
+        if len(manifest_raw) > MAX_MANIFEST_BYTES:
+            raise HTTPException(
+                status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                'Tệp manifest.json vượt quá dung lượng cho phép',
+            )
         try:
-            manifest = json.loads(manifest_file.read().decode('utf-8'))
+            manifest = json.loads(manifest_raw.decode('utf-8'))
         except (UnicodeDecodeError, json.JSONDecodeError) as error:
             raise HTTPException(
                 status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -152,7 +219,37 @@ def _verify_bundle_file(bundle_path: Path) -> tuple[str, dict]:
                 'manifest.json phải liệt kê ít nhất một tệp trong mục files',
             )
 
+        normalized_declared: dict[str, str] = {}
         for rel_name, expected_hash in declared_files.items():
+            if not isinstance(rel_name, str) or not isinstance(expected_hash, str):
+                raise HTTPException(
+                    status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    'Mục files trong manifest.json phải là cặp chuỗi tên tệp và SHA-256',
+                )
+            norm_rel = _normalize_member_name(rel_name)
+            if norm_rel != rel_name or norm_rel == 'manifest.json':
+                raise HTTPException(
+                    status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    f'Tên tệp "{rel_name}" trong manifest.json không hợp lệ',
+                )
+            normalized_declared[norm_rel] = expected_hash
+
+        extra_files = sorted(set(members) - {'manifest.json'} - set(normalized_declared))
+        if extra_files:
+            preview = ', '.join(extra_files[:5])
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_CONTENT,
+                f'Gói nén chứa tệp không khai báo trong manifest.json: {preview}',
+            )
+
+        total_uncompressed = len(manifest_raw)
+        if total_uncompressed > max_uncompressed_bytes:
+            raise HTTPException(
+                status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                'Dung lượng sau giải nén của gói model vượt quá giới hạn cho phép',
+            )
+
+        for rel_name, expected_hash in normalized_declared.items():
             member = members.get(rel_name)
             if member is None:
                 raise HTTPException(
@@ -160,8 +257,17 @@ def _verify_bundle_file(bundle_path: Path) -> tuple[str, dict]:
                     f'Thiếu tệp "{rel_name}" đã khai báo trong manifest.json',
                 )
             extracted = archive.extractfile(member)
-            actual_hash = _hash_stream(extracted) if extracted else ''
-            expected = str(expected_hash).removeprefix('sha256:').strip().lower()
+            if extracted is None:
+                raise HTTPException(
+                    status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    f'Không đọc được tệp "{rel_name}" trong gói nén',
+                )
+            actual_hash, read_bytes = _hash_stream(
+                extracted,
+                max_bytes=max_uncompressed_bytes - total_uncompressed,
+            )
+            total_uncompressed += read_bytes
+            expected = expected_hash.removeprefix('sha256:').strip().lower()
             if actual_hash != expected:
                 raise HTTPException(
                     status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -202,7 +308,12 @@ async def stream_and_verify_bundle(
                 digest.update(chunk)
                 tmp_handle.write(chunk)
 
-        version, manifest = _verify_bundle_file(tmp_path)
+        max_uncompressed = max(max_bytes * MAX_UNCOMPRESSED_MULTIPLIER, max_bytes)
+        version, manifest = await run_in_threadpool(
+            _verify_bundle_file,
+            tmp_path,
+            max_uncompressed_bytes=max_uncompressed,
+        )
         return version, manifest, digest.hexdigest(), size_bytes, tmp_path
     except Exception:
         tmp_path.unlink(missing_ok=True)
@@ -242,7 +353,7 @@ async def upload_release(
     destination = settings.model_releases_dir / stored_name
     os.replace(tmp_path, destination)
 
-    note_text = (changelog or manifest.get('notes') or '').strip() or None
+    note_text = ((changelog or '').strip() or _safe_manifest_notes(manifest)) or None
     release = ModelRelease(
         version=version,
         status=ReleaseStatus.DRAFT,
@@ -264,6 +375,10 @@ async def upload_release(
             status.HTTP_409_CONFLICT,
             f'Phiên bản model "{version}" đã tồn tại',
         ) from None
+    except Exception:
+        session.rollback()
+        destination.unlink(missing_ok=True)
+        raise
 
     session.refresh(release)
     return _to_release_read(release, _resolve_usernames(session, [release]))
@@ -279,19 +394,25 @@ def publish_release(
     if release is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, 'Không tìm thấy phiên bản model')
 
-    previously_published = session.scalars(
-        select(ModelRelease).where(
+    session.execute(
+        update(ModelRelease)
+        .where(
             ModelRelease.status == ReleaseStatus.PUBLISHED,
             ModelRelease.id != release.id,
         )
-    ).all()
-    for item in previously_published:
-        item.status = ReleaseStatus.ARCHIVED
-
+        .values(status=ReleaseStatus.ARCHIVED)
+    )
     release.status = ReleaseStatus.PUBLISHED
     release.published_by = admin.id
     release.published_at = utcnow()
-    session.commit()
+    try:
+        session.commit()
+    except IntegrityError:
+        session.rollback()
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            'Có thao tác xuất bản khác đang diễn ra, vui lòng thử lại',
+        ) from None
     session.refresh(release)
     return _to_release_read(release, _resolve_usernames(session, [release]))
 
@@ -365,6 +486,15 @@ def download_model_bundle(version: str, session: Session = Depends(get_session))
     )
 
 
+def _apply_device_report(record: DeviceOtaStatus, payload: DeviceOtaReport) -> None:
+    if payload.current_version is not None:
+        record.current_version = payload.current_version
+    record.target_version = payload.target_version
+    record.state = payload.state
+    record.last_error = payload.last_error
+    record.updated_at = utcnow()
+
+
 @device_router.post('/report', response_model=DeviceOtaStatusRead)
 def report_device_status(
     payload: DeviceOtaReport,
@@ -376,15 +506,24 @@ def report_device_status(
     )
     if record is None:
         record = DeviceOtaStatus(machine_user_id=machine.id)
+        _apply_device_report(record, payload)
         session.add(record)
+        try:
+            session.commit()
+        except IntegrityError:
+            # Hai bao cao dau tien cua cung thiet bi den dong thoi: cap nhat ban ghi da tao.
+            session.rollback()
+            record = session.scalar(
+                select(DeviceOtaStatus).where(DeviceOtaStatus.machine_user_id == machine.id)
+            )
+            if record is None:
+                raise
+            _apply_device_report(record, payload)
+            session.commit()
+    else:
+        _apply_device_report(record, payload)
+        session.commit()
 
-    if payload.current_version is not None:
-        record.current_version = payload.current_version
-    record.target_version = payload.target_version
-    record.state = payload.state
-    record.last_error = payload.last_error
-    record.updated_at = utcnow()
-    session.commit()
     session.refresh(record)
 
     return DeviceOtaStatusRead(

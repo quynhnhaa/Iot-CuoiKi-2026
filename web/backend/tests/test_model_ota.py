@@ -129,3 +129,139 @@ def test_ota_upload_publish_download_and_report(client, tmp_path, monkeypatch):
     page2 = client.get('/api/model-releases?limit=1&offset=1', headers=admin_hdrs).json()
     assert [r['version'] for r in page1] == ['1.1.0']
     assert [r['version'] for r in page2] == ['1.0.0']
+
+
+def _build_custom_tar(entries: list[tuple[str, bytes]]) -> bytes:
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode='w:gz') as archive:
+        for name, data in entries:
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            archive.addfile(info, io.BytesIO(data))
+    return buf.getvalue()
+
+
+def test_ota_rejects_traversal_extra_files_duplicates_and_non_string_notes(client, tmp_path, monkeypatch):
+    from app.config import get_settings
+
+    monkeypatch.setattr(get_settings(), 'model_releases_dir', tmp_path / 'releases')
+    admin_hdrs = auth_headers(client, 'sec-admin', 'admin')
+
+    payload = b'weights-data'
+    digest = hashlib.sha256(payload).hexdigest()
+    manifest_bytes = json.dumps(
+        {'schema_version': 1, 'version': '3.0.0', 'files': {'detector.stub': digest}}
+    ).encode('utf-8')
+
+    # 1. Duong dan traversal dung ../ hoac backslash bi chan 422
+    for bad_name in ('../../etc/passwd', '/etc/passwd', r'sub\..\evil.stub'):
+        bad_tar = _build_custom_tar([
+            ('manifest.json', manifest_bytes),
+            ('detector.stub', payload),
+            (bad_name, b'x'),
+        ])
+        res = client.post(
+            '/api/model-releases',
+            headers=admin_hdrs,
+            files={'file': ('bad.tar.gz', bad_tar, 'application/gzip')},
+        )
+        assert res.status_code == 422, f'Expected 422 for {bad_name}, got {res.status_code}'
+
+    # 2. Tep thua khong khai bao trong manifest.json bi chan 422
+    extra_tar = _build_custom_tar([
+        ('manifest.json', manifest_bytes),
+        ('detector.stub', payload),
+        ('sneaky.py', b'print(1)'),
+    ])
+    assert (
+        client.post(
+            '/api/model-releases',
+            headers=admin_hdrs,
+            files={'file': ('extra.tar.gz', extra_tar, 'application/gzip')},
+        ).status_code
+        == 422
+    )
+
+    # 3. Trung ten tep trong tar bi chan 422
+    dup_tar = _build_custom_tar([
+        ('manifest.json', manifest_bytes),
+        ('detector.stub', b'tampered'),
+        ('detector.stub', payload),
+    ])
+    assert (
+        client.post(
+            '/api/model-releases',
+            headers=admin_hdrs,
+            files={'file': ('dup.tar.gz', dup_tar, 'application/gzip')},
+        ).status_code
+        == 422
+    )
+
+    # 4. manifest.notes khong phai chuoi (vd int/dict) khong lam crash 500
+    weird_notes_manifest = json.dumps(
+        {'schema_version': 1, 'version': '3.0.1', 'notes': {'a': 1}, 'files': {'detector.stub': digest}}
+    ).encode('utf-8')
+    ok_tar = _build_custom_tar([('manifest.json', weird_notes_manifest), ('detector.stub', payload)])
+    res = client.post(
+        '/api/model-releases',
+        headers=admin_hdrs,
+        files={'file': ('ok.tar.gz', ok_tar, 'application/gzip')},
+    )
+    assert res.status_code == 201
+    assert res.json()['changelog'] is None
+
+
+def test_device_ota_helpers_block_traversal_and_cross_origin(tmp_path):
+    import importlib.util
+    from pathlib import Path
+
+    updater_path = Path(__file__).resolve().parents[3] / 'device' / 'ota_updater.py'
+    spec = importlib.util.spec_from_file_location('ota_updater_mod', updater_path)
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    # Chan URL ngoai server goc
+    assert mod._resolve_same_origin_url('http://127.0.0.1:8000', '/api/device/model/1.0.0/download') == (
+        'http://127.0.0.1:8000/api/device/model/1.0.0/download'
+    )
+    try:
+        mod._resolve_same_origin_url('http://127.0.0.1:8000', 'http://evil.example/api/device/model/1.0.0/download')
+        raise AssertionError('Expected RuntimeError for cross-origin URL')
+    except RuntimeError:
+        pass
+
+    # Chan version doc hai
+    try:
+        mod.validate_version('../etc')
+        raise AssertionError('Expected RuntimeError for malicious version')
+    except RuntimeError:
+        pass
+
+    # safe_extract_tar_gz chan tep thua va rollback khong ghi de previous
+    payload = b'weights'
+    manifest = json.dumps(
+        {'schema_version': 1, 'version': '1.0.0', 'files': {'a.stub': hashlib.sha256(payload).hexdigest()}}
+    ).encode('utf-8')
+    bad_tar_path = tmp_path / 'bad.tar.gz'
+    bad_tar_path.write_bytes(
+        _build_custom_tar([('manifest.json', manifest), ('a.stub', payload), ('extra.txt', b'1')])
+    )
+    try:
+        mod.safe_extract_tar_gz(bad_tar_path, tmp_path / 'out')
+        raise AssertionError('Expected RuntimeError for undeclared file')
+    except RuntimeError:
+        pass
+
+    # rollback_release giu nguyen previous
+    models_dir = tmp_path / 'models'
+    v1 = models_dir / 'releases' / 'v1.0.0'
+    v2 = models_dir / 'releases' / 'v2.0.0'
+    v1.mkdir(parents=True)
+    v2.mkdir(parents=True)
+    mod.switch_release(models_dir, v1)
+    old = mod.switch_release(models_dir, v2)
+    assert old is not None
+    mod.rollback_release(models_dir, old)
+    assert (models_dir / 'current.txt').read_text(encoding='utf-8').strip() == '1.0.0'
+    assert (models_dir / 'previous.txt').read_text(encoding='utf-8').strip() == '1.0.0'

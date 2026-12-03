@@ -12,35 +12,135 @@ Vi du chay mot chu ky (dung cho systemd timer hoac test tren PC):
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tarfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path, PurePosixPath
 
+if os.name != 'nt':
+    import fcntl
+else:
+    import msvcrt
+
 SCRIPT_DIR = Path(__file__).resolve().parent
 SELF_TEST_SCRIPT = SCRIPT_DIR / 'self_test.py'
+
+VERSION_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$')
+CHUNK_BYTES = 1024 * 1024
+MAX_BUNDLE_BYTES = 500 * 1024 * 1024
+MAX_MANIFEST_BYTES = 1 * 1024 * 1024
+MAX_EXTRACTED_BYTES = 2 * 1024 * 1024 * 1024
 
 
 def sha256_file(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open('rb') as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b''):
+        for chunk in iter(lambda: handle.read(CHUNK_BYTES), b''):
             digest.update(chunk)
     return digest.hexdigest()
 
 
+def validate_version(raw_version: object) -> str:
+    version = str(raw_version or '').strip()
+    if not VERSION_RE.match(version):
+        raise RuntimeError(f'Phien ban model khong hop le: {version!r}')
+    return version
+
+
+def _ensure_within(root: Path, candidate: Path, label: str) -> Path:
+    resolved_root = root.resolve()
+    resolved_candidate = candidate.resolve()
+    if resolved_candidate != resolved_root and resolved_root not in resolved_candidate.parents:
+        raise RuntimeError(f'Duong dan {label} vuot ra ngoai thu muc cho phep: {candidate}')
+    return resolved_candidate
+
+
+def _normalize_tar_member_name(raw_name: str, *, allow_empty_dir: bool = False) -> str:
+    if not raw_name or raw_name.startswith('/') or '\\' in raw_name or ':' in raw_name:
+        raise RuntimeError(f'Duong dan khong an toan trong goi: {raw_name}')
+    raw_pure = PurePosixPath(raw_name)
+    if raw_pure.is_absolute() or '..' in raw_pure.parts:
+        raise RuntimeError(f'Duong dan khong an toan trong goi: {raw_name}')
+
+    cleaned = raw_name
+    while cleaned.startswith('./'):
+        cleaned = cleaned[2:]
+    cleaned = cleaned.rstrip('/') if allow_empty_dir else cleaned
+    if cleaned in ('', '.'):
+        if allow_empty_dir:
+            return ''
+        raise RuntimeError(f'Duong dan khong an toan trong goi: {raw_name}')
+
+    pure = PurePosixPath(cleaned)
+    if pure.is_absolute() or '..' in pure.parts or any(part in ('', '.') for part in pure.parts):
+        raise RuntimeError(f'Duong dan khong an toan trong goi: {raw_name}')
+    return pure.as_posix()
+
+
+def _resolve_same_origin_url(server_url: str, path_or_url: str) -> str:
+    base = urllib.parse.urlparse(server_url)
+    parsed = urllib.parse.urlparse(path_or_url)
+    if parsed.scheme or parsed.netloc:
+        if (parsed.scheme.lower(), parsed.netloc.lower()) != (base.scheme.lower(), base.netloc.lower()):
+            raise RuntimeError(f'Tu choi URL ngoai may chu goc: {path_or_url}')
+        if not parsed.path.startswith('/api/'):
+            raise RuntimeError(f'Duong dan tai ve khong hop le: {path_or_url}')
+        return path_or_url
+    if not path_or_url.startswith('/api/'):
+        raise RuntimeError(f'Duong dan tai ve khong hop le: {path_or_url}')
+    return f'{server_url}{path_or_url}'
+
+
+class _SameOriginRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def __init__(self, expected_scheme: str, expected_netloc: str) -> None:
+        super().__init__()
+        self._expected_scheme = expected_scheme.lower()
+        self._expected_netloc = expected_netloc.lower()
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        target = urllib.parse.urlparse(newurl)
+        if (target.scheme.lower(), target.netloc.lower()) != (
+            self._expected_scheme,
+            self._expected_netloc,
+        ):
+            raise urllib.error.HTTPError(
+                newurl,
+                code,
+                'Tu choi chuyen huong sang may chu khac de bao ve X-API-Key',
+                headers,
+                fp,
+            )
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
 class OtaClient:
-    def __init__(self, server_url: str, api_key: str, timeout: float = 30.0) -> None:
+    def __init__(
+        self,
+        server_url: str,
+        api_key: str,
+        timeout: float = 30.0,
+        max_bundle_bytes: int = MAX_BUNDLE_BYTES,
+    ) -> None:
         self.server_url = server_url.rstrip('/')
+        parsed = urllib.parse.urlparse(self.server_url)
+        if parsed.scheme not in ('http', 'https') or not parsed.netloc:
+            raise ValueError(f'URL may chu khong hop le: {server_url}')
         self.api_key = api_key
         self.timeout = timeout
+        self.max_bundle_bytes = max_bundle_bytes
+        self._opener = urllib.request.build_opener(
+            _SameOriginRedirectHandler(parsed.scheme, parsed.netloc)
+        )
 
     def _headers(self, extra: dict[str, str] | None = None) -> dict[str, str]:
         headers = {'X-API-Key': self.api_key}
@@ -55,20 +155,32 @@ class OtaClient:
             method='GET',
         )
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
-                return json.loads(resp.read().decode('utf-8'))
+            with self._opener.open(req, timeout=self.timeout) as resp:
+                return json.loads(resp.read(MAX_MANIFEST_BYTES * 2).decode('utf-8'))
         except urllib.error.HTTPError as error:
             if error.code == 404:
                 return None
             raise
 
     def download_bundle(self, download_url: str, destination: Path) -> None:
-        url = download_url if download_url.startswith('http') else f'{self.server_url}{download_url}'
+        url = _resolve_same_origin_url(self.server_url, download_url)
         req = urllib.request.Request(url, headers=self._headers(), method='GET')
         destination.parent.mkdir(parents=True, exist_ok=True)
-        with urllib.request.urlopen(req, timeout=max(self.timeout, 120.0)) as resp:
-            with destination.open('wb') as handle:
-                shutil.copyfileobj(resp, handle)
+        total = 0
+        try:
+            with self._opener.open(req, timeout=max(self.timeout, 120.0)) as resp:
+                with destination.open('wb') as handle:
+                    while True:
+                        chunk = resp.read(CHUNK_BYTES)
+                        if not chunk:
+                            break
+                        total += len(chunk)
+                        if total > self.max_bundle_bytes:
+                            raise RuntimeError('Goi tai ve vuot qua dung luong toi da cho phep')
+                        handle.write(chunk)
+        except Exception:
+            destination.unlink(missing_ok=True)
+            raise
 
     def report(
         self,
@@ -93,32 +205,147 @@ class OtaClient:
             method='POST',
         )
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout):
+            with self._opener.open(req, timeout=self.timeout):
                 pass
         except Exception as error:  # noqa: BLE001
             print(f'[OTA] Khong gui duoc bao cao ({state}): {error}', file=sys.stderr)
 
 
-def safe_extract_tar_gz(archive_path: Path, destination: Path) -> None:
-    if destination.exists():
-        shutil.rmtree(destination)
-    destination.mkdir(parents=True, exist_ok=True)
+def safe_extract_tar_gz(
+    archive_path: Path,
+    destination: Path,
+    *,
+    max_extracted_bytes: int = MAX_EXTRACTED_BYTES,
+) -> None:
+    tmp_dir = destination.with_name(f'.{destination.name}.extracting')
+    if tmp_dir.exists():
+        shutil.rmtree(tmp_dir)
+    tmp_dir.mkdir(parents=True, exist_ok=True)
 
-    with tarfile.open(archive_path, 'r:gz') as archive:
-        for member in archive.getmembers():
-            normalized = member.name.lstrip('./')
-            pure = PurePosixPath(normalized)
-            if not normalized or normalized.startswith('/') or '..' in pure.parts:
-                raise RuntimeError(f'Duong dan khong an toan trong goi: {member.name}')
-            if member.issym() or member.islnk():
-                raise RuntimeError(f'Khong chap nhan symlink trong goi: {member.name}')
-            if member.isfile():
-                target = destination / Path(*pure.parts)
+    try:
+        with tarfile.open(archive_path, 'r:gz') as archive:
+            file_members: dict[str, tarfile.TarInfo] = {}
+            for member in archive.getmembers():
+                if member.issym() or member.islnk():
+                    raise RuntimeError(f'Khong chap nhan symlink/hardlink trong goi: {member.name}')
+                if member.isdev() or member.isfifo():
+                    raise RuntimeError(f'Khong chap nhan tep dac biet trong goi: {member.name}')
+                if member.isdir():
+                    _normalize_tar_member_name(member.name, allow_empty_dir=True)
+                    continue
+                if not member.isfile():
+                    raise RuntimeError(f'Muc khong hop le trong goi: {member.name}')
+                normalized = _normalize_tar_member_name(member.name)
+                if normalized in file_members:
+                    raise RuntimeError(f'Goi chua tep trung ten: {normalized}')
+                file_members[normalized] = member
+
+            manifest_member = file_members.get('manifest.json')
+            if manifest_member is None:
+                raise RuntimeError('Goi model thieu manifest.json')
+            if manifest_member.size > MAX_MANIFEST_BYTES:
+                raise RuntimeError('manifest.json vuot qua dung luong cho phep')
+            manifest_stream = archive.extractfile(manifest_member)
+            if manifest_stream is None:
+                raise RuntimeError('Khong doc duoc manifest.json')
+            manifest_raw = manifest_stream.read(MAX_MANIFEST_BYTES + 1)
+            if len(manifest_raw) > MAX_MANIFEST_BYTES:
+                raise RuntimeError('manifest.json vuot qua dung luong cho phep')
+            manifest = json.loads(manifest_raw.decode('utf-8'))
+            declared = manifest.get('files')
+            if not isinstance(declared, dict) or not declared:
+                raise RuntimeError('manifest.json thieu danh sach files hop le')
+
+            allowed_names = {'manifest.json'}
+            for rel_name in declared:
+                if not isinstance(rel_name, str):
+                    raise RuntimeError('Ten tep trong manifest.json khong hop le')
+                norm_rel = _normalize_tar_member_name(rel_name)
+                if norm_rel != rel_name or norm_rel == 'manifest.json':
+                    raise RuntimeError(f'Ten tep khong hop le trong manifest.json: {rel_name}')
+                allowed_names.add(norm_rel)
+
+            extra = sorted(set(file_members) - allowed_names)
+            if extra:
+                raise RuntimeError(f'Goi chua tep khong khai bao trong manifest.json: {", ".join(extra[:5])}')
+
+            total_written = 0
+            for normalized, member in file_members.items():
+                pure = PurePosixPath(normalized)
+                target = tmp_dir / Path(*pure.parts)
+                _ensure_within(tmp_dir, target, f'tep giai nen {normalized}')
                 target.parent.mkdir(parents=True, exist_ok=True)
                 extracted = archive.extractfile(member)
-                if extracted is not None:
-                    with target.open('wb') as out:
-                        shutil.copyfileobj(extracted, out)
+                if extracted is None:
+                    raise RuntimeError(f'Khong doc duoc tep trong goi: {normalized}')
+                with target.open('wb') as out:
+                    while True:
+                        chunk = extracted.read(CHUNK_BYTES)
+                        if not chunk:
+                            break
+                        total_written += len(chunk)
+                        if total_written > max_extracted_bytes:
+                            raise RuntimeError('Dung luong giai nen vuot qua gioi han cho phep')
+                        out.write(chunk)
+
+        if destination.exists():
+            shutil.rmtree(destination)
+        os.replace(tmp_dir, destination)
+    except Exception:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+        raise
+
+
+def _atomic_write_text(path: Path, text: str) -> None:
+    tmp = path.with_name(f'.{path.name}.tmp')
+    tmp.write_text(text, encoding='utf-8')
+    os.replace(tmp, path)
+
+
+@contextmanager
+def _acquire_updater_lock(models_dir: Path):
+    """Dam bao tai mot thoi diem chi co 1 tien trinh ota_updater chay tren models_dir."""
+    lock_path = models_dir / '.ota.lock'
+    handle = lock_path.open('a+b')
+    try:
+        if os.name != 'nt':
+            try:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                yield False
+                return
+        else:
+            try:
+                handle.seek(0)
+                if handle.tell() == 0 and lock_path.stat().st_size == 0:
+                    handle.write(b'0')
+                    handle.flush()
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            except OSError:
+                yield False
+                return
+        try:
+            yield True
+        finally:
+            if os.name != 'nt':
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+            else:
+                try:
+                    handle.seek(0)
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+                except OSError:
+                    pass
+    finally:
+        handle.close()
+
+
+def _is_batch_running(batch_lock_file: Path | None) -> bool:
+    if batch_lock_file is None:
+        return False
+    if batch_lock_file.exists():
+        return True
+    return False
 
 
 def read_current_version(models_dir: Path) -> str | None:
@@ -151,7 +378,7 @@ def _atomic_point_symlink(link_path: Path, target_dir: Path) -> None:
                 shutil.rmtree(link_path)
         link_path.symlink_to(target_dir, target_is_directory=True)
     except OSError:
-        link_path.with_suffix('.txt').write_text(target_dir.name.removeprefix('v'), encoding='utf-8')
+        _atomic_write_text(link_path.with_suffix('.txt'), target_dir.name.removeprefix('v'))
 
 
 def switch_release(models_dir: Path, new_release_dir: Path) -> Path | None:
@@ -164,14 +391,22 @@ def switch_release(models_dir: Path, new_release_dir: Path) -> Path | None:
         _atomic_point_symlink(previous_link, old_target)
     elif (models_dir / 'current.txt').is_file():
         old_ver = (models_dir / 'current.txt').read_text(encoding='utf-8').strip()
-        candidate = models_dir / 'releases' / f'v{old_ver}'
-        if candidate.is_dir():
-            old_target = candidate
-            (models_dir / 'previous.txt').write_text(old_ver, encoding='utf-8')
+        if VERSION_RE.match(old_ver):
+            candidate = models_dir / 'releases' / f'v{old_ver}'
+            if candidate.is_dir():
+                old_target = candidate
+                _atomic_write_text(models_dir / 'previous.txt', old_ver)
 
     _atomic_point_symlink(current_link, new_release_dir)
-    (models_dir / 'current.txt').write_text(new_release_dir.name.removeprefix('v'), encoding='utf-8')
+    _atomic_write_text(models_dir / 'current.txt', new_release_dir.name.removeprefix('v'))
     return old_target
+
+
+def rollback_release(models_dir: Path, old_target: Path) -> None:
+    """Khoi phuc current ve old_target ma khong ghi de previous bang ban vua loi."""
+    current_link = models_dir / 'current'
+    _atomic_point_symlink(current_link, old_target)
+    _atomic_write_text(models_dir / 'current.txt', old_target.name.removeprefix('v'))
 
 
 def restart_and_check_service(service_name: str, wait_seconds: float) -> tuple[bool, str]:
@@ -201,13 +436,24 @@ def prune_old_releases(models_dir: Path, keep: int, protected: set[Path]) -> Non
     if not releases_dir.is_dir():
         return
     dirs = sorted(
-        [item for item in releases_dir.iterdir() if item.is_dir()],
+        [item for item in releases_dir.iterdir() if item.is_dir() and not item.name.startswith('.')],
         key=lambda p: p.stat().st_mtime,
         reverse=True,
     )
     for old_dir in dirs[keep:]:
         if old_dir.resolve() not in protected:
             shutil.rmtree(old_dir, ignore_errors=True)
+
+
+def _run_self_test(release_dir: Path) -> None:
+    test_proc = subprocess.run(
+        [sys.executable, str(SELF_TEST_SCRIPT), '--model-dir', str(release_dir)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if test_proc.returncode != 0:
+        raise RuntimeError(test_proc.stderr.strip() or test_proc.stdout.strip() or 'Self-test that bai')
 
 
 def run_once(
@@ -221,6 +467,31 @@ def run_once(
     keep_releases: int,
 ) -> int:
     models_dir.mkdir(parents=True, exist_ok=True)
+    with _acquire_updater_lock(models_dir) as acquired:
+        if not acquired:
+            print('[OTA] Mot tien trinh cap nhat khac dang chay; bo qua chu ky nay.')
+            return 0
+        return _run_once_locked(
+            client=client,
+            models_dir=models_dir,
+            batch_lock_file=batch_lock_file,
+            service_name=service_name,
+            use_systemd=use_systemd,
+            health_wait_seconds=health_wait_seconds,
+            keep_releases=keep_releases,
+        )
+
+
+def _run_once_locked(
+    *,
+    client: OtaClient,
+    models_dir: Path,
+    batch_lock_file: Path | None,
+    service_name: str,
+    use_systemd: bool,
+    health_wait_seconds: float,
+    keep_releases: int,
+) -> int:
     staging_dir = models_dir / 'staging'
     releases_dir = models_dir / 'releases'
     releases_dir.mkdir(parents=True, exist_ok=True)
@@ -231,72 +502,107 @@ def run_once(
         print('[OTA] Chua co phien ban nao duoc xuat ban tren server.')
         return 0
 
-    target_version = str(latest['version'])
+    target_version = validate_version(latest.get('version'))
+    expected_sha = str(latest.get('sha256', '')).strip().lower()
     if current_version == target_version:
         print(f'[OTA] Dang chay ban moi nhat v{current_version}.')
         return 0
 
-    print(f'[OTA] Phat hien ban moi: v{target_version} (hien tai: {current_version or "chua co"})')
-    client.report(state='downloading', current_version=current_version, target_version=target_version)
+    new_release_dir = releases_dir / f'v{target_version}'
+    _ensure_within(releases_dir, new_release_dir, 'thu muc release')
+    verified_marker = staging_dir / f'v{target_version}.verified'
 
-    bundle_path = staging_dir / f'pill-model-v{target_version}.tar.gz'
-    try:
-        client.download_bundle(latest['download_url'], bundle_path)
-        actual_sha = sha256_file(bundle_path)
-        if actual_sha != str(latest['sha256']).lower():
-            raise RuntimeError(f'Sai SHA-256 goi tai ve: {actual_sha} != {latest["sha256"]}')
+    already_verified = False
+    if new_release_dir.is_dir() and verified_marker.is_file():
+        if verified_marker.read_text(encoding='utf-8').strip().lower() == expected_sha:
+            try:
+                _run_self_test(new_release_dir)
+                already_verified = True
+                print(f'[OTA] Tai su dung ban v{target_version} da tai va kiem tra truoc do.')
+            except Exception:  # noqa: BLE001
+                already_verified = False
 
-        client.report(state='verifying', current_version=current_version, target_version=target_version)
-        new_release_dir = releases_dir / f'v{target_version}'
-        safe_extract_tar_gz(bundle_path, new_release_dir)
+    if not already_verified:
+        print(f'[OTA] Phat hien ban moi: v{target_version} (hien tai: {current_version or "chua co"})')
+        client.report(state='downloading', current_version=current_version, target_version=target_version)
 
-        test_proc = subprocess.run(
-            [sys.executable, str(SELF_TEST_SCRIPT), '--model-dir', str(new_release_dir)],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if test_proc.returncode != 0:
+        bundle_path = staging_dir / f'pill-model-v{target_version}.tar.gz'
+        _ensure_within(staging_dir, bundle_path, 'tep goi tai ve')
+        try:
+            client.download_bundle(str(latest['download_url']), bundle_path)
+            actual_sha = sha256_file(bundle_path)
+            if actual_sha != expected_sha:
+                raise RuntimeError(f'Sai SHA-256 goi tai ve: {actual_sha} != {expected_sha}')
+
+            client.report(state='verifying', current_version=current_version, target_version=target_version)
+            safe_extract_tar_gz(bundle_path, new_release_dir)
+            _run_self_test(new_release_dir)
+            bundle_path.unlink(missing_ok=True)
+            staging_dir.mkdir(parents=True, exist_ok=True)
+            _atomic_write_text(verified_marker, expected_sha)
+        except Exception as error:  # noqa: BLE001
             shutil.rmtree(new_release_dir, ignore_errors=True)
-            raise RuntimeError(test_proc.stderr.strip() or test_proc.stdout.strip() or 'Self-test that bai')
-    except Exception as error:  # noqa: BLE001
-        shutil.rmtree(staging_dir, ignore_errors=True)
-        print(f'[OTA] Loi tai/kiem tra v{target_version}: {error}', file=sys.stderr)
-        client.report(
-            state='failed',
-            current_version=current_version,
-            target_version=target_version,
-            last_error=str(error),
-        )
-        return 1
+            shutil.rmtree(staging_dir, ignore_errors=True)
+            print(f'[OTA] Loi tai/kiem tra v{target_version}: {error}', file=sys.stderr)
+            client.report(
+                state='failed',
+                current_version=current_version,
+                target_version=target_version,
+                last_error=str(error),
+            )
+            return 1
 
     # Idle gate: khong doi model giua luc me dem dang chay.
-    if batch_lock_file is not None and batch_lock_file.exists():
+    if _is_batch_running(batch_lock_file):
         print(f'[OTA] May dang chay me ({batch_lock_file} ton tai). Hoan chuyen ban v{target_version}.')
+        client.report(state='idle', current_version=current_version, target_version=target_version)
         return 0
 
-    old_target = switch_release(models_dir, new_release_dir)
-    if use_systemd:
-        ok, err_msg = restart_and_check_service(service_name, health_wait_seconds)
-        if not ok:
-            print(f'[OTA] Service loi sau khi doi sang v{target_version}: {err_msg}', file=sys.stderr)
-            if old_target is not None and old_target.is_dir():
-                switch_release(models_dir, old_target)
-                subprocess.run(['systemctl', 'restart', service_name], check=False)
-                client.report(
-                    state='rolled_back',
-                    current_version=current_version,
-                    target_version=target_version,
-                    last_error=err_msg,
-                )
-            else:
-                client.report(
-                    state='failed',
-                    current_version=current_version,
-                    target_version=target_version,
-                    last_error=err_msg,
-                )
-            return 1
+    # Kiem tra lai sat thoi diem chuyen de giam cua so TOCTOU (va giu khoa dong bo neu co).
+    gate_handle = None
+    try:
+        if batch_lock_file is not None and os.name != 'nt' and batch_lock_file.parent.is_dir():
+            gate_path = batch_lock_file.with_name(f'{batch_lock_file.name}.ota-gate')
+            gate_handle = gate_path.open('a+b')
+            try:
+                fcntl.flock(gate_handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                print(f'[OTA] May dang giu khoa me dem. Hoan chuyen ban v{target_version}.')
+                client.report(state='idle', current_version=current_version, target_version=target_version)
+                return 0
+            if _is_batch_running(batch_lock_file):
+                print(f'[OTA] May vua bat dau me dem. Hoan chuyen ban v{target_version}.')
+                client.report(state='idle', current_version=current_version, target_version=target_version)
+                return 0
+
+        old_target = switch_release(models_dir, new_release_dir)
+        if use_systemd:
+            ok, err_msg = restart_and_check_service(service_name, health_wait_seconds)
+            if not ok:
+                print(f'[OTA] Service loi sau khi doi sang v{target_version}: {err_msg}', file=sys.stderr)
+                if old_target is not None and old_target.is_dir():
+                    rollback_release(models_dir, old_target)
+                    subprocess.run(['systemctl', 'restart', service_name], check=False)
+                    client.report(
+                        state='rolled_back',
+                        current_version=current_version,
+                        target_version=target_version,
+                        last_error=err_msg,
+                    )
+                else:
+                    client.report(
+                        state='failed',
+                        current_version=current_version,
+                        target_version=target_version,
+                        last_error=err_msg,
+                    )
+                return 1
+    finally:
+        if gate_handle is not None:
+            try:
+                fcntl.flock(gate_handle.fileno(), fcntl.LOCK_UN)
+            finally:
+                gate_handle.close()
 
     shutil.rmtree(staging_dir, ignore_errors=True)
     protected = {new_release_dir.resolve()}

@@ -53,11 +53,17 @@ export function ModelReleasesPage() {
     setDevices(devList)
   }
 
+  const isAdmin = can('admin')
+
   useEffect(() => {
+    if (!isAdmin) {
+      setLoading(false)
+      return
+    }
     reload()
       .catch((err: Error) => setError(err.message))
       .finally(() => setLoading(false))
-  }, [])
+  }, [isAdmin])
 
   async function upload() {
     if (!file) return

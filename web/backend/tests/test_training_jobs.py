@@ -123,3 +123,62 @@ def test_training_job_end_to_end_with_trainer_role_and_ownership(client, tmp_pat
     assert releases[0]['version'] == '2.0.0'
     assert releases[0]['status'] == 'draft'
     assert releases[0]['uploaded_by_username'] == 'gpu-worker-1'
+
+
+def test_training_job_prevents_duplicate_active_version_and_supports_admin_cancel(
+    client, tmp_path, monkeypatch
+):
+    from app.config import get_settings
+
+    settings = get_settings()
+    monkeypatch.setattr(settings, 'target_images_dir', tmp_path / 'target-images')
+    monkeypatch.setattr(settings, 'model_releases_dir', tmp_path / 'releases')
+
+    admin_hdrs = auth_headers(client, 'train-admin-2', 'admin')
+    _, trainer_key = make_user(client, 'gpu-worker-cancel', 'trainer')
+    worker_hdrs = {'X-API-Key': trainer_key}
+
+    up = client.post(
+        '/api/targets/with-images',
+        headers=admin_hdrs,
+        data={'code': 'MC-DUP', 'name': 'Viên test'},
+        files=[
+            ('images', ('a.png', FAKE_PNG, 'image/png')),
+            ('images', ('b.png', FAKE_PNG, 'image/png')),
+        ],
+    )
+    assert up.status_code == 201
+
+    job1 = client.post('/api/training-jobs', headers=admin_hdrs, json={'target_version': '2.1.0'})
+    assert job1.status_code == 201
+    job1_id = job1.json()['id']
+
+    # Tao trung job dang pending cho cung phien ban -> 409
+    dup_pending = client.post('/api/training-jobs', headers=admin_hdrs, json={'target_version': '2.1.0'})
+    assert dup_pending.status_code == 409
+
+    # Claim -> dang running, tao trung van bi chan 409
+    claim = client.post('/api/training-jobs/claim', headers=worker_hdrs)
+    assert claim.status_code == 200
+    dup_running = client.post('/api/training-jobs', headers=admin_hdrs, json={'target_version': '2.1.0'})
+    assert dup_running.status_code == 409
+
+    # Trainer khong duoc goi endpoint cancel cua admin -> 403
+    assert client.post(f'/api/training-jobs/{job1_id}/cancel', headers=worker_hdrs).status_code == 403
+
+    # Admin huy job bi ket RUNNING -> chuyen sang FAILED, trainer khong nop ket qua duoc nua
+    cancelled = client.post(f'/api/training-jobs/{job1_id}/cancel', headers=admin_hdrs)
+    assert cancelled.status_code == 200
+    assert cancelled.json()['status'] == 'failed'
+
+    bundle = _make_bundle('2.1.0')
+    late_complete = client.post(
+        f'/api/training-jobs/{job1_id}/complete',
+        headers=worker_hdrs,
+        files={'file': ('pill-model-v2.1.0.tar.gz', bundle, 'application/gzip')},
+    )
+    assert late_complete.status_code == 409
+
+    # Sau khi job cu da failed, admin co the tao lai job moi cho cung phien ban 2.1.0
+    job2 = client.post('/api/training-jobs', headers=admin_hdrs, json={'target_version': '2.1.0'})
+    assert job2.status_code == 201

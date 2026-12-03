@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 from starlette.background import BackgroundTask
 
 from app.api.deps import require_admin, require_trainer
-from app.api.model_releases import VERSION_RE, stream_and_verify_bundle
+from app.api.model_releases import VERSION_RE, _safe_manifest_notes, stream_and_verify_bundle
 from app.config import get_settings
 from app.db import get_session
 from app.models import (
@@ -96,6 +96,18 @@ def create_training_job(
             f'Phiên bản model "{version}" đã tồn tại trong danh sách phát hành',
         )
 
+    existing_active_job = session.scalar(
+        select(TrainingJob).where(
+            TrainingJob.target_version == version,
+            TrainingJob.status.in_((TrainingJobStatus.PENDING, TrainingJobStatus.RUNNING)),
+        )
+    )
+    if existing_active_job is not None:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            f'Đang có yêu cầu train chưa hoàn tất cho phiên bản "{version}"',
+        )
+
     minimum = get_settings().min_target_images
     image_count = session.scalar(select(func.count(TargetImage.id))) or 0
     if image_count < minimum:
@@ -111,8 +123,45 @@ def create_training_job(
         requested_by=admin.id,
     )
     session.add(job)
-    session.commit()
+    try:
+        session.commit()
+    except IntegrityError:
+        session.rollback()
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            f'Đang có yêu cầu train chưa hoàn tất cho phiên bản "{version}"',
+        ) from None
     session.refresh(job)
+    return _to_job_read(job)
+
+
+@router.post('/{job_id}/cancel', response_model=TrainingJobRead, dependencies=[Depends(require_admin)])
+def cancel_training_job(
+    job_id: int,
+    session: Session = Depends(get_session),
+) -> TrainingJobRead:
+    """Cho phep admin huy mot job dang PENDING hoac bi ket RUNNING (vd may GPU mat dien)."""
+    result = session.execute(
+        update(TrainingJob)
+        .where(
+            TrainingJob.id == job_id,
+            TrainingJob.status.in_((TrainingJobStatus.PENDING, TrainingJobStatus.RUNNING)),
+        )
+        .values(
+            status=TrainingJobStatus.FAILED,
+            log='Đã hủy bởi quản trị viên',
+            finished_at=utcnow(),
+        )
+    )
+    if result.rowcount != 1:
+        session.rollback()
+        existing = session.get(TrainingJob, job_id)
+        if existing is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, 'Không tìm thấy yêu cầu train')
+        raise HTTPException(status.HTTP_409_CONFLICT, 'Yêu cầu train đã kết thúc, không thể hủy')
+    session.commit()
+    job = session.get(TrainingJob, job_id)
+    assert job is not None
     return _to_job_read(job)
 
 
@@ -266,20 +315,43 @@ async def complete_training_job(
     destination = settings.model_releases_dir / stored_name
     os.replace(tmp_path, destination)
 
-    release = ModelRelease(
-        version=version,
-        status=ReleaseStatus.DRAFT,
-        filename=Path(file.filename or f'pill-model-v{version}.tar.gz').name[:255],
-        stored_name=stored_name,
-        sha256=bundle_sha256,
-        size_bytes=size_bytes,
-        manifest_json=json.dumps(manifest, ensure_ascii=False),
-        changelog=job.note or manifest.get('notes') or f'Tạo từ yêu cầu train #{job.id}',
-        uploaded_by=trainer.id,
-    )
-    session.add(release)
     try:
+        release = ModelRelease(
+            version=version,
+            status=ReleaseStatus.DRAFT,
+            filename=Path(file.filename or f'pill-model-v{version}.tar.gz').name[:255],
+            stored_name=stored_name,
+            sha256=bundle_sha256,
+            size_bytes=size_bytes,
+            manifest_json=json.dumps(manifest, ensure_ascii=False),
+            changelog=job.note or _safe_manifest_notes(manifest) or f'Tạo từ yêu cầu train #{job.id}',
+            uploaded_by=trainer.id,
+        )
+        session.add(release)
         session.flush()
+
+        result = session.execute(
+            update(TrainingJob)
+            .where(
+                TrainingJob.id == job_id,
+                TrainingJob.worker_user_id == trainer.id,
+                TrainingJob.status == TrainingJobStatus.RUNNING,
+            )
+            .values(
+                release_id=release.id,
+                status=TrainingJobStatus.DONE,
+                log=(log or '').strip() or f'Đã tải lên gói v{version} (bản nháp)',
+                finished_at=utcnow(),
+            )
+        )
+        if result.rowcount != 1:
+            session.rollback()
+            destination.unlink(missing_ok=True)
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                'Yêu cầu train không còn ở trạng thái đang chạy',
+            )
+        session.commit()
     except IntegrityError:
         session.rollback()
         destination.unlink(missing_ok=True)
@@ -287,14 +359,17 @@ async def complete_training_job(
             status.HTTP_409_CONFLICT,
             f'Phiên bản model "{version}" đã tồn tại',
         ) from None
+    except HTTPException:
+        raise
+    except Exception:
+        session.rollback()
+        destination.unlink(missing_ok=True)
+        raise
 
-    job.release_id = release.id
-    job.status = TrainingJobStatus.DONE
-    job.log = (log or '').strip() or f'Đã tải lên gói v{version} (bản nháp)'
-    job.finished_at = utcnow()
-    session.commit()
-    session.refresh(job)
-    return _to_job_read(job)
+    session.expire_all()
+    updated_job = session.get(TrainingJob, job_id)
+    assert updated_job is not None
+    return _to_job_read(updated_job)
 
 
 @router.post('/{job_id}/fail', response_model=TrainingJobRead)
@@ -304,10 +379,25 @@ def fail_training_job(
     trainer: User = Depends(require_trainer),
     session: Session = Depends(get_session),
 ) -> TrainingJobRead:
-    job = _require_owned_running_job(session, job_id, trainer)
-    job.status = TrainingJobStatus.FAILED
-    job.log = payload.log.strip()
-    job.finished_at = utcnow()
+    result = session.execute(
+        update(TrainingJob)
+        .where(
+            TrainingJob.id == job_id,
+            TrainingJob.worker_user_id == trainer.id,
+            TrainingJob.status == TrainingJobStatus.RUNNING,
+        )
+        .values(
+            status=TrainingJobStatus.FAILED,
+            log=payload.log.strip(),
+            finished_at=utcnow(),
+        )
+    )
+    if result.rowcount != 1:
+        session.rollback()
+        _require_owned_running_job(session, job_id, trainer)
+        raise HTTPException(status.HTTP_409_CONFLICT, 'Yêu cầu train không còn ở trạng thái đang chạy')
     session.commit()
-    session.refresh(job)
-    return _to_job_read(job)
+    session.expire_all()
+    updated_job = session.get(TrainingJob, job_id)
+    assert updated_job is not None
+    return _to_job_read(updated_job)

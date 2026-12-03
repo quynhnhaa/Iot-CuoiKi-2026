@@ -15,8 +15,11 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
 import sys
 from pathlib import Path
+
+VERSION_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$')
 
 
 def sha256_file(path: Path) -> str:
@@ -61,7 +64,7 @@ def _run_onnx_smoke_test(model_dir: Path, case: dict) -> None:
 
     session = ort.InferenceSession(str(model_path), providers=['CPUExecutionProvider'])
     input_name = session.get_inputs()[0].name
-    arr = np.load(input_path)
+    arr = np.load(input_path, allow_pickle=False)
     outputs = session.run(None, {input_name: arr})
     if not outputs:
         raise RuntimeError(f'Model {model_rel} khong tra ve dau ra nao')
@@ -89,15 +92,17 @@ def verify_model_dir(model_dir: Path) -> str:
 
     manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
     version = str(manifest.get('version', '')).strip()
-    if not version:
-        raise RuntimeError('manifest.json thieu truong version')
+    if not VERSION_RE.match(version):
+        raise RuntimeError('manifest.json thieu hoac sai dinh dang truong version')
 
     declared_files = manifest.get('files')
     if not isinstance(declared_files, dict) or not declared_files:
         raise RuntimeError('manifest.json khong co danh sach files hop le')
 
+    expected_resolved: set[Path] = {manifest_path.resolve()}
     for rel_name, expected_hash in declared_files.items():
         target = _resolve_safe(model_dir, rel_name)
+        expected_resolved.add(target)
         if not target.is_file():
             raise RuntimeError(f'Thieu tep {rel_name} trong goi model')
         expected = str(expected_hash).removeprefix('sha256:').strip().lower()
@@ -109,6 +114,11 @@ def verify_model_dir(model_dir: Path) -> str:
             json.loads(target.read_text(encoding='utf-8'))
         elif target.suffix == '.onnx':
             _try_load_onnx(target)
+
+    actual_files = {p.resolve() for p in model_dir.rglob('*') if p.is_file() or p.is_symlink()}
+    extra_files = sorted(str(p.relative_to(model_dir.resolve())) for p in (actual_files - expected_resolved))
+    if extra_files:
+        raise RuntimeError(f'Thu muc model chua tep khong khai bao trong manifest.json: {", ".join(extra_files[:5])}')
 
     smoke_tests = manifest.get('smoke_tests')
     if smoke_tests is not None:

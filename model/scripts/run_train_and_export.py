@@ -23,10 +23,13 @@ import argparse
 import csv
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 from pathlib import Path
+
+VERSION_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$')
 
 
 def prepare_dataset_csv(dataset_dir: Path) -> tuple[Path, list[dict], list[str]]:
@@ -39,11 +42,16 @@ def prepare_dataset_csv(dataset_dir: Path) -> tuple[Path, list[dict], list[str]]
     if not images:
         raise ValueError('dataset_manifest.json khong co anh nao de train')
 
+    root = dataset_dir.resolve()
     valid_rows: list[dict] = []
     targets_seen: list[str] = []
     for entry in images:
-        rel_file = entry.get('file', '')
+        rel_file = str(entry.get('file', '')).strip()
+        if not rel_file or rel_file.startswith('/') or '\\' in rel_file or ':' in rel_file:
+            raise ValueError(f'Duong dan anh khong an toan trong dataset_manifest.json: {rel_file!r}')
         img_path = (dataset_dir / rel_file).resolve()
+        if root not in img_path.parents:
+            raise ValueError(f'Duong dan anh vuot ra ngoai DATASET_DIR: {rel_file!r}')
         if not img_path.is_file():
             raise FileNotFoundError(f'Thieu anh mau: {img_path}')
         code = str(entry.get('target_code', '')).strip()
@@ -121,6 +129,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if not str(args.dataset_dir) or not str(args.export_dir) or not args.version:
         print('Can co DATASET_DIR, EXPORT_DIR va TARGET_VERSION (tu env hoac tham so CLI).', file=sys.stderr)
+        return 2
+    if not VERSION_RE.match(args.version.strip()):
+        print(f'TARGET_VERSION khong hop le: {args.version!r}', file=sys.stderr)
         return 2
 
     csv_path, rows, targets = prepare_dataset_csv(args.dataset_dir)

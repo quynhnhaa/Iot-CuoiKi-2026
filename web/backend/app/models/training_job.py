@@ -2,7 +2,7 @@
 from datetime import datetime
 from enum import Enum
 
-from sqlalchemy import ForeignKey, String, Text
+from sqlalchemy import ForeignKey, Index, String, Text, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base, utcnow
@@ -17,6 +17,15 @@ class TrainingJobStatus(str, Enum):
 
 class TrainingJob(Base):
     __tablename__ = 'training_jobs'
+    __table_args__ = (
+        Index(
+            'uq_training_jobs_active_version',
+            'target_version',
+            unique=True,
+            sqlite_where=text("status IN ('pending', 'running')"),
+            postgresql_where=text("status IN ('pending', 'running')"),
+        ),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     target_version: Mapped[str] = mapped_column(String(64))
