@@ -72,7 +72,7 @@ def collect_input_files(input_dir: Path) -> dict[str, Path]:
         if root not in resolved.parents:
             raise ValueError(f'Tep nam ngoai thu muc dau vao: {path}')
         rel = path.relative_to(input_dir).as_posix()
-        if rel in ('manifest.json', 'evaluation.json'):
+        if rel in ('manifest.json', 'evaluation.json', 'smoke_tests.json'):
             continue
         files[_validate_archive_relpath(rel)] = path
 
@@ -98,6 +98,27 @@ def build_demo_files(version: str, targets: list[str]) -> dict[str, bytes]:
     }
 
 
+def _validate_smoke_tests(smoke_tests: list[dict], available_files: set[str]) -> list[dict]:
+    if not isinstance(smoke_tests, list):
+        raise ValueError('smoke_tests phai la mang cac doi tuong JSON')
+    validated: list[dict] = []
+    for index, case in enumerate(smoke_tests):
+        if not isinstance(case, dict):
+            raise ValueError(f'Phan tu smoke_tests[{index}] phai la doi tuong JSON')
+        model_rel = str(case.get('model', '')).strip()
+        input_rel = str(case.get('input', '')).strip()
+        if not model_rel or not model_rel.lower().endswith('.onnx'):
+            raise ValueError(f'smoke_tests[{index}].model phai la tep .onnx hop le')
+        if not input_rel or not input_rel.lower().endswith('.npy'):
+            raise ValueError(f'smoke_tests[{index}].input phai la tep .npy hop le')
+        if model_rel not in available_files:
+            raise ValueError(f'smoke_tests[{index}] tro toi model khong co trong goi: {model_rel}')
+        if input_rel not in available_files:
+            raise ValueError(f'smoke_tests[{index}] tro toi input khong co trong goi: {input_rel}')
+        validated.append(case)
+    return validated
+
+
 def package_bundle(
     *,
     version: str,
@@ -109,6 +130,7 @@ def package_bundle(
     bundle_kind: str = 'production',
     deployment_scope: str = 'academic_experiment_only',
     evaluation: dict | None = None,
+    smoke_tests: list[dict] | None = None,
 ) -> dict:
     version = validate_version(version)
     if bundle_kind not in ('production', 'demo'):
@@ -125,6 +147,10 @@ def package_bundle(
         else:
             file_hashes[name] = sha256_bytes(content)
 
+    validated_smoke_tests: list[dict] | None = None
+    if bundle_kind != 'demo' and smoke_tests is not None:
+        validated_smoke_tests = _validate_smoke_tests(smoke_tests, set(normalized_files))
+
     manifest: dict[str, object] = {
         'schema_version': 1,
         'version': version,
@@ -137,6 +163,8 @@ def package_bundle(
         'files': file_hashes,
         'evaluation': None if bundle_kind == 'demo' else evaluation,
     }
+    if validated_smoke_tests is not None:
+        manifest['smoke_tests'] = validated_smoke_tests
     manifest_bytes = (json.dumps(manifest, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
 
     with tarfile.open(output_path, 'w:gz') as archive:
@@ -178,6 +206,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help='Duong dan evaluation.json sinh boi evaluate_recognition_bundle.py de nhung vao manifest.json',
     )
     parser.add_argument(
+        '--smoke-tests',
+        type=Path,
+        default=None,
+        help='Duong dan smoke_tests.json (mang cac ca smoke test ONNX + .npy de nhung vao manifest.json)',
+    )
+    parser.add_argument(
         '--demo',
         action='store_true',
         help='Tao goi demo nhe (khong can trong so that) de kiem thu luong OTA',
@@ -191,6 +225,7 @@ def main(argv: list[str] | None = None) -> int:
     targets = [item.strip() for item in args.targets.split(',') if item.strip()]
 
     evaluation: dict | None = None
+    smoke_tests: list[dict] | None = None
     if args.demo:
         bundle_kind = 'demo'
         files: dict[str, bytes | Path] = build_demo_files(version, targets)
@@ -202,6 +237,9 @@ def main(argv: list[str] | None = None) -> int:
         eval_path = args.eval_report or (args.input_dir / 'evaluation.json')
         if eval_path.is_file():
             evaluation = json.loads(eval_path.read_text(encoding='utf-8'))
+        smoke_path = args.smoke_tests or (args.input_dir / 'smoke_tests.json')
+        if smoke_path.is_file():
+            smoke_tests = json.loads(smoke_path.read_text(encoding='utf-8'))
 
     output_path = args.output or (DEFAULT_OUTPUT_DIR / f'pill-model-v{version}.tar.gz')
     result = package_bundle(
@@ -213,6 +251,7 @@ def main(argv: list[str] | None = None) -> int:
         min_agent_version=args.min_agent_version,
         bundle_kind=bundle_kind,
         evaluation=evaluation,
+        smoke_tests=smoke_tests,
     )
     print(f'Da dong goi thanh cong: {result["output_path"]}')
     print(f'Phien ban : {result["version"]}')

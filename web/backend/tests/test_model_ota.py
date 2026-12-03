@@ -8,7 +8,9 @@ from conftest import auth_headers, make_user
 
 def _make_bundle_bytes(version: str, *, corrupt_hash: bool = False) -> bytes:
     payload = f'demo-model-weights-{version}'.encode('utf-8')
+    sample_npy = b'fake-npy-tensor'
     digest = hashlib.sha256(payload).hexdigest()
+    sample_digest = hashlib.sha256(sample_npy).hexdigest()
     if corrupt_hash:
         digest = '0' * 64
     manifest = {
@@ -18,7 +20,15 @@ def _make_bundle_bytes(version: str, *, corrupt_hash: bool = False) -> bytes:
         'deployment_scope': 'academic_experiment_only',
         'supported_targets': ['MC-064'],
         'notes': f'Ghi chu {version}',
-        'files': {'recognition.onnx': digest},
+        'files': {'recognition.onnx': digest, 'smoke/sample.npy': sample_digest},
+        'smoke_tests': [
+            {
+                'model': 'recognition.onnx',
+                'input': 'smoke/sample.npy',
+                'expected_shape': [1, 1],
+                'expected_class_index': 0,
+            }
+        ],
         'evaluation': {
             'protocol_version': 'recognition_v1',
             'dataset_id': 'golden_eval_v1',
@@ -48,6 +58,10 @@ def _make_bundle_bytes(version: str, *, corrupt_hash: bool = False) -> bytes:
         w_info = tarfile.TarInfo('recognition.onnx')
         w_info.size = len(payload)
         archive.addfile(w_info, io.BytesIO(payload))
+
+        s_info = tarfile.TarInfo('smoke/sample.npy')
+        s_info.size = len(sample_npy)
+        archive.addfile(s_info, io.BytesIO(sample_npy))
     return buf.getvalue()
 
 

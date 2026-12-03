@@ -13,6 +13,7 @@ class TrainingJobStatus(str, Enum):
     RUNNING = 'running'
     DONE = 'done'
     FAILED = 'failed'
+    CANCELLED = 'cancelled'
 
 
 class TrainingJob(Base):

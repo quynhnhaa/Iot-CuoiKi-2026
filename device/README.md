@@ -32,19 +32,21 @@ Tài liệu này hướng dẫn quy trình **đóng gói → xuất bản trên 
 Sau khi train lại mô hình **Recognition (FGVC-PIM)** trên tập thuốc cũ + thuốc mới (giữ cố định trọng số **Detector** và **Defect** trong cùng thư mục xuất), chạy bước đánh giá để sinh `evaluation.json` rồi đóng gói `.tar.gz`:
 
 ```bash
-# 1. Đánh giá mô hình Recognition trên tập kiểm thử (gồm cả thuốc cũ và thuốc mới)
+# 1. Đánh giá mô hình Recognition trên tập kiểm thử CỐ ĐỊNH (tách khỏi tập train, gồm thuốc cũ + mới)
 #    và kiểm tra SHA-256 / tương thích Detector, Defect (và Verifier nếu có):
 python model/scripts/evaluate_recognition_bundle.py \
   --export-dir model/runs/export_v1 \
   --predictions model/runs/export_v1/eval_predictions.csv \
-  --dataset-id vaipe_plus_web_val \
+  --eval-dataset-manifest data/processed/vaipe/recognition/yolov7_rois/validation.csv \
+  --dataset-id vaipe_golden_val \
   --targets MC-064,MC-091
 
-# 2. Đóng gói kèm evaluation.json (tự động nhúng vào manifest.json):
+# 2. Đóng gói kèm evaluation.json và smoke_tests.json (ít nhất 1 ca ONNX + tệp .npy mẫu):
 python model/scripts/package_model_bundle.py \
   --version 1.0.0 \
   --input-dir model/runs/export_v1 \
   --eval-report model/runs/export_v1/evaluation.json \
+  --smoke-tests model/runs/export_v1/smoke_tests.json \
   --targets MC-064,MC-091 \
   --notes "Cập nhật mẫu thuốc mới"
 ```
@@ -66,8 +68,10 @@ Tệp đầu ra mặc định nằm tại `model/runs/bundles/pill-model-v1.0.0.
 3. Kiểm tra cột **Cổng chất lượng (Publish Quality Gate)** — nút **Xuất bản** chỉ mở khi gói đạt đủ điều kiện (có thể cấu hình ngưỡng qua `web/.env`):
    - Không phải gói `demo` (trừ khi bật `WEB_QUALITY_GATE_ALLOW_DEMO_PUBLISH=true` để test LAN cô lập).
    - Có báo cáo đánh giá Recognition trên cả lớp thuốc cũ & mới: `Accuracy >= 0.95`, `Macro F1 >= 0.95`, mọi `Per-class F1 >= 0.90`.
-   - Khi so sánh trên cùng tập kiểm thử (`dataset_fingerprint`) với bản đang chạy: `Macro F1` không tụt quá `0.5` điểm phần trăm (`WEB_QUALITY_GATE_MAX_MACRO_F1_DROP=0.005`); nếu khác tập kiểm thử sẽ hiện cảnh báo và không tính delta trực tiếp.
+   - Khi so sánh trên cùng tập kiểm thử cố định (`dataset_fingerprint`, tính từ `--eval-dataset-manifest` tách riêng khỏi tập train) với bản đang chạy: `Macro F1` không tụt quá `0.5` điểm phần trăm (`WEB_QUALITY_GATE_MAX_MACRO_F1_DROP=0.005`); nếu khác tập kiểm thử sẽ hiện cảnh báo và không tính delta trực tiếp.
+   - Có ít nhất 1 ca `smoke_tests` hợp lệ (`model` đuôi `.onnx` + `input` đuôi `.npy` có trong gói, cấu hình `WEB_QUALITY_GATE_REQUIRE_SMOKE_TESTS=true`) để `self_test.py` trên Raspberry Pi xác minh suy luận trước khi đổi symlink.
    - Mô hình cố định Detector/Defect khớp `SHA-256` & tương thích; nếu có Verifier thì phải khớp `SHA-256` với Recognition mới, khớp số lớp và có kết quả đánh giá sau cập nhật.
+   - **Giới hạn tin cậy hiện tại:** các chỉ số trong `manifest.evaluation` do máy GPU worker (`trainer`) tự khai báo — cổng hiện tại chặn hiệu quả sai sót trung thực và lỗi tương thích; việc đối chiếu/đánh giá độc lập phía server (chống số liệu bị giả mạo) là bước nâng cấp tiếp theo.
    - Bấm **Xuất bản** (phục vụ thử nghiệm đồ án — cơ chế khóa cấp phát thuốc thực tế trong `decision_simulator.py` vẫn giữ nguyên). Khi cần hạ cấp khẩn cấp về bản đã từng xuất bản (`archived`), bấm **Quay lại bản này** — cổng chất lượng chỉ chặn đường đi lên (`draft → published`), không chặn rollback về bản `archived` (chỉ kiểm tra toàn vẹn tệp & `SHA-256`).
 4. Vào mục **Tài khoản**, tạo riêng **2 tài khoản dùng `X-API-Key`** để giới hạn quyền tối thiểu:
    - Vai trò `Thiết bị (Pi)` (`machine`) cho Raspberry Pi (chỉ ghi sự kiện đếm & tải OTA).
@@ -143,12 +147,13 @@ python model/scripts/train_worker.py \
   --demo --once
 
 # 2. Chạy trên máy GPU qua mạng LAN (train Recognition + tự động evaluate để qua Quality Gate):
-#    Bắt buộc truyền một trong các cờ --eval-predictions, --eval-metrics-json hoặc --eval-cmd
-#    để run_train_and_export.py sinh EXPORT_DIR/evaluation.json nhúng vào manifest.json.
+#    Bắt buộc truyền cờ --eval-* (--eval-predictions / --eval-metrics-json / --eval-cmd),
+#    --eval-dataset-manifest (tập test cố định) và --smoke-tests (ONNX + .npy); nếu thiếu
+#    evaluation.json thì train_worker.py sẽ fail rõ ràng ngay lập tức thay vì nộp bản nháp chết.
 python model/scripts/train_worker.py \
   --server-url http://192.168.1.20:8000 \
   --api-key "<TRAINER_API_KEY>" \
-  --train-cmd "python model/scripts/run_train_and_export.py --weights-dir model/runs/exported_onnx --eval-predictions model/runs/exported_onnx/eval_predictions.csv --eval-dataset-id vaipe_plus_web_val"
+  --train-cmd "python model/scripts/run_train_and_export.py --weights-dir model/runs/exported_onnx --eval-predictions model/runs/exported_onnx/eval_predictions.csv --eval-dataset-manifest data/processed/vaipe/recognition/yolov7_rois/validation.csv --eval-dataset-id vaipe_golden_val --smoke-tests model/runs/exported_onnx/smoke_tests.json"
 ```
 
 4. Worker tự tải `dataset.zip`, huấn luyện Recognition, chạy đánh giá (`evaluation.json`), đóng gói `.tar.gz` và đẩy ngược về trang **Phiên bản AI** (trạng thái *Bản nháp*).

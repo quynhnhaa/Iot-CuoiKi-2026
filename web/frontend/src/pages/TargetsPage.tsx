@@ -12,6 +12,7 @@ const JOB_STATUS_BADGE: Record<TrainingJobStatus, { status: Status; label: strin
   running: { status: 'warning', label: 'Đang train' },
   done: { status: 'good', label: 'Hoàn thành' },
   failed: { status: 'critical', label: 'Lỗi' },
+  cancelled: { status: 'neutral', label: 'Đã hủy' },
 }
 
 function formatTime(iso: string | null): string {

@@ -300,8 +300,19 @@ def process_one_job(
             if proc.returncode != 0:
                 raise RuntimeError(proc.stderr.strip() or proc.stdout.strip() or f'Lenh train loi ({proc.returncode})')
             eval_json_path = export_dir / 'evaluation.json'
-            if eval_json_path.is_file():
-                evaluation_data = json.loads(eval_json_path.read_text(encoding='utf-8'))
+            if not eval_json_path.is_file():
+                raise RuntimeError(
+                    'Thieu evaluation.json trong EXPORT_DIR sau khi train (bundle_kind=production). '
+                    'Can truyen --eval-predictions, --eval-metrics-json hoac --eval-cmd cho '
+                    'run_train_and_export.py de sinh bao cao danh gia Recognition.'
+                )
+            evaluation_data = json.loads(eval_json_path.read_text(encoding='utf-8'))
+            smoke_tests_path = export_dir / 'smoke_tests.json'
+            smoke_tests_data = (
+                json.loads(smoke_tests_path.read_text(encoding='utf-8'))
+                if smoke_tests_path.is_file()
+                else None
+            )
             files = collect_input_files(export_dir)
             log_text = (proc.stdout.strip() or f'Train thanh cong v{version} tu {image_count} anh')[-1500:]
 
@@ -313,6 +324,7 @@ def process_one_job(
             notes=job.get('note') or log_text,
             bundle_kind=bundle_kind,
             evaluation=evaluation_data,
+            smoke_tests=smoke_tests_data if not demo else None,
         )
         print(f'[WORKER] Da dong goi {bundle_path} ({info["size_bytes"]} bytes, sha256={info["sha256"][:12]}...)')
         client.complete_job(str(job['complete_url']), bundle_path, log_text)

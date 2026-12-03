@@ -166,10 +166,21 @@ def test_training_job_prevents_duplicate_active_version_and_supports_admin_cance
     # Trainer khong duoc goi endpoint cancel cua admin -> 403
     assert client.post(f'/api/training-jobs/{job1_id}/cancel', headers=worker_hdrs).status_code == 403
 
-    # Admin huy job bi ket RUNNING -> chuyen sang FAILED, trainer khong nop ket qua duoc nua
+    # Gia lap worker da ghi log dang chay truoc khi admin huy
+    from app.models import TrainingJob
+
+    with client.session_factory() as session:
+        row = session.get(TrainingJob, job1_id)
+        assert row is not None
+        row.log = 'Epoch 5/20: macro_f1=0.91'
+        session.commit()
+
+    # Admin huy job bi ket RUNNING -> chuyen sang CANCELLED (tach biet FAILED) va giu nguyen log cu
     cancelled = client.post(f'/api/training-jobs/{job1_id}/cancel', headers=admin_hdrs)
     assert cancelled.status_code == 200
-    assert cancelled.json()['status'] == 'failed'
+    assert cancelled.json()['status'] == 'cancelled'
+    assert 'Epoch 5/20: macro_f1=0.91' in (cancelled.json()['log'] or '')
+    assert 'Đã hủy bởi quản trị viên' in (cancelled.json()['log'] or '')
 
     bundle = _make_bundle('2.1.0')
     late_complete = client.post(
@@ -179,6 +190,6 @@ def test_training_job_prevents_duplicate_active_version_and_supports_admin_cance
     )
     assert late_complete.status_code == 409
 
-    # Sau khi job cu da failed, admin co the tao lai job moi cho cung phien ban 2.1.0
+    # Sau khi job cu da cancelled, admin co the tao lai job moi cho cung phien ban 2.1.0
     job2 = client.post('/api/training-jobs', headers=admin_hdrs, json={'target_version': '2.1.0'})
     assert job2.status_code == 201

@@ -17,6 +17,8 @@ def _make_release_tar(
     evaluation: dict | None = None,
     extra_files: dict[str, bytes] | None = None,
     include_fixed: bool = True,
+    include_smoke_tests: bool = True,
+    smoke_tests_override: object = '__DEFAULT__',
 ) -> tuple[bytes, dict[str, str]]:
     files: dict[str, bytes] = {}
     if bundle_kind == 'demo':
@@ -32,6 +34,8 @@ def _make_release_tar(
         if include_fixed:
             files['detector.onnx'] = b'fixed-detector-weights'
             files['defect.onnx'] = b'fixed-defect-weights'
+        if include_smoke_tests:
+            files['smoke/sample.npy'] = b'fake-npy-input'
     if extra_files:
         files.update(extra_files)
 
@@ -50,7 +54,7 @@ def _make_release_tar(
         if evaluation['verifier'].get('source_recognition_sha256') == '__AUTO__':
             evaluation['verifier']['source_recognition_sha256'] = hashes.get('recognition.onnx')
 
-    manifest = {
+    manifest: dict = {
         'schema_version': 1,
         'version': version,
         'bundle_kind': bundle_kind,
@@ -59,6 +63,17 @@ def _make_release_tar(
         'files': hashes,
         'evaluation': evaluation,
     }
+    if smoke_tests_override != '__DEFAULT__':
+        manifest['smoke_tests'] = smoke_tests_override
+    elif bundle_kind == 'production' and include_smoke_tests:
+        manifest['smoke_tests'] = [
+            {
+                'model': 'recognition.onnx',
+                'input': 'smoke/sample.npy',
+                'expected_shape': [1, len(targets)],
+                'expected_class_index': 0,
+            }
+        ]
     manifest_bytes = json.dumps(manifest).encode('utf-8')
 
     buf = io.BytesIO()
@@ -459,3 +474,97 @@ def test_rollback_always_allowed_for_legacy_demo_or_stricter_thresholds_but_veri
         (releases_dir / v2_row.stored_name).write_bytes(b'corrupted-on-disk')
     corrupt_rb = client.post(f'/api/model-releases/{r_v2["id"]}/publish', headers=admin_hdrs)
     assert corrupt_rb.status_code == 409
+
+
+def test_smoke_tests_validation_self_test_strict_onnx_and_metrics_fingerprint(client, tmp_path, monkeypatch):
+    from app.config import get_settings
+
+    settings = get_settings()
+    monkeypatch.setattr(settings, 'model_releases_dir', tmp_path / 'releases')
+    admin_hdrs = auth_headers(client, 'qg-admin-smoke', 'admin')
+
+    # 1. Goi production thieu smoke_tests -> upload 201, publish 409 (khong con ma chet)
+    no_smoke_tar, _ = _make_release_tar('6.0.0', evaluation=_valid_eval(), include_smoke_tests=False)
+    r_no_smoke = _upload(client, admin_hdrs, '6.0.0', no_smoke_tar)
+    assert r_no_smoke.status_code == 201
+    assert r_no_smoke.json()['quality_gate']['publishable'] is False
+    assert any('smoke_tests' in reason for reason in r_no_smoke.json()['quality_gate']['reasons'])
+    assert client.post(f'/api/model-releases/{r_no_smoke.json()["id"]}/publish', headers=admin_hdrs).status_code == 409
+
+    # 2. smoke_tests sai dinh dang (tro vao .pt hoac thieu file) -> chan ngay 422 luc upload
+    bad_pt_smoke, _ = _make_release_tar(
+        '6.0.1',
+        evaluation=_valid_eval(),
+        extra_files={'recognition.pt': b'pt-bytes'},
+        smoke_tests_override=[{'model': 'recognition.pt', 'input': 'smoke/sample.npy'}],
+    )
+    assert _upload(client, admin_hdrs, '6.0.1', bad_pt_smoke).status_code == 422
+
+    bad_missing_input, _ = _make_release_tar(
+        '6.0.2',
+        evaluation=_valid_eval(),
+        smoke_tests_override=[{'model': 'recognition.onnx', 'input': 'smoke/does-not-exist.npy'}],
+    )
+    assert _upload(client, admin_hdrs, '6.0.2', bad_missing_input).status_code == 422
+
+    # 3. device/self_test.py khong duoc bo qua lang le model .pt trong smoke_tests
+    repo_root = Path(__file__).resolve().parents[3]
+    self_test_spec = importlib.util.spec_from_file_location('self_test_mod', repo_root / 'device' / 'self_test.py')
+    assert self_test_spec and self_test_spec.loader
+    self_test_mod = importlib.util.module_from_spec(self_test_spec)
+    self_test_spec.loader.exec_module(self_test_mod)
+
+    pt_dir = tmp_path / 'pt_model'
+    pt_dir.mkdir()
+    (pt_dir / 'rec.pt').write_bytes(b'pt')
+    (pt_dir / 'in.npy').write_bytes(b'npy')
+    try:
+        self_test_mod._run_onnx_smoke_test(pt_dir, {'model': 'rec.pt', 'input': 'in.npy'})
+        raise AssertionError('Expected RuntimeError for non-ONNX smoke test')
+    except RuntimeError as error:
+        assert '.onnx' in str(error)
+
+    # 4. evaluate_recognition_bundle.py khong bam chinh tep --metrics-json; yeu cau --eval-dataset-manifest
+    eval_spec = importlib.util.spec_from_file_location(
+        'eval_rec_fp_mod', repo_root / 'model' / 'scripts' / 'evaluate_recognition_bundle.py'
+    )
+    assert eval_spec and eval_spec.loader
+    eval_mod = importlib.util.module_from_spec(eval_spec)
+    eval_spec.loader.exec_module(eval_mod)
+
+    exp_dir = tmp_path / 'exp_fp'
+    exp_dir.mkdir()
+    (exp_dir / 'recognition.onnx').write_bytes(b'rec')
+    metrics_a = tmp_path / 'metrics_a.json'
+    metrics_b = tmp_path / 'metrics_b.json'
+    metrics_a.write_text(
+        json.dumps({'accuracy': 0.96, 'macro_f1': 0.96, 'per_class_f1': {'64': 0.96}, 'sample_count': 50}),
+        encoding='utf-8',
+    )
+    metrics_b.write_text(
+        json.dumps({'accuracy': 0.97, 'macro_f1': 0.97, 'per_class_f1': {'64': 0.97}, 'sample_count': 50}),
+        encoding='utf-8',
+    )
+    # Thieu --eval-dataset-manifest va thieu dataset_fingerprint -> ValueError
+    try:
+        eval_mod.build_evaluation_report(export_dir=exp_dir, dataset_id='val', metrics_json_path=metrics_a)
+        raise AssertionError('Expected ValueError when metrics-json lacks fixed dataset fingerprint')
+    except ValueError:
+        pass
+
+    # Cung --eval-dataset-manifest -> 2 file metrics khac nhau van cho CUNG 1 dataset_fingerprint
+    fixed_manifest = tmp_path / 'golden_val.csv'
+    fixed_manifest.write_text('image_id,class_id\nimg1,64\nimg2,64\n', encoding='utf-8')
+    rep_a = eval_mod.build_evaluation_report(
+        export_dir=exp_dir,
+        dataset_id='val',
+        metrics_json_path=metrics_a,
+        eval_dataset_manifest_path=fixed_manifest,
+    )
+    rep_b = eval_mod.build_evaluation_report(
+        export_dir=exp_dir,
+        dataset_id='val',
+        metrics_json_path=metrics_b,
+        eval_dataset_manifest_path=fixed_manifest,
+    )
+    assert rep_a['dataset_fingerprint'] == rep_b['dataset_fingerprint']

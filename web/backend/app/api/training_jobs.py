@@ -11,7 +11,7 @@ from uuid import uuid4
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile, status
 from fastapi.responses import FileResponse
-from sqlalchemy import func, select, update
+from sqlalchemy import case, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from starlette.background import BackgroundTask
@@ -140,7 +140,7 @@ def cancel_training_job(
     job_id: int,
     session: Session = Depends(get_session),
 ) -> TrainingJobRead:
-    """Cho phep admin huy mot job dang PENDING hoac bi ket RUNNING (vd may GPU mat dien)."""
+    """Cho phep admin huy mot job dang PENDING hoac bi ket RUNNING, giu nguyen log cu cua worker."""
     result = session.execute(
         update(TrainingJob)
         .where(
@@ -148,8 +148,12 @@ def cancel_training_job(
             TrainingJob.status.in_((TrainingJobStatus.PENDING, TrainingJobStatus.RUNNING)),
         )
         .values(
-            status=TrainingJobStatus.FAILED,
-            log='Đã hủy bởi quản trị viên',
+            status=TrainingJobStatus.CANCELLED,
+            log=case(
+                (TrainingJob.log.is_(None), 'Đã hủy bởi quản trị viên'),
+                (TrainingJob.log == '', 'Đã hủy bởi quản trị viên'),
+                else_=TrainingJob.log + '\n[Đã hủy bởi quản trị viên]',
+            ),
             finished_at=utcnow(),
         )
     )

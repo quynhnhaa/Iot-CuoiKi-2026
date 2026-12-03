@@ -292,7 +292,7 @@ export type DeviceOtaStatus = {
   updated_at: string | null
 }
 
-export type TrainingJobStatus = 'pending' | 'running' | 'done' | 'failed'
+export type TrainingJobStatus = 'pending' | 'running' | 'done' | 'failed' | 'cancelled'
 
 export type TrainingJob = {
   id: number
@@ -466,7 +466,13 @@ export const api = {
   rotateApiKey: (id: number) =>
     request<UserCreated>(`/users/${id}/rotate-api-key`, { method: 'POST' }),
 
-  listModelReleases: () => request<ModelRelease[]>('/model-releases'),
+  listModelReleases: (params?: { limit?: number; offset?: number }) => {
+    const query = new URLSearchParams()
+    if (params?.limit !== undefined) query.set('limit', String(params.limit))
+    if (params?.offset !== undefined) query.set('offset', String(params.offset))
+    const suffix = query.toString()
+    return request<ModelRelease[]>(`/model-releases${suffix ? `?${suffix}` : ''}`)
+  },
   uploadModelRelease: (file: File, changelog?: string) => {
     const form = new FormData()
     form.append('file', file)

@@ -63,9 +63,13 @@ function formatTime(iso: string | null): string {
   return new Date(iso).toLocaleString('vi-VN')
 }
 
+const PAGE_SIZE = 50
+
 export function ModelReleasesPage() {
   const { can } = useAuth()
   const [releases, setReleases] = useState<ModelRelease[]>([])
+  const [hasMore, setHasMore] = useState(false)
+  const [loadingMore, setLoadingMore] = useState(false)
   const [devices, setDevices] = useState<DeviceOtaStatus[]>([])
   const [file, setFile] = useState<File | null>(null)
   const [changelog, setChangelog] = useState('')
@@ -78,11 +82,29 @@ export function ModelReleasesPage() {
 
   async function reload() {
     const [relList, devList] = await Promise.all([
-      api.listModelReleases(),
+      api.listModelReleases({ limit: PAGE_SIZE, offset: 0 }),
       api.listDeviceOtaStatuses(),
     ])
     setReleases(relList)
+    setHasMore(relList.length === PAGE_SIZE)
     setDevices(devList)
+  }
+
+  async function loadMore() {
+    setLoadingMore(true)
+    setError(null)
+    try {
+      const nextPage = await api.listModelReleases({ limit: PAGE_SIZE, offset: releases.length })
+      setReleases((prev) => {
+        const seen = new Set(prev.map((item) => item.id))
+        return [...prev, ...nextPage.filter((item) => !seen.has(item.id))]
+      })
+      setHasMore(nextPage.length === PAGE_SIZE)
+    } catch (err) {
+      setError((err as Error).message)
+    } finally {
+      setLoadingMore(false)
+    }
   }
 
   const isAdmin = can('admin')
@@ -222,9 +244,7 @@ export function ModelReleasesPage() {
                       <td>
                         <Badge status={gateLook.status}>{gateLook.label}</Badge>
                         {gate.is_rollback && gate.publishable && (
-                          <div className="hint" style={{ marginTop: 4 }}>
-                            Cho phép rollback
-                          </div>
+                          <div className="hint gate-subnote">Cho phép rollback</div>
                         )}
                       </td>
                       <td className="nums">
@@ -280,23 +300,14 @@ export function ModelReleasesPage() {
                       <td className="cell-reason">
                         <div>{rel.changelog ?? '—'}</div>
                         {gate.reasons.length > 0 && (
-                          <ul
-                            style={{
-                              margin: '6px 0 0',
-                              paddingLeft: 18,
-                              color: 'var(--critical, #b91c1c)',
-                              fontSize: '0.85em',
-                            }}
-                          >
+                          <ul className="gate-reasons">
                             {gate.reasons.map((reason) => (
                               <li key={reason}>{reason}</li>
                             ))}
                           </ul>
                         )}
                         {extraWarnings.length > 0 && (
-                          <div className="hint" style={{ marginTop: 4 }}>
-                            {extraWarnings.join(' · ')}
-                          </div>
+                          <div className="hint gate-subnote">{extraWarnings.join(' · ')}</div>
                         )}
                       </td>
                       <td>
@@ -320,6 +331,17 @@ export function ModelReleasesPage() {
                 })}
               </tbody>
             </table>
+            {hasMore && (
+              <div className="table-footer">
+                <button
+                  className="btn secondary sm"
+                  onClick={() => void loadMore()}
+                  disabled={loadingMore || busy}
+                >
+                  {loadingMore ? 'Đang tải thêm…' : 'Xem thêm phiên bản cũ'}
+                </button>
+              </div>
+            )}
           </div>
         )}
       </section>
@@ -367,6 +389,17 @@ export function ModelReleasesPage() {
                 })}
               </tbody>
             </table>
+            {hasMore && (
+              <div className="table-footer">
+                <button
+                  className="btn secondary sm"
+                  onClick={() => void loadMore()}
+                  disabled={loadingMore || busy}
+                >
+                  {loadingMore ? 'Đang tải thêm…' : 'Xem thêm phiên bản cũ'}
+                </button>
+              </div>
+            )}
           </div>
         )}
       </section>

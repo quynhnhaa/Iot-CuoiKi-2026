@@ -74,6 +74,8 @@ class Settings(BaseSettings):
     quality_gate_max_unknown_far: float | None = None
     # Mac dinh chan xuat ban goi Demo; chi bat khi test LAN co lap.
     quality_gate_allow_demo_publish: bool = False
+    # Bat buoc goi production phai co it nhat 1 ca smoke_tests (.onnx + .npy) de Pi tu kiem thu suy luan.
+    quality_gate_require_smoke_tests: bool = True
 
     @property
     def cors_origin_list(self) -> list[str]:

@@ -8,6 +8,11 @@ Pham vi do an:
   du so lop va co danh gia xac minh sau cap nhat.
 - Phan biet ro Publish phuc vu thu nghiem do an voi viec cap phat thuoc thuc te
   (van bi khoa fail-closed boi decision_simulator.py).
+- Gioi han tin cay hien tai: cac chi so trong manifest.evaluation do GPU worker
+  (vai tro trainer) tu khai bao sau khi danh gia tren tap test co dinh. Cong hien
+  tai chan duoc sai sot trung thuc va thieu tuong thich; viec doi chieu/danh gia
+  doc lap phia server (chong so lieu bi gia mao hoac dung nham file cu) la buoc
+  nang cap o giai doan sau.
 """
 from __future__ import annotations
 
@@ -56,46 +61,92 @@ def validate_manifest_evaluation(manifest: dict[str, Any]) -> None:
         raise ValueError('Trường bundle_kind trong manifest.json chỉ nhận "production" hoặc "demo"')
 
     evaluation = manifest.get('evaluation')
-    if evaluation is None:
-        return
-    if not isinstance(evaluation, dict):
-        raise ValueError('Trường evaluation trong manifest.json phải là đối tượng JSON')
+    if evaluation is not None:
+        if not isinstance(evaluation, dict):
+            raise ValueError('Trường evaluation trong manifest.json phải là đối tượng JSON')
 
-    sample_count = evaluation.get('sample_count')
-    if sample_count is not None:
-        if isinstance(sample_count, bool) or not isinstance(sample_count, int) or sample_count < 0:
-            raise ValueError('evaluation.sample_count phải là số nguyên không âm')
+        sample_count = evaluation.get('sample_count')
+        if sample_count is not None:
+            if isinstance(sample_count, bool) or not isinstance(sample_count, int) or sample_count < 0:
+                raise ValueError('evaluation.sample_count phải là số nguyên không âm')
 
-    recognition = evaluation.get('recognition')
-    if recognition is not None:
-        if not isinstance(recognition, dict):
-            raise ValueError('evaluation.recognition phải là đối tượng JSON')
-        if recognition.get('accuracy') is not None:
-            _parse_ratio(recognition['accuracy'], 'evaluation.recognition.accuracy')
-        if recognition.get('macro_f1') is not None:
-            _parse_ratio(recognition['macro_f1'], 'evaluation.recognition.macro_f1')
-        per_class = recognition.get('per_class_f1')
-        if per_class is not None:
-            if not isinstance(per_class, dict):
-                raise ValueError('evaluation.recognition.per_class_f1 phải là đối tượng JSON')
-            for cls_name, score in per_class.items():
-                _parse_ratio(score, f'evaluation.recognition.per_class_f1.{cls_name}')
+        recognition = evaluation.get('recognition')
+        if recognition is not None:
+            if not isinstance(recognition, dict):
+                raise ValueError('evaluation.recognition phải là đối tượng JSON')
+            if recognition.get('accuracy') is not None:
+                _parse_ratio(recognition['accuracy'], 'evaluation.recognition.accuracy')
+            if recognition.get('macro_f1') is not None:
+                _parse_ratio(recognition['macro_f1'], 'evaluation.recognition.macro_f1')
+            per_class = recognition.get('per_class_f1')
+            if per_class is not None:
+                if not isinstance(per_class, dict):
+                    raise ValueError('evaluation.recognition.per_class_f1 phải là đối tượng JSON')
+                for cls_name, score in per_class.items():
+                    _parse_ratio(score, f'evaluation.recognition.per_class_f1.{cls_name}')
 
-    verifier = evaluation.get('verifier')
-    if verifier is not None:
-        if not isinstance(verifier, dict):
-            raise ValueError('evaluation.verifier phải là đối tượng JSON')
-        for field in (
-            'known_correct_accept_rate',
-            'known_wrong_accept_rate',
-            'unknown_false_accept_rate',
-        ):
-            if verifier.get(field) is not None:
-                _parse_ratio(verifier[field], f'evaluation.verifier.{field}')
+        verifier = evaluation.get('verifier')
+        if verifier is not None:
+            if not isinstance(verifier, dict):
+                raise ValueError('evaluation.verifier phải là đối tượng JSON')
+            for field in (
+                'known_correct_accept_rate',
+                'known_wrong_accept_rate',
+                'unknown_false_accept_rate',
+            ):
+                if verifier.get(field) is not None:
+                    _parse_ratio(verifier[field], f'evaluation.verifier.{field}')
 
-    fixed = evaluation.get('fixed_components')
-    if fixed is not None and not isinstance(fixed, dict):
-        raise ValueError('evaluation.fixed_components phải là đối tượng JSON')
+        fixed = evaluation.get('fixed_components')
+        if fixed is not None and not isinstance(fixed, dict):
+            raise ValueError('evaluation.fixed_components phải là đối tượng JSON')
+
+    smoke_tests = manifest.get('smoke_tests')
+    if smoke_tests is not None:
+        if not isinstance(smoke_tests, list):
+            raise ValueError('Trường smoke_tests trong manifest.json phải là mảng JSON')
+        manifest_files = manifest.get('files') if isinstance(manifest.get('files'), dict) else {}
+        for index, case in enumerate(smoke_tests):
+            if not isinstance(case, dict):
+                raise ValueError(f'smoke_tests[{index}] phải là đối tượng JSON')
+            model_rel = case.get('model')
+            input_rel = case.get('input')
+            if not isinstance(model_rel, str) or not model_rel.strip():
+                raise ValueError(f'smoke_tests[{index}] thiếu đường dẫn trường "model"')
+            if not isinstance(input_rel, str) or not input_rel.strip():
+                raise ValueError(f'smoke_tests[{index}] thiếu đường dẫn trường "input"')
+            model_clean = model_rel.strip()
+            input_clean = input_rel.strip()
+            if not model_clean.lower().endswith('.onnx'):
+                raise ValueError(
+                    f'smoke_tests[{index}].model phải là tệp .onnx (nhận "{model_clean}")'
+                )
+            if not input_clean.lower().endswith('.npy'):
+                raise ValueError(
+                    f'smoke_tests[{index}].input phải là tệp .npy (nhận "{input_clean}")'
+                )
+            if manifest_files and model_clean not in manifest_files:
+                raise ValueError(
+                    f'smoke_tests[{index}] trỏ tới tệp model "{model_clean}" không có trong manifest.files'
+                )
+            if manifest_files and input_clean not in manifest_files:
+                raise ValueError(
+                    f'smoke_tests[{index}] trỏ tới tệp input "{input_clean}" không có trong manifest.files'
+                )
+            if 'expected_shape' in case:
+                shape = case['expected_shape']
+                if (
+                    not isinstance(shape, list)
+                    or not shape
+                    or any(isinstance(d, bool) or not isinstance(d, int) or d <= 0 for d in shape)
+                ):
+                    raise ValueError(f'smoke_tests[{index}].expected_shape phải là mảng số nguyên dương')
+            if 'expected_class_index' in case:
+                idx = case['expected_class_index']
+                if isinstance(idx, bool) or not isinstance(idx, int) or idx < 0:
+                    raise ValueError(
+                        f'smoke_tests[{index}].expected_class_index phải là số nguyên không âm'
+                    )
 
 
 def _extract_recognition_summary(manifest: dict[str, Any]) -> tuple[QualityGateMetrics, dict[str, Any] | None]:
@@ -422,6 +473,14 @@ def evaluate_quality_gate(
         warnings.append(
             'Gói chỉ cập nhật Recognition closed-set (không kèm Verifier open-set); cổng thả viên tự động giữ ở trạng thái khóa.'
         )
+
+    # 6b. Kiem tra smoke_tests (ONNX + .npy) cho goi production de self_test.py tren Pi xac minh suy luan.
+    if settings.quality_gate_require_smoke_tests:
+        smoke_tests = manifest.get('smoke_tests')
+        if not isinstance(smoke_tests, list) or len(smoke_tests) == 0:
+            reasons.append(
+                'Gói production thiếu smoke_tests (cần ít nhất 1 ca kiểm thử ONNX + tệp mẫu .npy trong manifest.json để Raspberry Pi xác minh suy luận trước khi đổi symlink).'
+            )
 
     # 7. So sanh voi ban dang PUBLISHED (Champion vs Challenger).
     comparison_comparable: bool | None = None

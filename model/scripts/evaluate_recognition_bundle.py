@@ -252,12 +252,15 @@ def build_evaluation_report(
     dataset_id: str,
     predictions_path: Path | None = None,
     metrics_json_path: Path | None = None,
+    eval_dataset_manifest_path: Path | None = None,
     verifier_report_path: Path | None = None,
     supported_targets: list[str] | None = None,
     includes_previous_classes: bool = True,
 ) -> dict[str, Any]:
     if not export_dir.is_dir():
         raise FileNotFoundError(f'Khong tim thay thu muc export: {export_dir}')
+    if eval_dataset_manifest_path is not None and not eval_dataset_manifest_path.is_file():
+        raise FileNotFoundError(f'Khong tim thay tep manifest tap test co dinh: {eval_dataset_manifest_path}')
 
     config_path = export_dir / 'config.json'
     config = json.loads(config_path.read_text(encoding='utf-8')) if config_path.is_file() else {}
@@ -270,10 +273,14 @@ def build_evaluation_report(
         if export_dir.resolve() in rec_path.parents and rec_path.is_file():
             recognition_sha256 = sha256_file(rec_path)
 
+    fixed_manifest_fp = (
+        sha256_file(eval_dataset_manifest_path) if eval_dataset_manifest_path is not None else None
+    )
+
     if predictions_path is not None:
         preds, fp_records = load_predictions_file(predictions_path)
         computed = compute_recognition_metrics(preds, expected_classes=targets or None)
-        dataset_fingerprint = compute_dataset_fingerprint(fp_records)
+        dataset_fingerprint = fixed_manifest_fp or compute_dataset_fingerprint(fp_records)
         accuracy = computed['accuracy']
         macro_f1 = computed['macro_f1']
         per_class_f1 = computed['per_class_f1']
@@ -292,9 +299,12 @@ def build_evaluation_report(
         sample_count = int(raw.get('sample_count', 0))
         if sample_count <= 0:
             raise ValueError('Tep metrics JSON phai co sample_count > 0')
-        dataset_fingerprint = str(raw.get('dataset_fingerprint') or '').strip()
+        dataset_fingerprint = fixed_manifest_fp or str(raw.get('dataset_fingerprint') or '').strip()
         if not dataset_fingerprint:
-            dataset_fingerprint = sha256_file(metrics_json_path)
+            raise ValueError(
+                'Can truyen --eval-dataset-manifest (tep danh sach tap test co dinh) hoac khoa '
+                'dataset_fingerprint trong tep metrics JSON — khong dung SHA-256 cua chinh tep metrics.'
+            )
         dataset_id = str(raw.get('dataset_id') or dataset_id).strip()
         if 'includes_previous_classes' in raw:
             includes_previous_classes = bool(raw['includes_previous_classes'])
@@ -342,6 +352,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument('--dataset-id', default='recognition_eval', help='Ten dinh danh tap kiem thu')
     parser.add_argument('--predictions', type=Path, default=None, help='Tep CSV/JSON du doan (true_label, pred_label)')
     parser.add_argument('--metrics-json', type=Path, default=None, help='Tep JSON chi so tu script train_recognition_pim')
+    parser.add_argument(
+        '--eval-dataset-manifest',
+        type=Path,
+        default=None,
+        help='Tep manifest/CSV tap test co dinh (tach khoi tap train) de tinh dataset_fingerprint on dinh',
+    )
     parser.add_argument('--verifier-report', type=Path, default=None, help='Tep JSON danh gia Verifier (neu co)')
     parser.add_argument('--targets', default='', help='Danh sach ma lop thuoc (cach nhau dau phay)')
     parser.add_argument(
@@ -360,6 +376,7 @@ def main(argv: list[str] | None = None) -> int:
         dataset_id=args.dataset_id,
         predictions_path=args.predictions,
         metrics_json_path=args.metrics_json,
+        eval_dataset_manifest_path=args.eval_dataset_manifest,
         verifier_report_path=args.verifier_report,
         supported_targets=targets or None,
         includes_previous_classes=not args.missing_previous_classes,

@@ -51,8 +51,12 @@ def _run_onnx_smoke_test(model_dir: Path, case: dict) -> None:
     if not input_path.is_file():
         raise RuntimeError(f'Smoke test thieu input mau: {input_rel}')
 
-    if model_path.suffix != '.onnx':
-        return
+    if model_path.suffix.lower() != '.onnx':
+        raise RuntimeError(
+            f'Smoke test chi ho tro model .onnx (khong the bo qua lang le "{model_rel}")'
+        )
+    if input_path.suffix.lower() != '.npy':
+        raise RuntimeError(f'Smoke test input phai la tep .npy: {input_rel}')
 
     try:
         import numpy as np  # type: ignore[import-not-found]

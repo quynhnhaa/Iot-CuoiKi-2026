@@ -148,6 +148,13 @@ def main(argv: list[str] | None = None) -> int:
         help='Tep JSON chi so Recognition de tu dong sinh evaluation.json',
     )
     parser.add_argument('--eval-dataset-id', default='recognition_eval', help='Ma dinh danh tap kiem thu')
+    parser.add_argument(
+        '--eval-dataset-manifest',
+        type=Path,
+        default=None,
+        help='Tep manifest/CSV tap test co dinh (tach khoi tap train) de tinh dataset_fingerprint on dinh',
+    )
+    parser.add_argument('--smoke-tests', type=Path, default=None, help='Tep smoke_tests.json (ONNX + .npy) kem goi')
     parser.add_argument('--verifier-report', type=Path, default=None, help='Bao cao danh gia Verifier (neu co)')
     args = parser.parse_args(argv)
 
@@ -215,11 +222,18 @@ def main(argv: list[str] | None = None) -> int:
             cmd.extend(['--predictions', str(args.eval_predictions)])
         if args.eval_metrics_json is not None:
             cmd.extend(['--metrics-json', str(args.eval_metrics_json)])
+        if args.eval_dataset_manifest is not None:
+            cmd.extend(['--eval-dataset-manifest', str(args.eval_dataset_manifest)])
         if args.verifier_report is not None:
             cmd.extend(['--verifier-report', str(args.verifier_report)])
         eval_proc = subprocess.run(cmd, check=False)
         if eval_proc.returncode != 0:
             return eval_proc.returncode
+
+    if args.smoke_tests is not None:
+        if not args.smoke_tests.is_file():
+            raise FileNotFoundError(f'Khong tim thay tep smoke_tests: {args.smoke_tests}')
+        shutil.copy2(args.smoke_tests, args.export_dir / 'smoke_tests.json')
 
     print(f'[TRAIN-BRIDGE] Da xuat goi v{args.version} san sang trong {args.export_dir}')
     return 0
