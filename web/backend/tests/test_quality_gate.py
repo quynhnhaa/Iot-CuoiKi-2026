@@ -1,0 +1,398 @@
+"""Kiem thu Publish Quality Gate (Layer 1 Evaluation/Packaging + Layer 2 Backend Gate)."""
+import hashlib
+import importlib.util
+import io
+import json
+from pathlib import Path
+import tarfile
+
+from conftest import auth_headers
+
+
+def _make_release_tar(
+    version: str,
+    *,
+    bundle_kind: str = 'production',
+    supported_targets: list[str] | None = None,
+    evaluation: dict | None = None,
+    extra_files: dict[str, bytes] | None = None,
+    include_fixed: bool = True,
+) -> tuple[bytes, dict[str, str]]:
+    files: dict[str, bytes] = {}
+    if bundle_kind == 'demo':
+        files['config.json'] = json.dumps({'bundle_kind': 'demo'}).encode('utf-8')
+        files['detector.stub'] = b'demo-det'
+        files['recognition.stub'] = b'demo-rec'
+        files['defect.stub'] = b'demo-def'
+    else:
+        files['config.json'] = json.dumps(
+            {'bundle_kind': 'production', 'identity_gate_validated': False}
+        ).encode('utf-8')
+        files['recognition.onnx'] = f'rec-weights-{version}'.encode('utf-8')
+        if include_fixed:
+            files['detector.onnx'] = b'fixed-detector-weights'
+            files['defect.onnx'] = b'fixed-defect-weights'
+    if extra_files:
+        files.update(extra_files)
+
+    hashes = {name: hashlib.sha256(content).hexdigest() for name, content in files.items()}
+    targets = supported_targets if supported_targets is not None else ['64', '91']
+
+    if evaluation is not None and isinstance(evaluation.get('recognition'), dict):
+        if evaluation['recognition'].get('model_sha256') == '__AUTO__':
+            evaluation['recognition']['model_sha256'] = hashes.get('recognition.onnx')
+    if evaluation is not None and isinstance(evaluation.get('fixed_components'), dict):
+        for comp_name, fname in (('detector', 'detector.onnx'), ('defect', 'defect.onnx')):
+            comp = evaluation['fixed_components'].get(comp_name)
+            if isinstance(comp, dict) and comp.get('sha256') == '__AUTO__':
+                comp['sha256'] = hashes.get(fname)
+    if evaluation is not None and isinstance(evaluation.get('verifier'), dict):
+        if evaluation['verifier'].get('source_recognition_sha256') == '__AUTO__':
+            evaluation['verifier']['source_recognition_sha256'] = hashes.get('recognition.onnx')
+
+    manifest = {
+        'schema_version': 1,
+        'version': version,
+        'bundle_kind': bundle_kind,
+        'deployment_scope': 'academic_experiment_only',
+        'supported_targets': targets,
+        'files': hashes,
+        'evaluation': evaluation,
+    }
+    manifest_bytes = json.dumps(manifest).encode('utf-8')
+
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode='w:gz') as archive:
+        mi = tarfile.TarInfo('manifest.json')
+        mi.size = len(manifest_bytes)
+        archive.addfile(mi, io.BytesIO(manifest_bytes))
+        for name, content in files.items():
+            info = tarfile.TarInfo(name)
+            info.size = len(content)
+            archive.addfile(info, io.BytesIO(content))
+    return buf.getvalue(), hashes
+
+
+def _valid_eval(
+    *,
+    accuracy: float = 0.97,
+    macro_f1: float = 0.97,
+    per_class_f1: dict[str, float] | None = None,
+    dataset_fingerprint: str = 'fp-golden-1',
+    includes_previous_classes: bool = True,
+    verifier: dict | None = None,
+    fixed_components: dict | None = None,
+) -> dict:
+    per_class = per_class_f1 if per_class_f1 is not None else {'64': 0.98, '91': 0.96}
+    return {
+        'protocol_version': 'recognition_v1',
+        'dataset_id': 'vaipe_golden_val',
+        'dataset_fingerprint': dataset_fingerprint,
+        'sample_count': 300,
+        'evaluated_classes': sorted(per_class.keys()),
+        'includes_previous_classes': includes_previous_classes,
+        'recognition': {
+            'model_file': 'recognition.onnx',
+            'model_sha256': '__AUTO__',
+            'accuracy': accuracy,
+            'macro_f1': macro_f1,
+            'per_class_f1': per_class,
+        },
+        'verifier': verifier
+        if verifier is not None
+        else {'status': 'not_included', 'identity_gate_validated': False},
+        'fixed_components': fixed_components
+        if fixed_components is not None
+        else {
+            'detector': {'file': 'detector.onnx', 'sha256': '__AUTO__', 'compatible': True},
+            'defect': {'file': 'defect.onnx', 'sha256': '__AUTO__', 'compatible': True},
+        },
+    }
+
+
+def _upload(client, headers, version: str, tar_bytes: bytes):
+    return client.post(
+        '/api/model-releases',
+        headers=headers,
+        files={'file': (f'pill-model-v{version}.tar.gz', tar_bytes, 'application/gzip')},
+    )
+
+
+def test_quality_gate_blocks_missing_eval_and_demo_by_default(client, tmp_path, monkeypatch):
+    from app.config import get_settings
+
+    settings = get_settings()
+    monkeypatch.setattr(settings, 'model_releases_dir', tmp_path / 'releases')
+    admin_hdrs = auth_headers(client, 'qg-admin-1', 'admin')
+
+    # 1. Production thieu evaluation -> upload 201 (DRAFT), publish 409
+    no_eval_tar, _ = _make_release_tar('1.0.0', bundle_kind='production', evaluation=None)
+    up = _upload(client, admin_hdrs, '1.0.0', no_eval_tar)
+    assert up.status_code == 201
+    rel = up.json()
+    assert rel['quality_gate']['status'] == 'failed'
+    assert rel['quality_gate']['publishable'] is False
+    assert client.post(f'/api/model-releases/{rel["id"]}/publish', headers=admin_hdrs).status_code == 409
+
+    # 2. Goi Demo bi chan mac dinh
+    demo_tar, _ = _make_release_tar('1.0.1', bundle_kind='demo', evaluation=None)
+    up_demo = _upload(client, admin_hdrs, '1.0.1', demo_tar)
+    assert up_demo.status_code == 201
+    demo_rel = up_demo.json()
+    assert demo_rel['quality_gate']['status'] == 'demo'
+    assert demo_rel['quality_gate']['publishable'] is False
+    assert client.post(f'/api/model-releases/{demo_rel["id"]}/publish', headers=admin_hdrs).status_code == 409
+
+    # 3. Bat co test LAN co lap -> cho phep publish goi Demo
+    monkeypatch.setattr(settings, 'quality_gate_allow_demo_publish', True)
+    pub_demo = client.post(f'/api/model-releases/{demo_rel["id"]}/publish', headers=admin_hdrs)
+    assert pub_demo.status_code == 200
+    assert pub_demo.json()['quality_gate']['status'] == 'demo'
+
+
+def test_quality_gate_thresholds_per_class_and_env_override(client, tmp_path, monkeypatch):
+    from app.config import get_settings
+
+    settings = get_settings()
+    monkeypatch.setattr(settings, 'model_releases_dir', tmp_path / 'releases')
+    admin_hdrs = auth_headers(client, 'qg-admin-2', 'admin')
+
+    # Truot Accuracy (< 0.95)
+    t_acc, _ = _make_release_tar('1.1.0', evaluation=_valid_eval(accuracy=0.94, macro_f1=0.96))
+    r_acc = _upload(client, admin_hdrs, '1.1.0', t_acc).json()
+    assert r_acc['quality_gate']['publishable'] is False
+    assert client.post(f'/api/model-releases/{r_acc["id"]}/publish', headers=admin_hdrs).status_code == 409
+
+    # Truot Macro F1 (< 0.95)
+    t_f1, _ = _make_release_tar('1.1.1', evaluation=_valid_eval(accuracy=0.96, macro_f1=0.949))
+    r_f1 = _upload(client, admin_hdrs, '1.1.1', t_f1).json()
+    assert r_f1['quality_gate']['publishable'] is False
+    assert client.post(f'/api/model-releases/{r_f1["id"]}/publish', headers=admin_hdrs).status_code == 409
+
+    # Truot Per-class F1 (< 0.90) tren 1 lop
+    t_cls, _ = _make_release_tar(
+        '1.1.2',
+        evaluation=_valid_eval(accuracy=0.96, macro_f1=0.955, per_class_f1={'64': 0.99, '91': 0.89}),
+    )
+    r_cls = _upload(client, admin_hdrs, '1.1.2', t_cls).json()
+    assert r_cls['quality_gate']['publishable'] is False
+    assert any('91' in reason for reason in r_cls['quality_gate']['reasons'])
+    assert client.post(f'/api/model-releases/{r_cls["id"]}/publish', headers=admin_hdrs).status_code == 409
+
+    # Chua bao gom lop thuoc cu -> chan
+    t_forget, _ = _make_release_tar(
+        '1.1.3',
+        evaluation=_valid_eval(includes_previous_classes=False),
+    )
+    r_forget = _upload(client, admin_hdrs, '1.1.3', t_forget).json()
+    assert r_forget['quality_gate']['publishable'] is False
+
+    # Cau hinh nguong qua Settings (.env): ha nguong per_class xuong 0.85 -> 1.1.2 duoc phep publish
+    monkeypatch.setattr(settings, 'quality_gate_min_per_class_f1', 0.85)
+    assert client.post(f'/api/model-releases/{r_cls["id"]}/publish', headers=admin_hdrs).status_code == 200
+
+
+def test_quality_gate_fixed_components_and_verifier_coupling(client, tmp_path, monkeypatch):
+    from app.config import get_settings
+
+    settings = get_settings()
+    monkeypatch.setattr(settings, 'model_releases_dir', tmp_path / 'releases')
+    admin_hdrs = auth_headers(client, 'qg-admin-3', 'admin')
+
+    # Detector co dinh khong tuong thich -> chan
+    t_bad_det, _ = _make_release_tar(
+        '2.0.0',
+        evaluation=_valid_eval(
+            fixed_components={
+                'detector': {'file': 'detector.onnx', 'sha256': '__AUTO__', 'compatible': False, 'note': 'corrupt'},
+                'defect': {'file': 'defect.onnx', 'sha256': '__AUTO__', 'compatible': True},
+            }
+        ),
+    )
+    r_det = _upload(client, admin_hdrs, '2.0.0', t_bad_det).json()
+    assert r_det['quality_gate']['publishable'] is False
+    assert client.post(f'/api/model-releases/{r_det["id"]}/publish', headers=admin_hdrs).status_code == 409
+
+    # Co file verifier nhung SHA-256 khong khop Recognition moi -> chan
+    t_bad_ver, _ = _make_release_tar(
+        '2.0.1',
+        extra_files={'verifier.onnx': b'old-verifier'},
+        evaluation=_valid_eval(
+            verifier={
+                'status': 'validated',
+                'source_recognition_sha256': '0' * 64,
+                'num_classes': 2,
+                'known_correct_accept_rate': 0.92,
+                'known_wrong_accept_rate': 0.0,
+                'unknown_false_accept_rate': 0.005,
+            }
+        ),
+    )
+    r_ver = _upload(client, admin_hdrs, '2.0.1', t_bad_ver).json()
+    assert r_ver['quality_gate']['publishable'] is False
+
+    # Khong co verifier nhung bat identity_gate_validated=True -> chan
+    t_fake_gate, _ = _make_release_tar(
+        '2.0.2',
+        evaluation=_valid_eval(verifier={'status': 'not_included', 'identity_gate_validated': True}),
+    )
+    r_fake = _upload(client, admin_hdrs, '2.0.2', t_fake_gate).json()
+    assert r_fake['quality_gate']['publishable'] is False
+
+    # Verifier khop SHA-256, du so lop va dat chi so -> cho phep publish
+    t_ok_ver, _ = _make_release_tar(
+        '2.0.3',
+        extra_files={'verifier.onnx': b'new-verifier'},
+        evaluation=_valid_eval(
+            verifier={
+                'status': 'validated',
+                'source_recognition_sha256': '__AUTO__',
+                'num_classes': 2,
+                'known_correct_accept_rate': 0.94,
+                'known_wrong_accept_rate': 0.0,
+                'unknown_false_accept_rate': 0.005,
+            }
+        ),
+    )
+    r_ok_ver = _upload(client, admin_hdrs, '2.0.3', t_ok_ver).json()
+    assert r_ok_ver['quality_gate']['publishable'] is True
+    assert client.post(f'/api/model-releases/{r_ok_ver["id"]}/publish', headers=admin_hdrs).status_code == 200
+
+
+def test_quality_gate_delta_tolerance_different_dataset_and_safe_rollback(client, tmp_path, monkeypatch):
+    from app.config import get_settings
+
+    settings = get_settings()
+    monkeypatch.setattr(settings, 'model_releases_dir', tmp_path / 'releases')
+    admin_hdrs = auth_headers(client, 'qg-admin-4', 'admin')
+
+    # Publish v1.0.0 (Macro F1 = 0.975)
+    t1, _ = _make_release_tar(
+        '3.0.0',
+        evaluation=_valid_eval(accuracy=0.975, macro_f1=0.975, dataset_fingerprint='fp-same'),
+    )
+    r1 = _upload(client, admin_hdrs, '3.0.0', t1).json()
+    assert client.post(f'/api/model-releases/{r1["id"]}/publish', headers=admin_hdrs).status_code == 200
+
+    # Cung tap test, tut 0.6 diem % (0.969 vs 0.975) -> vuot 0.5 diem % -> CHAN 409
+    t_drop, _ = _make_release_tar(
+        '3.1.0',
+        evaluation=_valid_eval(accuracy=0.970, macro_f1=0.969, dataset_fingerprint='fp-same'),
+    )
+    r_drop = _upload(client, admin_hdrs, '3.1.0', t_drop).json()
+    assert r_drop['quality_gate']['comparison_comparable'] is True
+    assert r_drop['quality_gate']['delta']['macro_f1'] == -0.006
+    assert r_drop['quality_gate']['publishable'] is False
+    assert client.post(f'/api/model-releases/{r_drop["id"]}/publish', headers=admin_hdrs).status_code == 409
+
+    # Cung tap test, tut 0.4 diem % (0.971 vs 0.975) -> trong bien do <= 0.5 diem % -> CHO PHEP
+    t_ok_drop, _ = _make_release_tar(
+        '3.2.0',
+        evaluation=_valid_eval(accuracy=0.972, macro_f1=0.971, dataset_fingerprint='fp-same'),
+    )
+    r_ok_drop = _upload(client, admin_hdrs, '3.2.0', t_ok_drop).json()
+    assert r_ok_drop['quality_gate']['publishable'] is True
+    assert client.post(f'/api/model-releases/{r_ok_drop["id"]}/publish', headers=admin_hdrs).status_code == 200
+
+    # Publish v3.3.0 cao hon (0.985) tren cung tap test -> v3.2.0 thanh ARCHIVED
+    t_high, _ = _make_release_tar(
+        '3.3.0',
+        evaluation=_valid_eval(accuracy=0.985, macro_f1=0.985, dataset_fingerprint='fp-same'),
+    )
+    r_high = _upload(client, admin_hdrs, '3.3.0', t_high).json()
+    assert client.post(f'/api/model-releases/{r_high["id"]}/publish', headers=admin_hdrs).status_code == 200
+
+    # Rollback an toan ve ban ARCHIVED v3.2.0 (0.971 < 0.985) van DUOC PHEP (200)
+    rollback = client.post(f'/api/model-releases/{r_ok_drop["id"]}/publish', headers=admin_hdrs)
+    assert rollback.status_code == 200
+    assert rollback.json()['status'] == 'published'
+
+    # Khac tap test (them thuoc moi NEW_1): khong tinh delta, co canh bao, van cho publish neu dat nguong
+    t_diff_ds, _ = _make_release_tar(
+        '3.4.0',
+        supported_targets=['64', '91', 'NEW_1'],
+        evaluation=_valid_eval(
+            accuracy=0.960,
+            macro_f1=0.958,
+            per_class_f1={'64': 0.97, '91': 0.96, 'NEW_1': 0.944},
+            dataset_fingerprint='fp-new-with-NEW_1',
+        ),
+    )
+    r_diff = _upload(client, admin_hdrs, '3.4.0', t_diff_ds).json()
+    assert r_diff['quality_gate']['comparison_comparable'] is False
+    assert r_diff['quality_gate']['delta'] is None
+    assert any('Khác tập kiểm thử' in w for w in r_diff['quality_gate']['warnings'])
+    assert r_diff['quality_gate']['publishable'] is True
+    assert client.post(f'/api/model-releases/{r_diff["id"]}/publish', headers=admin_hdrs).status_code == 200
+
+
+def test_layer1_evaluate_and_package_recognition_bundle(tmp_path):
+    repo_root = Path(__file__).resolve().parents[3]
+    eval_path = repo_root / 'model' / 'scripts' / 'evaluate_recognition_bundle.py'
+    pkg_path = repo_root / 'model' / 'scripts' / 'package_model_bundle.py'
+
+    eval_spec = importlib.util.spec_from_file_location('eval_rec_mod', eval_path)
+    pkg_spec = importlib.util.spec_from_file_location('pkg_bundle_mod', pkg_path)
+    assert eval_spec and eval_spec.loader and pkg_spec and pkg_spec.loader
+    eval_mod = importlib.util.module_from_spec(eval_spec)
+    pkg_mod = importlib.util.module_from_spec(pkg_spec)
+    eval_spec.loader.exec_module(eval_mod)
+    pkg_spec.loader.exec_module(pkg_mod)
+
+    export_dir = tmp_path / 'export'
+    export_dir.mkdir()
+    (export_dir / 'recognition.pt').write_bytes(b'rec-model')
+    (export_dir / 'detector.pt').write_bytes(b'det-model')
+    (export_dir / 'defect.pt').write_bytes(b'def-model')
+    (export_dir / 'config.json').write_text(
+        json.dumps(
+            {
+                'version': '4.0.0',
+                'targets': ['64', '91'],
+                'identity_gate_validated': False,
+                'detector': {'file': 'detector.pt'},
+                'recognition': {'file': 'recognition.pt'},
+                'defect': {'file': 'defect.pt'},
+            }
+        ),
+        encoding='utf-8',
+    )
+
+    preds_file = tmp_path / 'preds.json'
+    preds_file.write_text(
+        json.dumps(
+            [
+                {'true_label': '64', 'pred_label': '64', 'sample_id': 's1'},
+                {'true_label': '64', 'pred_label': '64', 'sample_id': 's2'},
+                {'true_label': '91', 'pred_label': '91', 'sample_id': 's3'},
+                {'true_label': '91', 'pred_label': '91', 'sample_id': 's4'},
+            ]
+        ),
+        encoding='utf-8',
+    )
+
+    report = eval_mod.build_evaluation_report(
+        export_dir=export_dir,
+        dataset_id='golden_test',
+        predictions_path=preds_file,
+        supported_targets=['64', '91'],
+    )
+    assert report['recognition']['accuracy'] == 1.0
+    assert report['recognition']['macro_f1'] == 1.0
+    assert report['fixed_components']['detector']['compatible'] is True
+    assert report['fixed_components']['defect']['compatible'] is True
+    assert report['verifier']['status'] == 'not_included'
+
+    out_tar = tmp_path / 'bundle.tar.gz'
+    files = pkg_mod.collect_input_files(export_dir)
+    info = pkg_mod.package_bundle(
+        version='4.0.0',
+        files=files,
+        output_path=out_tar,
+        targets=['64', '91'],
+        bundle_kind='production',
+        evaluation=report,
+    )
+    assert info['manifest']['bundle_kind'] == 'production'
+    assert info['manifest']['evaluation']['recognition']['macro_f1'] == 1.0
+    assert info['manifest']['deployment_scope'] == 'academic_experiment_only'

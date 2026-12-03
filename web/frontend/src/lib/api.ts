@@ -229,6 +229,42 @@ export type UserCreated = User & { api_key: string | null }
 
 export type ReleaseStatus = 'draft' | 'published' | 'archived'
 export type DeviceOtaState = 'idle' | 'downloading' | 'verifying' | 'applied' | 'rolled_back' | 'failed'
+export type QualityGateStatus = 'passed' | 'failed' | 'demo'
+
+export type QualityGateMetrics = {
+  accuracy: number | null
+  macro_f1: number | null
+  min_per_class_f1: number | null
+  min_per_class_label: string | null
+  per_class_f1: Record<string, number>
+  evaluated_classes: string[]
+  sample_count: number | null
+  dataset_id: string | null
+  dataset_fingerprint: string | null
+  verifier_status: string
+  unknown_false_accept_rate: number | null
+  fixed_components_compatible: boolean | null
+}
+
+export type QualityGateDelta = {
+  baseline_version: string
+  accuracy: number
+  macro_f1: number
+  min_per_class_f1: number | null
+}
+
+export type QualityGateResult = {
+  status: QualityGateStatus
+  bundle_kind: 'production' | 'demo'
+  deployment_scope: string
+  publishable: boolean
+  is_rollback: boolean
+  comparison_comparable: boolean | null
+  metrics: QualityGateMetrics
+  delta: QualityGateDelta | null
+  reasons: string[]
+  warnings: string[]
+}
 
 export type ModelRelease = {
   id: number
@@ -239,6 +275,7 @@ export type ModelRelease = {
   size_bytes: number
   changelog: string | null
   manifest: Record<string, unknown>
+  quality_gate: QualityGateResult
   uploaded_by_username: string | null
   published_by_username: string | null
   created_at: string

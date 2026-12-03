@@ -35,6 +35,7 @@ from app.schemas.model_release import (
     DeviceOtaStatusRead,
     ModelReleaseRead,
 )
+from app.services.quality_gate import evaluate_quality_gate, validate_manifest_evaluation
 
 VERSION_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$')
 CHUNK_BYTES = 1024 * 1024
@@ -58,8 +59,39 @@ def _resolve_usernames(session: Session, releases: list[ModelRelease]) -> dict[i
     return {row[0]: row[1] for row in rows}
 
 
-def _to_release_read(release: ModelRelease, usernames: dict[int, str] | None = None) -> ModelReleaseRead:
+def _get_published_release(session: Session) -> ModelRelease | None:
+    return session.scalar(
+        select(ModelRelease)
+        .where(ModelRelease.status == ReleaseStatus.PUBLISHED)
+        .order_by(ModelRelease.published_at.desc(), ModelRelease.id.desc())
+    )
+
+
+def _to_release_read(
+    release: ModelRelease,
+    usernames: dict[int, str] | None = None,
+    *,
+    published_release: ModelRelease | None = None,
+) -> ModelReleaseRead:
     lookup = usernames or {}
+    manifest = json.loads(release.manifest_json)
+    published_manifest = (
+        json.loads(published_release.manifest_json)
+        if published_release is not None and published_release.id != release.id
+        else None
+    )
+    published_version = (
+        published_release.version
+        if published_release is not None and published_release.id != release.id
+        else None
+    )
+    quality_gate = evaluate_quality_gate(
+        manifest=manifest,
+        release_status=ReleaseStatus(release.status),
+        current_published_version=published_version,
+        current_published_manifest=published_manifest,
+        settings=get_settings(),
+    )
     return ModelReleaseRead(
         id=release.id,
         version=release.version,
@@ -68,7 +100,8 @@ def _to_release_read(release: ModelRelease, usernames: dict[int, str] | None = N
         sha256=release.sha256,
         size_bytes=release.size_bytes,
         changelog=release.changelog,
-        manifest=json.loads(release.manifest_json),
+        manifest=manifest,
+        quality_gate=quality_gate,
         uploaded_by_username=lookup.get(release.uploaded_by) if release.uploaded_by else None,
         published_by_username=lookup.get(release.published_by) if release.published_by else None,
         created_at=release.created_at,
@@ -205,6 +238,11 @@ def _verify_bundle_file(bundle_path: Path, *, max_uncompressed_bytes: int) -> tu
         if not isinstance(manifest, dict):
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, 'manifest.json phải là đối tượng JSON')
 
+        try:
+            validate_manifest_evaluation(manifest)
+        except ValueError as error:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(error)) from error
+
         version = str(manifest.get('version', '')).strip()
         if not VERSION_RE.match(version):
             raise HTTPException(
@@ -332,8 +370,9 @@ def list_releases(
     rows = session.scalars(
         select(ModelRelease).order_by(ModelRelease.id.desc()).offset(offset).limit(limit)
     ).all()
+    published_release = _get_published_release(session)
     usernames = _resolve_usernames(session, rows)
-    return [_to_release_read(row, usernames) for row in rows]
+    return [_to_release_read(row, usernames, published_release=published_release) for row in rows]
 
 
 @router.post('', response_model=ModelReleaseRead, status_code=status.HTTP_201_CREATED)
@@ -381,7 +420,12 @@ async def upload_release(
         raise
 
     session.refresh(release)
-    return _to_release_read(release, _resolve_usernames(session, [release]))
+    published_release = _get_published_release(session)
+    return _to_release_read(
+        release,
+        _resolve_usernames(session, [release]),
+        published_release=published_release,
+    )
 
 
 @router.post('/{release_id}/publish', response_model=ModelReleaseRead)
@@ -393,6 +437,28 @@ def publish_release(
     release = session.get(ModelRelease, release_id)
     if release is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, 'Không tìm thấy phiên bản model')
+
+    published_release = _get_published_release(session)
+    published_manifest = (
+        json.loads(published_release.manifest_json)
+        if published_release is not None and published_release.id != release.id
+        else None
+    )
+    published_version = (
+        published_release.version
+        if published_release is not None and published_release.id != release.id
+        else None
+    )
+    gate = evaluate_quality_gate(
+        manifest=json.loads(release.manifest_json),
+        release_status=ReleaseStatus(release.status),
+        current_published_version=published_version,
+        current_published_manifest=published_manifest,
+        settings=get_settings(),
+    )
+    if not gate.publishable:
+        detail = '; '.join(gate.reasons) or 'Phiên bản model chưa đạt cổng chất lượng để xuất bản'
+        raise HTTPException(status.HTTP_409_CONFLICT, detail)
 
     session.execute(
         update(ModelRelease)
@@ -414,7 +480,11 @@ def publish_release(
             'Có thao tác xuất bản khác đang diễn ra, vui lòng thử lại',
         ) from None
     session.refresh(release)
-    return _to_release_read(release, _resolve_usernames(session, [release]))
+    return _to_release_read(
+        release,
+        _resolve_usernames(session, [release]),
+        published_release=release,
+    )
 
 
 @router.get('/devices', response_model=list[DeviceOtaStatusRead], dependencies=[Depends(require_admin)])

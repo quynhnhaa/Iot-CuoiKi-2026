@@ -14,9 +14,28 @@ def _make_bundle_bytes(version: str, *, corrupt_hash: bool = False) -> bytes:
     manifest = {
         'schema_version': 1,
         'version': version,
+        'bundle_kind': 'production',
+        'deployment_scope': 'academic_experiment_only',
         'supported_targets': ['MC-064'],
         'notes': f'Ghi chu {version}',
-        'files': {'detector.stub': digest},
+        'files': {'recognition.onnx': digest},
+        'evaluation': {
+            'protocol_version': 'recognition_v1',
+            'dataset_id': 'golden_eval_v1',
+            'dataset_fingerprint': 'fp-golden-v1',
+            'sample_count': 200,
+            'evaluated_classes': ['MC-064'],
+            'includes_previous_classes': True,
+            'recognition': {
+                'model_file': 'recognition.onnx',
+                'model_sha256': digest,
+                'accuracy': 0.97,
+                'macro_f1': 0.97,
+                'per_class_f1': {'MC-064': 0.97},
+            },
+            'verifier': {'status': 'not_included', 'identity_gate_validated': False},
+            'fixed_components': {},
+        },
     }
     manifest_bytes = json.dumps(manifest).encode('utf-8')
 
@@ -26,7 +45,7 @@ def _make_bundle_bytes(version: str, *, corrupt_hash: bool = False) -> bytes:
         m_info.size = len(manifest_bytes)
         archive.addfile(m_info, io.BytesIO(manifest_bytes))
 
-        w_info = tarfile.TarInfo('detector.stub')
+        w_info = tarfile.TarInfo('recognition.onnx')
         w_info.size = len(payload)
         archive.addfile(w_info, io.BytesIO(payload))
     return buf.getvalue()

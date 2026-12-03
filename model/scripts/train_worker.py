@@ -277,10 +277,13 @@ def process_one_job(
         image_count = len(manifest.get('images', []))
         print(f'[WORKER] Da tai {image_count} anh mau vao {dataset_dir}')
 
+        evaluation_data: dict | None = None
         if demo:
+            bundle_kind = 'demo'
             files: dict[str, bytes | Path] = build_demo_files(version, target_codes)
             log_text = f'Che do demo: da dong goi v{version} tu {image_count} anh mau ({", ".join(target_codes)})'
         else:
+            bundle_kind = 'production'
             if not train_cmd:
                 raise RuntimeError('Can truyen --train-cmd hoac dung --demo de test luong.')
             export_dir.mkdir(parents=True, exist_ok=True)
@@ -294,6 +297,9 @@ def process_one_job(
             proc = subprocess.run(train_cmd, shell=True, env=env, capture_output=True, text=True, check=False)
             if proc.returncode != 0:
                 raise RuntimeError(proc.stderr.strip() or proc.stdout.strip() or f'Lenh train loi ({proc.returncode})')
+            eval_json_path = export_dir / 'evaluation.json'
+            if eval_json_path.is_file():
+                evaluation_data = json.loads(eval_json_path.read_text(encoding='utf-8'))
             files = collect_input_files(export_dir)
             log_text = (proc.stdout.strip() or f'Train thanh cong v{version} tu {image_count} anh')[-1500:]
 
@@ -303,6 +309,8 @@ def process_one_job(
             output_path=bundle_path,
             targets=target_codes,
             notes=job.get('note') or log_text,
+            bundle_kind=bundle_kind,
+            evaluation=evaluation_data,
         )
         print(f'[WORKER] Da dong goi {bundle_path} ({info["size_bytes"]} bytes, sha256={info["sha256"][:12]}...)')
         client.complete_job(str(job['complete_url']), bundle_path, log_text)

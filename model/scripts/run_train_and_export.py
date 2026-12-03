@@ -111,6 +111,9 @@ def export_artifacts(
     if not config_path.is_file():
         config = {
             'version': version,
+            'bundle_kind': 'production',
+            'deployment_scope': 'academic_experiment_only',
+            'identity_gate_validated': False,
             'targets': targets,
             'training_images': image_count,
             'exported_files': exported_models,
@@ -123,8 +126,27 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--dataset-dir', type=Path, default=Path(os.environ.get('DATASET_DIR', '')))
     parser.add_argument('--export-dir', type=Path, default=Path(os.environ.get('EXPORT_DIR', '')))
     parser.add_argument('--version', default=os.environ.get('TARGET_VERSION', ''))
-    parser.add_argument('--trainer-cmd', default='', help='Lenh train tuy chinh chay truoc buoc export')
+    parser.add_argument('--trainer-cmd', default='', help='Lenh train Recognition tuy chinh chay truoc buoc export')
     parser.add_argument('--weights-dir', type=Path, default=None, help='Thu muc chua .onnx/.pt sau khi train')
+    parser.add_argument(
+        '--eval-cmd',
+        default=os.environ.get('EVAL_CMD', ''),
+        help='Lenh danh gia Recognition tuy chinh (xuat tep EXPORT_DIR/evaluation.json)',
+    )
+    parser.add_argument(
+        '--eval-predictions',
+        type=Path,
+        default=None,
+        help='Tep CSV/JSON du doan Recognition de tu dong sinh evaluation.json',
+    )
+    parser.add_argument(
+        '--eval-metrics-json',
+        type=Path,
+        default=None,
+        help='Tep JSON chi so Recognition de tu dong sinh evaluation.json',
+    )
+    parser.add_argument('--eval-dataset-id', default='recognition_eval', help='Ma dinh danh tap kiem thu')
+    parser.add_argument('--verifier-report', type=Path, default=None, help='Bao cao danh gia Verifier (neu co)')
     args = parser.parse_args(argv)
 
     if not str(args.dataset_dir) or not str(args.export_dir) or not args.version:
@@ -159,6 +181,43 @@ def main(argv: list[str] | None = None) -> int:
             image_count=len(rows),
             weights_dir=args.weights_dir,
         )
+
+    eval_output = args.export_dir / 'evaluation.json'
+    if args.eval_cmd:
+        eval_env = {
+            **os.environ,
+            'PREPARED_MANIFEST_CSV': str(csv_path),
+            'DATASET_DIR': str(args.dataset_dir),
+            'EXPORT_DIR': str(args.export_dir),
+            'TARGET_VERSION': args.version,
+            'EVAL_OUTPUT': str(eval_output),
+        }
+        eval_proc = subprocess.run(args.eval_cmd, shell=True, env=eval_env, check=False)
+        if eval_proc.returncode != 0:
+            return eval_proc.returncode
+    elif args.eval_predictions is not None or args.eval_metrics_json is not None:
+        eval_script = Path(__file__).resolve().parent / 'evaluate_recognition_bundle.py'
+        cmd = [
+            sys.executable,
+            str(eval_script),
+            '--export-dir',
+            str(args.export_dir),
+            '--output',
+            str(eval_output),
+            '--dataset-id',
+            args.eval_dataset_id,
+            '--targets',
+            ','.join(targets),
+        ]
+        if args.eval_predictions is not None:
+            cmd.extend(['--predictions', str(args.eval_predictions)])
+        if args.eval_metrics_json is not None:
+            cmd.extend(['--metrics-json', str(args.eval_metrics_json)])
+        if args.verifier_report is not None:
+            cmd.extend(['--verifier-report', str(args.verifier_report)])
+        eval_proc = subprocess.run(cmd, check=False)
+        if eval_proc.returncode != 0:
+            return eval_proc.returncode
 
     print(f'[TRAIN-BRIDGE] Da xuat goi v{args.version} san sang trong {args.export_dir}')
     return 0

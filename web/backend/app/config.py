@@ -63,6 +63,18 @@ class Settings(BaseSettings):
     model_releases_dir: Path = BACKEND_DIR / 'storage' / 'releases'
     max_model_bundle_bytes: int = 500 * 1024 * 1024
 
+    # Cong chat luong xuat ban model Recognition (Publish Quality Gate).
+    # Tat ca co the cau hinh qua web/.env voi tien to WEB_.
+    quality_gate_min_recognition_accuracy: float = 0.95
+    quality_gate_min_recognition_macro_f1: float = 0.95
+    quality_gate_min_per_class_f1: float = 0.90
+    # Dao dong toi da 0.5 diem phan tram (= 0.005) cho Macro F1 khi cung tap test.
+    quality_gate_max_macro_f1_drop: float = 0.005
+    # Tuy chon: nguong toi da unknown_false_accept_rate khi goi co kem Verifier.
+    quality_gate_max_unknown_far: float | None = None
+    # Mac dinh chan xuat ban goi Demo; chi bat khi test LAN co lap.
+    quality_gate_allow_demo_publish: bool = False
+
     @property
     def cors_origin_list(self) -> list[str]:
         return [origin.strip() for origin in self.cors_origins.split(',') if origin.strip()]

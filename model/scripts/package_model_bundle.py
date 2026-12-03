@@ -72,7 +72,7 @@ def collect_input_files(input_dir: Path) -> dict[str, Path]:
         if root not in resolved.parents:
             raise ValueError(f'Tep nam ngoai thu muc dau vao: {path}')
         rel = path.relative_to(input_dir).as_posix()
-        if rel == 'manifest.json':
+        if rel in ('manifest.json', 'evaluation.json'):
             continue
         files[_validate_archive_relpath(rel)] = path
 
@@ -106,8 +106,13 @@ def package_bundle(
     targets: list[str] | None = None,
     notes: str | None = None,
     min_agent_version: str = '1.0.0',
+    bundle_kind: str = 'production',
+    deployment_scope: str = 'academic_experiment_only',
+    evaluation: dict | None = None,
 ) -> dict:
     version = validate_version(version)
+    if bundle_kind not in ('production', 'demo'):
+        raise ValueError(f'bundle_kind khong hop le: {bundle_kind!r}')
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
     file_hashes: dict[str, str] = {}
@@ -120,14 +125,17 @@ def package_bundle(
         else:
             file_hashes[name] = sha256_bytes(content)
 
-    manifest = {
+    manifest: dict[str, object] = {
         'schema_version': 1,
         'version': version,
+        'bundle_kind': bundle_kind,
+        'deployment_scope': deployment_scope,
         'created_at': datetime.now(timezone.utc).isoformat().replace('+00:00', 'Z'),
         'min_agent_version': min_agent_version,
         'supported_targets': targets or [],
         'notes': notes or '',
         'files': file_hashes,
+        'evaluation': None if bundle_kind == 'demo' else evaluation,
     }
     manifest_bytes = (json.dumps(manifest, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
 
@@ -164,6 +172,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument('--notes', default='', help='Ghi chu phien ban')
     parser.add_argument('--min-agent-version', default='1.0.0', help='Phien ban OTA agent toi thieu tren Pi')
     parser.add_argument(
+        '--eval-report',
+        type=Path,
+        default=None,
+        help='Duong dan evaluation.json sinh boi evaluate_recognition_bundle.py de nhung vao manifest.json',
+    )
+    parser.add_argument(
         '--demo',
         action='store_true',
         help='Tao goi demo nhe (khong can trong so that) de kiem thu luong OTA',
@@ -176,12 +190,18 @@ def main(argv: list[str] | None = None) -> int:
     version = validate_version(args.version)
     targets = [item.strip() for item in args.targets.split(',') if item.strip()]
 
+    evaluation: dict | None = None
     if args.demo:
-        files = build_demo_files(version, targets)
+        bundle_kind = 'demo'
+        files: dict[str, bytes | Path] = build_demo_files(version, targets)
     else:
+        bundle_kind = 'production'
         if args.input_dir is None:
             raise SystemExit('Can truyen --input-dir hoac dung --demo.')
         files = collect_input_files(args.input_dir)
+        eval_path = args.eval_report or (args.input_dir / 'evaluation.json')
+        if eval_path.is_file():
+            evaluation = json.loads(eval_path.read_text(encoding='utf-8'))
 
     output_path = args.output or (DEFAULT_OUTPUT_DIR / f'pill-model-v{version}.tar.gz')
     result = package_bundle(
@@ -191,6 +211,8 @@ def main(argv: list[str] | None = None) -> int:
         targets=targets,
         notes=args.notes,
         min_agent_version=args.min_agent_version,
+        bundle_kind=bundle_kind,
+        evaluation=evaluation,
     )
     print(f'Da dong goi thanh cong: {result["output_path"]}')
     print(f'Phien ban : {result["version"]}')
