@@ -6,18 +6,20 @@ Nhan dung giao uoc bien moi truong ma `model/scripts/train_worker.py` truyen vao
   - TARGET_VERSION : phien ban model can xuat (vd: 1.2.0)
 
 Cach dung:
-  # 1. Dung truc tiep lam --train-cmd cho train_worker.py (co du co eval de qua Publish Quality Gate):
+  # 1. Dung truc tiep lam --train-cmd cho train_worker.py (co du co eval + auto smoke_tests):
   python model/scripts/train_worker.py \
     --server-url http://192.168.1.20:8000 \
     --api-key "<TRAINER_API_KEY>" \
-    --train-cmd "python model/scripts/run_train_and_export.py --weights-dir model/runs/exported_onnx --eval-predictions model/runs/exported_onnx/eval_predictions.csv --eval-dataset-id vaipe_plus_web_val"
+    --train-cmd "python model/scripts/run_train_and_export.py --weights-dir model/runs/exported_onnx --eval-predictions model/runs/exported_onnx/eval_predictions.csv --eval-dataset-manifest data/processed/vaipe/recognition/yolov7_rois/validation.csv --eval-dataset-id vaipe_golden_val --auto-smoke-tests"
 
   # 2. Hoac goi kem 1 lenh train + eval tuy chinh (nhan them bien PREPARED_MANIFEST_CSV, EVAL_OUTPUT):
   python model/scripts/run_train_and_export.py \
     --trainer-cmd ".venv/Scripts/python model/scripts/train_recognition_pim.py --device cuda" \
     --weights-dir model/runs/exported_onnx \
     --eval-predictions model/runs/exported_onnx/eval_predictions.csv \
-    --eval-dataset-id vaipe_plus_web_val
+    --eval-dataset-manifest data/processed/vaipe/recognition/yolov7_rois/validation.csv \
+    --eval-dataset-id vaipe_golden_val \
+    --auto-smoke-tests
 """
 from __future__ import annotations
 
@@ -155,6 +157,12 @@ def main(argv: list[str] | None = None) -> int:
         help='Tep manifest/CSV tap test co dinh (tach khoi tap train) de tinh dataset_fingerprint on dinh',
     )
     parser.add_argument('--smoke-tests', type=Path, default=None, help='Tep smoke_tests.json (ONNX + .npy) kem goi')
+    parser.add_argument(
+        '--auto-smoke-tests',
+        action='store_true',
+        help='Tu dong chay generate_onnx_smoke_tests.py tao smoke/*.npy + smoke_tests.json cho model ONNX',
+    )
+    parser.add_argument('--smoke-num-samples', type=int, default=2, help='So anh mau dung cho --auto-smoke-tests')
     parser.add_argument('--verifier-report', type=Path, default=None, help='Bao cao danh gia Verifier (neu co)')
     args = parser.parse_args(argv)
 
@@ -234,6 +242,22 @@ def main(argv: list[str] | None = None) -> int:
         if not args.smoke_tests.is_file():
             raise FileNotFoundError(f'Khong tim thay tep smoke_tests: {args.smoke_tests}')
         shutil.copy2(args.smoke_tests, args.export_dir / 'smoke_tests.json')
+    elif args.auto_smoke_tests:
+        smoke_script = Path(__file__).resolve().parent / 'generate_onnx_smoke_tests.py'
+        manifest_src = args.eval_dataset_manifest or csv_path
+        smoke_cmd = [
+            sys.executable,
+            str(smoke_script),
+            '--export-dir',
+            str(args.export_dir),
+            '--dataset-manifest',
+            str(manifest_src),
+            '--num-samples',
+            str(args.smoke_num_samples),
+        ]
+        smoke_proc = subprocess.run(smoke_cmd, check=False)
+        if smoke_proc.returncode != 0:
+            return smoke_proc.returncode
 
     print(f'[TRAIN-BRIDGE] Da xuat goi v{args.version} san sang trong {args.export_dir}')
     return 0

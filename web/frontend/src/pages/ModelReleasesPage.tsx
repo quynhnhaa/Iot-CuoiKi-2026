@@ -82,7 +82,7 @@ export function ModelReleasesPage() {
 
   async function reload() {
     const [relList, devList] = await Promise.all([
-      api.listModelReleases({ limit: PAGE_SIZE, offset: 0 }),
+      api.listModelReleases({ limit: PAGE_SIZE }),
       api.listDeviceOtaStatuses(),
     ])
     setReleases(relList)
@@ -91,10 +91,12 @@ export function ModelReleasesPage() {
   }
 
   async function loadMore() {
+    const oldestId = releases.length > 0 ? releases[releases.length - 1].id : undefined
+    if (oldestId === undefined) return
     setLoadingMore(true)
     setError(null)
     try {
-      const nextPage = await api.listModelReleases({ limit: PAGE_SIZE, offset: releases.length })
+      const nextPage = await api.listModelReleases({ limit: PAGE_SIZE, before_id: oldestId })
       setReleases((prev) => {
         const seen = new Set(prev.map((item) => item.id))
         return [...prev, ...nextPage.filter((item) => !seen.has(item.id))]
@@ -389,17 +391,6 @@ export function ModelReleasesPage() {
                 })}
               </tbody>
             </table>
-            {hasMore && (
-              <div className="table-footer">
-                <button
-                  className="btn secondary sm"
-                  onClick={() => void loadMore()}
-                  disabled={loadingMore || busy}
-                >
-                  {loadingMore ? 'Đang tải thêm…' : 'Xem thêm phiên bản cũ'}
-                </button>
-              </div>
-            )}
           </div>
         )}
       </section>

@@ -87,8 +87,12 @@ def compute_recognition_metrics(
     }
 
 
-def load_predictions_file(path: Path) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
-    """Doc du doan Recognition tu JSON hoac CSV (true_label, pred_label, sample_id/image_sha256)."""
+def load_predictions_file(
+    path: Path,
+    *,
+    require_sample_key: bool = True,
+) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
+    """Doc du doan Recognition tu JSON hoac CSV (true_label, pred_label, image_sha256/sample_id/image_path)."""
     if not path.is_file():
         raise FileNotFoundError(f'Khong tim thay tep du doan: {path}')
 
@@ -113,10 +117,17 @@ def load_predictions_file(path: Path) -> tuple[list[tuple[str, str]], list[tuple
             row.get('image_sha256')
             or row.get('sample_id')
             or row.get('image_path')
-            or f'row-{index}'
+            or ''
         ).strip()
+        if require_sample_key and not sample_key:
+            raise ValueError(
+                f'Dong du doan #{index + 1} thieu cot dinh danh mau '
+                '(image_sha256 / sample_id / image_path); hay bo sung cot nay hoac '
+                'truyen --eval-dataset-manifest (tap test co dinh) de tinh dataset_fingerprint chinh xac.'
+            )
         predictions.append((true_label, pred_label))
-        fingerprint_records.append((true_label, sample_key))
+        if sample_key:
+            fingerprint_records.append((true_label, sample_key))
 
     return predictions, fingerprint_records
 
@@ -278,7 +289,10 @@ def build_evaluation_report(
     )
 
     if predictions_path is not None:
-        preds, fp_records = load_predictions_file(predictions_path)
+        preds, fp_records = load_predictions_file(
+            predictions_path,
+            require_sample_key=(fixed_manifest_fp is None),
+        )
         computed = compute_recognition_metrics(preds, expected_classes=targets or None)
         dataset_fingerprint = fixed_manifest_fp or compute_dataset_fingerprint(fp_records)
         accuracy = computed['accuracy']

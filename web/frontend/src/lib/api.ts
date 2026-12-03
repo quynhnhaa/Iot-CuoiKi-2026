@@ -466,10 +466,11 @@ export const api = {
   rotateApiKey: (id: number) =>
     request<UserCreated>(`/users/${id}/rotate-api-key`, { method: 'POST' }),
 
-  listModelReleases: (params?: { limit?: number; offset?: number }) => {
+  listModelReleases: (params?: { limit?: number; offset?: number; before_id?: number }) => {
     const query = new URLSearchParams()
     if (params?.limit !== undefined) query.set('limit', String(params.limit))
-    if (params?.offset !== undefined) query.set('offset', String(params.offset))
+    if (params?.before_id !== undefined) query.set('before_id', String(params.before_id))
+    else if (params?.offset !== undefined) query.set('offset', String(params.offset))
     const suffix = query.toString()
     return request<ModelRelease[]>(`/model-releases${suffix ? `?${suffix}` : ''}`)
   },

@@ -245,6 +245,7 @@ def process_one_job(
     work_root: Path,
     demo: bool,
     train_cmd: str | None,
+    allow_missing_smoke_tests: bool = False,
 ) -> bool:
     job = client.claim_next()
     if job is None:
@@ -308,11 +309,16 @@ def process_one_job(
                 )
             evaluation_data = json.loads(eval_json_path.read_text(encoding='utf-8'))
             smoke_tests_path = export_dir / 'smoke_tests.json'
-            smoke_tests_data = (
-                json.loads(smoke_tests_path.read_text(encoding='utf-8'))
-                if smoke_tests_path.is_file()
-                else None
-            )
+            if not smoke_tests_path.is_file():
+                if not allow_missing_smoke_tests:
+                    raise RuntimeError(
+                        'Thieu smoke_tests.json trong EXPORT_DIR sau khi train (bundle_kind=production). '
+                        'Can truyen --smoke-tests hoac --auto-smoke-tests cho run_train_and_export.py '
+                        '(hoac chay model/scripts/generate_onnx_smoke_tests.py).'
+                    )
+                smoke_tests_data = None
+            else:
+                smoke_tests_data = json.loads(smoke_tests_path.read_text(encoding='utf-8'))
             files = collect_input_files(export_dir)
             log_text = (proc.stdout.strip() or f'Train thanh cong v{version} tu {image_count} anh')[-1500:]
 
@@ -351,6 +357,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help='Lenh train that (nhan bien moi truong DATASET_DIR, EXPORT_DIR, TARGET_VERSION)',
     )
     parser.add_argument('--demo', action='store_true', help='Bo qua train that, dong goi mau de test luong LAN')
+    parser.add_argument(
+        '--allow-missing-smoke-tests',
+        action='store_true',
+        help='Chi dung khi server da tat WEB_QUALITY_GATE_REQUIRE_SMOKE_TESTS=false',
+    )
     parser.add_argument('--poll-seconds', type=int, default=10)
     parser.add_argument('--once', action='store_true', help='Chi kiem tra 1 lan roi thoat')
     return parser.parse_args(argv)
@@ -369,6 +380,7 @@ def main(argv: list[str] | None = None) -> int:
             work_root=args.work_dir,
             demo=args.demo,
             train_cmd=args.train_cmd or None,
+            allow_missing_smoke_tests=args.allow_missing_smoke_tests,
         )
         return 0
 
@@ -380,6 +392,7 @@ def main(argv: list[str] | None = None) -> int:
                 work_root=args.work_dir,
                 demo=args.demo,
                 train_cmd=args.train_cmd or None,
+                allow_missing_smoke_tests=args.allow_missing_smoke_tests,
             )
             if worked:
                 continue

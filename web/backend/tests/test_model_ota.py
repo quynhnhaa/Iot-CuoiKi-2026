@@ -157,11 +157,23 @@ def test_ota_upload_publish_download_and_report(client, tmp_path, monkeypatch):
     releases = {r['version']: r['status'] for r in client.get('/api/model-releases', headers=admin_hdrs).json()}
     assert releases == {'1.1.0': 'published', '1.0.0': 'archived'}
 
-    # Phan trang limit / offset
+    # Phan trang limit / offset va cursor before_id (khong nhay mat phien ban khi co upload chen giua)
     page1 = client.get('/api/model-releases?limit=1&offset=0', headers=admin_hdrs).json()
     page2 = client.get('/api/model-releases?limit=1&offset=1', headers=admin_hdrs).json()
     assert [r['version'] for r in page1] == ['1.1.0']
     assert [r['version'] for r in page2] == ['1.0.0']
+
+    bundle_v3 = _make_bundle_bytes('1.2.0')
+    client.post(
+        '/api/model-releases',
+        headers=admin_hdrs,
+        files={'file': ('pill-model-v1.2.0.tar.gz', bundle_v3, 'application/gzip')},
+    )
+    cursor_next = client.get(
+        f'/api/model-releases?limit=1&before_id={page1[0]["id"]}',
+        headers=admin_hdrs,
+    ).json()
+    assert [r['version'] for r in cursor_next] == ['1.0.0']
 
 
 def _build_custom_tar(entries: list[tuple[str, bytes]]) -> bytes:

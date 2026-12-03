@@ -365,11 +365,16 @@ async def stream_and_verify_bundle(
 def list_releases(
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
+    before_id: int | None = Query(default=None, ge=1),
     session: Session = Depends(get_session),
 ) -> list[ModelReleaseRead]:
-    rows = session.scalars(
-        select(ModelRelease).order_by(ModelRelease.id.desc()).offset(offset).limit(limit)
-    ).all()
+    stmt = select(ModelRelease)
+    if before_id is not None:
+        stmt = stmt.where(ModelRelease.id < before_id)
+    stmt = stmt.order_by(ModelRelease.id.desc())
+    if before_id is None and offset:
+        stmt = stmt.offset(offset)
+    rows = session.scalars(stmt.limit(limit)).all()
     published_release = _get_published_release(session)
     usernames = _resolve_usernames(session, rows)
     return [_to_release_read(row, usernames, published_release=published_release) for row in rows]

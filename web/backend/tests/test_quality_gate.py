@@ -568,3 +568,121 @@ def test_smoke_tests_validation_self_test_strict_onnx_and_metrics_fingerprint(cl
         eval_dataset_manifest_path=fixed_manifest,
     )
     assert rep_a['dataset_fingerprint'] == rep_b['dataset_fingerprint']
+
+    # 5. Tep --predictions thieu cot dinh danh mau (khong co --eval-dataset-manifest) -> phai bi tu choi
+    no_id_preds = tmp_path / 'no_id_preds.csv'
+    no_id_preds.write_text('true_label,pred_label\n64,64\n91,91\n', encoding='utf-8')
+    try:
+        eval_mod.build_evaluation_report(
+            export_dir=exp_dir,
+            dataset_id='val',
+            predictions_path=no_id_preds,
+        )
+        raise AssertionError('Expected ValueError when predictions lacks sample key and no fixed manifest')
+    except ValueError as error:
+        assert 'dinh danh mau' in str(error)
+
+    # Nhung khi truyen --eval-dataset-manifest -> tinh fingerprint tu manifest co dinh thanh cong
+    rep_with_manifest = eval_mod.build_evaluation_report(
+        export_dir=exp_dir,
+        dataset_id='val',
+        predictions_path=no_id_preds,
+        eval_dataset_manifest_path=fixed_manifest,
+    )
+    assert rep_with_manifest['dataset_fingerprint'] == rep_a['dataset_fingerprint']
+
+
+def test_smoke_test_generator_and_train_worker_fail_fast_without_smoke_tests(tmp_path):
+    import sys
+    import zipfile
+
+    repo_root = Path(__file__).resolve().parents[3]
+    gen_spec = importlib.util.spec_from_file_location(
+        'gen_smoke_mod', repo_root / 'model' / 'scripts' / 'generate_onnx_smoke_tests.py'
+    )
+    worker_spec = importlib.util.spec_from_file_location(
+        'train_worker_mod', repo_root / 'model' / 'scripts' / 'train_worker.py'
+    )
+    assert gen_spec and gen_spec.loader and worker_spec and worker_spec.loader
+    gen_mod = importlib.util.module_from_spec(gen_spec)
+    worker_mod = importlib.util.module_from_spec(worker_spec)
+    gen_spec.loader.exec_module(gen_mod)
+    worker_spec.loader.exec_module(worker_mod)
+
+    # 1. Kiem tra generate_onnx_smoke_tests.py (khong can onnxruntime bang custom runner)
+    try:
+        import numpy as np  # type: ignore[import-not-found]
+        from PIL import Image  # type: ignore[import-not-found]
+    except ImportError:
+        np = None
+        Image = None
+
+    if np is not None and Image is not None:
+        exp_dir = tmp_path / 'export_smoke'
+        exp_dir.mkdir()
+        (exp_dir / 'recognition.onnx').write_bytes(b'fake-onnx')
+        img_path = tmp_path / 'pill.png'
+        Image.new('RGB', (64, 64), color=(120, 180, 200)).save(img_path)
+
+        cases = gen_mod.generate_smoke_tests(
+            export_dir=exp_dir,
+            sample_images=[img_path],
+            num_samples=1,
+            runner=lambda _m, _x: np.array([[0.1, 0.9]], dtype=np.float32),
+        )
+        assert len(cases) == 1
+        assert cases[0]['model'] == 'recognition.onnx'
+        assert cases[0]['input'] == 'smoke/recognition_sample_0.npy'
+        assert cases[0]['expected_shape'] == [1, 2]
+        assert cases[0]['expected_class_index'] == 1
+        assert (exp_dir / 'smoke' / 'recognition_sample_0.npy').is_file()
+        assert (exp_dir / 'smoke_tests.json').is_file()
+
+    # 2. train_worker.py phai fail ro rang (khong im lang nop ban nhap) khi thieu smoke_tests.json
+    class _StubClient:
+        def __init__(self) -> None:
+            self.failed_log: str | None = None
+            self.completed = False
+
+        def claim_next(self):
+            return {
+                'id': 7,
+                'target_version': '7.0.0',
+                'note': 'test',
+                'dataset_url': '/api/training-jobs/7/dataset.zip',
+                'complete_url': '/api/training-jobs/7/complete',
+                'fail_url': '/api/training-jobs/7/fail',
+                'targets': [{'code': '64'}],
+            }
+
+        def download_dataset(self, _url: str, dest_zip: Path) -> None:
+            dest_zip.parent.mkdir(parents=True, exist_ok=True)
+            with zipfile.ZipFile(dest_zip, 'w') as zf:
+                zf.writestr('dataset_manifest.json', json.dumps({'images': []}))
+
+        def complete_job(self, *_args, **_kwargs):
+            self.completed = True
+            return {}
+
+        def fail_job(self, _url: str, log: str) -> None:
+            self.failed_log = log
+
+    stub = _StubClient()
+    # Lenh train gia tao evaluation.json nhung KHONG tao smoke_tests.json
+    fake_train_script = tmp_path / 'fake_train.py'
+    fake_train_script.write_text(
+        'import json, os, pathlib\n'
+        'exp = pathlib.Path(os.environ["EXPORT_DIR"])\n'
+        '(exp / "recognition.onnx").write_bytes(b"w")\n'
+        '(exp / "evaluation.json").write_text(json.dumps({"recognition": {}}), encoding="utf-8")\n',
+        encoding='utf-8',
+    )
+    worker_mod.process_one_job(
+        client=stub,
+        work_root=tmp_path / 'worker_jobs',
+        demo=False,
+        train_cmd=f'"{sys.executable}" "{fake_train_script}"',
+    )
+    assert stub.completed is False
+    assert stub.failed_log is not None
+    assert 'smoke_tests.json' in stub.failed_log
