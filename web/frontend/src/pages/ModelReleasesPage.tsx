@@ -221,9 +221,9 @@ export function ModelReleasesPage() {
                       </td>
                       <td>
                         <Badge status={gateLook.status}>{gateLook.label}</Badge>
-                        {gate.is_rollback && (
+                        {gate.is_rollback && gate.publishable && (
                           <div className="hint" style={{ marginTop: 4 }}>
-                            Rollback an toàn
+                            Cho phép rollback
                           </div>
                         )}
                       </td>

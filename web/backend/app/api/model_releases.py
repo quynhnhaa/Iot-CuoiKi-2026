@@ -428,6 +428,28 @@ async def upload_release(
     )
 
 
+def _verify_stored_archive_integrity(release: ModelRelease) -> None:
+    """Dam bao tep .tar.gz tren dia van ton tai va khop SHA-256 truoc khi xuat ban/rollback."""
+    archive_path = get_settings().model_releases_dir / release.stored_name
+    if not archive_path.is_file():
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            f'Không tìm thấy tệp gói model v{release.version} trên máy chủ để xuất bản',
+        )
+    digest = hashlib.sha256()
+    with archive_path.open('rb') as handle:
+        while True:
+            chunk = handle.read(CHUNK_BYTES)
+            if not chunk:
+                break
+            digest.update(chunk)
+    if digest.hexdigest() != release.sha256.lower():
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            f'Tệp gói model v{release.version} trên đĩa bị sai mã kiểm tra SHA-256',
+        )
+
+
 @router.post('/{release_id}/publish', response_model=ModelReleaseRead)
 def publish_release(
     release_id: int,
@@ -437,6 +459,8 @@ def publish_release(
     release = session.get(ModelRelease, release_id)
     if release is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, 'Không tìm thấy phiên bản model')
+
+    _verify_stored_archive_integrity(release)
 
     published_release = _get_published_release(session)
     published_manifest = (

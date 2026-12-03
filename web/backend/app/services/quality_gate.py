@@ -184,18 +184,45 @@ def evaluate_quality_gate(
     try:
         metrics, evaluation = _extract_recognition_summary(manifest)
     except ValueError as error:
+        if is_rollback:
+            warnings.append(
+                f'Bản lưu trữ có báo cáo đánh giá không đọc được ({error}), nhưng vẫn cho phép rollback vì đã từng xuất bản.'
+            )
+            return QualityGateResult(
+                status='demo' if bundle_kind == 'demo' else 'failed',
+                bundle_kind=bundle_kind,
+                deployment_scope=deployment_scope,
+                publishable=True,
+                is_rollback=True,
+                reasons=[],
+                warnings=warnings,
+            )
         return QualityGateResult(
             status='demo' if bundle_kind == 'demo' else 'failed',
             bundle_kind=bundle_kind,
             deployment_scope=deployment_scope,
             publishable=False,
-            is_rollback=is_rollback,
+            is_rollback=False,
             reasons=[f'Báo cáo đánh giá không hợp lệ: {error}'],
             warnings=warnings,
         )
 
-    # 1. Goi Demo: mac dinh chan, chi mo khi bat co test LAN co lap.
+    # 1. Goi Demo: mac dinh chan chieu di len; luon cho phep rollback neu ban nay da tung xuat ban.
     if bundle_kind == 'demo':
+        if is_rollback:
+            warnings.append(
+                'Bản Demo đã từng xuất bản trước đó — cho phép rollback (bỏ qua kiểm tra ngưỡng khi lùi phiên bản).'
+            )
+            return QualityGateResult(
+                status='demo',
+                bundle_kind='demo',
+                deployment_scope=deployment_scope,
+                publishable=True,
+                is_rollback=True,
+                metrics=metrics,
+                reasons=[],
+                warnings=warnings,
+            )
         if settings.quality_gate_allow_demo_publish:
             warnings.append(
                 'Đang bật WEB_QUALITY_GATE_ALLOW_DEMO_PUBLISH: cho phép xuất bản gói Demo chỉ để test LAN cô lập.'
@@ -205,7 +232,7 @@ def evaluate_quality_gate(
                 bundle_kind='demo',
                 deployment_scope=deployment_scope,
                 publishable=True,
-                is_rollback=is_rollback,
+                is_rollback=False,
                 metrics=metrics,
                 reasons=[],
                 warnings=warnings,
@@ -215,7 +242,7 @@ def evaluate_quality_gate(
             bundle_kind='demo',
             deployment_scope=deployment_scope,
             publishable=False,
-            is_rollback=is_rollback,
+            is_rollback=False,
             metrics=metrics,
             reasons=[
                 'Gói Demo/stub bị chặn xuất bản theo mặc định (chỉ bật WEB_QUALITY_GATE_ALLOW_DEMO_PUBLISH=true khi test LAN cô lập).'
@@ -223,8 +250,22 @@ def evaluate_quality_gate(
             warnings=warnings,
         )
 
-    # 2. Kiem tra ket qua danh gia Recognition bat buoc.
+    # 2. Kiem tra ket qua danh gia Recognition bat buoc (chi chan chieu di len, khong chan rollback).
     if evaluation is None or metrics.accuracy is None or metrics.macro_f1 is None or not metrics.per_class_f1:
+        if is_rollback:
+            warnings.append(
+                'Bản lưu trữ thiếu báo cáo đánh giá (có thể phát hành trước khi có Quality Gate) — vẫn cho phép rollback vì đã từng xuất bản.'
+            )
+            return QualityGateResult(
+                status='failed',
+                bundle_kind='production',
+                deployment_scope=deployment_scope,
+                publishable=True,
+                is_rollback=True,
+                metrics=metrics,
+                reasons=[],
+                warnings=warnings,
+            )
         reasons.append(
             'Thiếu kết quả đánh giá mô hình Recognition (cần đầy đủ accuracy, macro_f1 và per_class_f1 trong manifest.json).'
         )
@@ -233,7 +274,7 @@ def evaluate_quality_gate(
             bundle_kind='production',
             deployment_scope=deployment_scope,
             publishable=False,
-            is_rollback=is_rollback,
+            is_rollback=False,
             metrics=metrics,
             reasons=reasons,
             warnings=warnings,
@@ -428,6 +469,24 @@ def evaluate_quality_gate(
                 )
 
     passed = len(reasons) == 0
+    if is_rollback and not passed:
+        # Gate chan duong di len, khong chan duong di lui ve ban da tung xuat ban.
+        warnings.append(
+            'Cho phép rollback về bản lưu trữ dù không đạt bộ ngưỡng hiện tại: ' + '; '.join(reasons)
+        )
+        return QualityGateResult(
+            status='failed',
+            bundle_kind='production',
+            deployment_scope=deployment_scope,
+            publishable=True,
+            is_rollback=True,
+            comparison_comparable=comparison_comparable,
+            metrics=metrics,
+            delta=delta,
+            reasons=[],
+            warnings=warnings,
+        )
+
     return QualityGateResult(
         status='passed' if passed else 'failed',
         bundle_kind='production',

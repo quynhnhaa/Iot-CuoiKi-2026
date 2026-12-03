@@ -68,7 +68,7 @@ Tệp đầu ra mặc định nằm tại `model/runs/bundles/pill-model-v1.0.0.
    - Có báo cáo đánh giá Recognition trên cả lớp thuốc cũ & mới: `Accuracy >= 0.95`, `Macro F1 >= 0.95`, mọi `Per-class F1 >= 0.90`.
    - Khi so sánh trên cùng tập kiểm thử (`dataset_fingerprint`) với bản đang chạy: `Macro F1` không tụt quá `0.5` điểm phần trăm (`WEB_QUALITY_GATE_MAX_MACRO_F1_DROP=0.005`); nếu khác tập kiểm thử sẽ hiện cảnh báo và không tính delta trực tiếp.
    - Mô hình cố định Detector/Defect khớp `SHA-256` & tương thích; nếu có Verifier thì phải khớp `SHA-256` với Recognition mới, khớp số lớp và có kết quả đánh giá sau cập nhật.
-   - Bấm **Xuất bản** (phục vụ thử nghiệm đồ án — cơ chế khóa cấp phát thuốc thực tế trong `decision_simulator.py` vẫn giữ nguyên). Khi cần hạ cấp khẩn cấp về bản cũ đã lưu trữ (`archived`) đạt ngưỡng tối thiểu, bấm **Quay lại bản này**.
+   - Bấm **Xuất bản** (phục vụ thử nghiệm đồ án — cơ chế khóa cấp phát thuốc thực tế trong `decision_simulator.py` vẫn giữ nguyên). Khi cần hạ cấp khẩn cấp về bản đã từng xuất bản (`archived`), bấm **Quay lại bản này** — cổng chất lượng chỉ chặn đường đi lên (`draft → published`), không chặn rollback về bản `archived` (chỉ kiểm tra toàn vẹn tệp & `SHA-256`).
 4. Vào mục **Tài khoản**, tạo riêng **2 tài khoản dùng `X-API-Key`** để giới hạn quyền tối thiểu:
    - Vai trò `Thiết bị (Pi)` (`machine`) cho Raspberry Pi (chỉ ghi sự kiện đếm & tải OTA).
    - Vai trò `Máy train GPU` (`trainer`) cho máy chạy `train_worker.py` (chỉ nhận job train, tải dataset & nộp gói `.tar.gz`).

@@ -396,3 +396,66 @@ def test_layer1_evaluate_and_package_recognition_bundle(tmp_path):
     assert info['manifest']['bundle_kind'] == 'production'
     assert info['manifest']['evaluation']['recognition']['macro_f1'] == 1.0
     assert info['manifest']['deployment_scope'] == 'academic_experiment_only'
+
+
+def test_rollback_always_allowed_for_legacy_demo_or_stricter_thresholds_but_verifies_sha256(
+    client, tmp_path, monkeypatch
+):
+    from app.config import get_settings
+    from app.models import ModelRelease, ReleaseStatus
+
+    settings = get_settings()
+    releases_dir = tmp_path / 'releases'
+    monkeypatch.setattr(settings, 'model_releases_dir', releases_dir)
+    admin_hdrs = auth_headers(client, 'qg-admin-rb', 'admin')
+
+    # 1. Gia lap ban legacy v5.0.0 (khong co evaluation) da tung PUBLISHED tu truoc khi co gate
+    legacy_tar, _ = _make_release_tar('5.0.0', bundle_kind='production', evaluation=None)
+    r_legacy = _upload(client, admin_hdrs, '5.0.0', legacy_tar).json()
+    assert r_legacy['quality_gate']['publishable'] is False
+    with client.session_factory() as session:
+        row = session.get(ModelRelease, r_legacy['id'])
+        assert row is not None
+        row.status = ReleaseStatus.PUBLISHED
+        session.commit()
+
+    # 2. Xuat ban v5.1.0 dat gate -> v5.0.0 chuyen thanh ARCHIVED
+    v2_tar, _ = _make_release_tar('5.1.0', evaluation=_valid_eval(accuracy=0.98, macro_f1=0.98))
+    r_v2 = _upload(client, admin_hdrs, '5.1.0', v2_tar).json()
+    assert client.post(f'/api/model-releases/{r_v2["id"]}/publish', headers=admin_hdrs).status_code == 200
+
+    # Kiem tra danh sach: ban ARCHIVED v5.0.0 khong co evaluation van co publishable=True de rollback
+    listed = {r['version']: r for r in client.get('/api/model-releases', headers=admin_hdrs).json()}
+    assert listed['5.0.0']['status'] == 'archived'
+    assert listed['5.0.0']['quality_gate']['is_rollback'] is True
+    assert listed['5.0.0']['quality_gate']['publishable'] is True
+
+    # Rollback ve v5.0.0 thanh cong 200
+    rb_legacy = client.post(f'/api/model-releases/{r_legacy["id"]}/publish', headers=admin_hdrs)
+    assert rb_legacy.status_code == 200
+    assert rb_legacy.json()['status'] == 'published'
+
+    # 3. Nang nguong .env cao hon v5.1.0 (0.99 > 0.98) -> van cho rollback ve ARCHIVED v5.1.0
+    monkeypatch.setattr(settings, 'quality_gate_min_recognition_accuracy', 0.99)
+    monkeypatch.setattr(settings, 'quality_gate_min_recognition_macro_f1', 0.99)
+    rb_v2 = client.post(f'/api/model-releases/{r_v2["id"]}/publish', headers=admin_hdrs)
+    assert rb_v2.status_code == 200
+
+    # 4. Rollback ban Demo da tung xuat ban van thanh cong ke ca khi ALLOW_DEMO=False
+    monkeypatch.setattr(settings, 'quality_gate_allow_demo_publish', True)
+    demo_tar, _ = _make_release_tar('5.2.0', bundle_kind='demo', evaluation=None)
+    r_demo = _upload(client, admin_hdrs, '5.2.0', demo_tar).json()
+    assert client.post(f'/api/model-releases/{r_demo["id"]}/publish', headers=admin_hdrs).status_code == 200
+    monkeypatch.setattr(settings, 'quality_gate_allow_demo_publish', False)
+    # Quay lai v5.1.0 de v5.2.0 thanh ARCHIVED, sau do rollback ve v5.2.0
+    assert client.post(f'/api/model-releases/{r_v2["id"]}/publish', headers=admin_hdrs).status_code == 200
+    rb_demo = client.post(f'/api/model-releases/{r_demo["id"]}/publish', headers=admin_hdrs)
+    assert rb_demo.status_code == 200
+
+    # 5. Neu tep .tar.gz tren dia bi hong (sai SHA-256) -> chan rollback 409
+    with client.session_factory() as session:
+        v2_row = session.get(ModelRelease, r_v2['id'])
+        assert v2_row is not None
+        (releases_dir / v2_row.stored_name).write_bytes(b'corrupted-on-disk')
+    corrupt_rb = client.post(f'/api/model-releases/{r_v2["id"]}/publish', headers=admin_hdrs)
+    assert corrupt_rb.status_code == 409
