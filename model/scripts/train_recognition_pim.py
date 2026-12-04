@@ -23,15 +23,22 @@ from torchvision import transforms
 
 ROOT=Path(__file__).resolve().parents[2]
 VENDOR=ROOT/'model/vendor/FGVC-PIM'
+sys.path.insert(0,str(ROOT/'model/src'))
 sys.path.insert(0,str(VENDOR))
 from models.builder import build_resnet50  # noqa: E402
+from recognition.preprocess import (  # noqa: E402
+    DEFAULT_IMAGE_SIZE,
+    IMAGENET_MEAN,
+    IMAGENET_STD,
+    compute_eval_resize_hw,
+)
 
 CLASSES=[64,91,89,99,51,46,10]
 CLASS_TO_INDEX={value:index for index,value in enumerate(CLASSES)}
 ROI=ROOT/'data/processed/vaipe/recognition/yolov7_rois'
 WEIGHTS=ROOT/'model/checkpoints/resnet50_imagenet1k_v1.pth'
 RUNS=ROOT/'model/runs/recognition'
-CONFIG={'epochs':20,'batch_size':4,'accumulation':2,'image_size':320,'workers':4,
+CONFIG={'epochs':20,'batch_size':4,'accumulation':2,'image_size':DEFAULT_IMAGE_SIZE,'workers':4,
         'learning_rate':0.0002,'weight_decay':0.0005,'fpn_size':256,
         'num_selects':{'layer1':32,'layer2':32,'layer3':32,'layer4':32},
         'loss_weights':{'base':0.5,'select':0.0,'drop':5.0,'combiner':1.0},
@@ -41,14 +48,15 @@ class ROIDataset(Dataset):
     def __init__(self,split,image_size):
         with (ROI/f'{split}.csv').open(newline='') as f:self.rows=list(csv.DictReader(f))
         self.split=split
-        normalize=transforms.Normalize([0.485,0.456,0.406],[0.229,0.224,0.225])
+        resize_hw=compute_eval_resize_hw(image_size,image_size)
+        normalize=transforms.Normalize(list(IMAGENET_MEAN),list(IMAGENET_STD))
         if split=='train':
-            self.transform=transforms.Compose([transforms.Resize((360,360)),
+            self.transform=transforms.Compose([transforms.Resize(resize_hw),
                 transforms.RandomCrop(image_size),transforms.RandomHorizontalFlip(),
                 transforms.ColorJitter(brightness=.12,contrast=.12,saturation=.08),
                 transforms.ToTensor(),normalize])
         else:
-            self.transform=transforms.Compose([transforms.Resize((360,360)),
+            self.transform=transforms.Compose([transforms.Resize(resize_hw),
                 transforms.CenterCrop(image_size),transforms.ToTensor(),normalize])
     def __len__(self):return len(self.rows)
     def __getitem__(self,index):

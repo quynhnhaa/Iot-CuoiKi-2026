@@ -621,12 +621,25 @@ def test_smoke_test_generator_and_train_worker_fail_fast_without_smoke_tests(tmp
         exp_dir = tmp_path / 'export_smoke'
         exp_dir.mkdir()
         (exp_dir / 'recognition.onnx').write_bytes(b'fake-onnx')
+        (exp_dir / 'config.json').write_text(
+            json.dumps(
+                {
+                    'recognition': {
+                        'file': 'recognition.onnx',
+                        'class_names': ['64', '91'],
+                        'input_size': [320, 320],
+                    }
+                }
+            ),
+            encoding='utf-8',
+        )
         img_path = tmp_path / 'pill.png'
         Image.new('RGB', (64, 64), color=(120, 180, 200)).save(img_path)
 
         cases = gen_mod.generate_smoke_tests(
             export_dir=exp_dir,
             sample_images=[img_path],
+            sample_labels=['91'],
             num_samples=1,
             runner=lambda _m, _x: np.array([[0.1, 0.9]], dtype=np.float32),
         )
@@ -637,6 +650,19 @@ def test_smoke_test_generator_and_train_worker_fail_fast_without_smoke_tests(tmp
         assert cases[0]['expected_class_index'] == 1
         assert (exp_dir / 'smoke' / 'recognition_sample_0.npy').is_file()
         assert (exp_dir / 'smoke_tests.json').is_file()
+
+        # Neu model du doan sai nhan that -> phai fail ngay luc sinh
+        try:
+            gen_mod.generate_smoke_tests(
+                export_dir=exp_dir,
+                sample_images=[img_path],
+                sample_labels=['64'],
+                num_samples=1,
+                runner=lambda _m, _x: np.array([[0.1, 0.9]], dtype=np.float32),
+            )
+            raise AssertionError('Expected RuntimeError when model prediction mismatches ground truth')
+        except RuntimeError as error:
+            assert 'du doan sai' in str(error)
 
     # 2. train_worker.py phai fail ro rang (khong im lang nop ban nhap) khi thieu smoke_tests.json
     class _StubClient:
@@ -686,3 +712,229 @@ def test_smoke_test_generator_and_train_worker_fail_fast_without_smoke_tests(tmp
     assert stub.completed is False
     assert stub.failed_log is not None
     assert 'smoke_tests.json' in stub.failed_log
+
+
+def test_strict_config_contract_no_silent_skips_or_fallbacks(client, tmp_path, monkeypatch):
+    from app.config import get_settings
+
+    settings = get_settings()
+    monkeypatch.setattr(settings, 'model_releases_dir', tmp_path / 'releases')
+    admin_hdrs = auth_headers(client, 'qg-admin-strict', 'admin')
+
+    repo_root = Path(__file__).resolve().parents[3]
+    eval_spec = importlib.util.spec_from_file_location(
+        'eval_strict_mod', repo_root / 'model' / 'scripts' / 'evaluate_recognition_bundle.py'
+    )
+    gen_spec = importlib.util.spec_from_file_location(
+        'gen_strict_mod', repo_root / 'model' / 'scripts' / 'generate_onnx_smoke_tests.py'
+    )
+    bridge_spec = importlib.util.spec_from_file_location(
+        'bridge_strict_mod', repo_root / 'model' / 'scripts' / 'run_train_and_export.py'
+    )
+    assert eval_spec and eval_spec.loader and gen_spec and gen_spec.loader and bridge_spec and bridge_spec.loader
+    eval_mod = importlib.util.module_from_spec(eval_spec)
+    gen_mod = importlib.util.module_from_spec(gen_spec)
+    bridge_mod = importlib.util.module_from_spec(bridge_spec)
+    eval_spec.loader.exec_module(eval_mod)
+    gen_spec.loader.exec_module(gen_mod)
+    bridge_spec.loader.exec_module(bridge_mod)
+
+    # 1. Dat ten trong so khac quy uoc (best.onnx, yolo_last.onnx) va khong khai bao config.json:
+    #    - evaluate_recognition_bundle.py PHAI raise (khong am tham de model_file=None)
+    #    - inspect_fixed_components() PHAI ghi compatible=False (khong tra {})
+    unnamed_dir = tmp_path / 'unnamed_export'
+    unnamed_dir.mkdir()
+    (unnamed_dir / 'best.onnx').write_bytes(b'rec')
+    (unnamed_dir / 'yolo_last.onnx').write_bytes(b'det')
+    preds_csv = tmp_path / 'preds.csv'
+    preds_csv.write_text('true_label,pred_label,sample_id\n64,64,s1\n91,91,s2\n', encoding='utf-8')
+    try:
+        eval_mod.build_evaluation_report(
+            export_dir=unnamed_dir,
+            dataset_id='val',
+            predictions_path=preds_csv,
+            supported_targets=['64', '91'],
+        )
+        raise AssertionError('Expected FileNotFoundError when recognition file is undeclared')
+    except FileNotFoundError as error:
+        assert 'recognition.file' in str(error)
+
+    fixed_missing = eval_mod.inspect_fixed_components(unnamed_dir, {})
+    assert fixed_missing['detector']['compatible'] is False
+    assert fixed_missing['defect']['compatible'] is False
+
+    # 2. Backend Quality Gate chan khi fixed_components rong ({}) hoac recognition.model_file la None
+    empty_fixed_tar, _ = _make_release_tar(
+        '8.0.0',
+        evaluation=_valid_eval(fixed_components={}),
+    )
+    r_empty_fixed = _upload(client, admin_hdrs, '8.0.0', empty_fixed_tar).json()
+    assert r_empty_fixed['quality_gate']['publishable'] is False
+    assert r_empty_fixed['quality_gate']['metrics']['fixed_components_compatible'] is False
+    assert any('detector' in reason for reason in r_empty_fixed['quality_gate']['reasons'])
+    assert any('defect' in reason for reason in r_empty_fixed['quality_gate']['reasons'])
+    assert client.post(f'/api/model-releases/{r_empty_fixed["id"]}/publish', headers=admin_hdrs).status_code == 409
+
+    eval_no_rec_file = _valid_eval()
+    eval_no_rec_file['recognition']['model_file'] = None
+    no_rec_tar, _ = _make_release_tar('8.0.1', evaluation=eval_no_rec_file)
+    r_no_rec = _upload(client, admin_hdrs, '8.0.1', no_rec_tar).json()
+    assert r_no_rec['quality_gate']['publishable'] is False
+    assert any('model_file' in reason for reason in r_no_rec['quality_gate']['reasons'])
+    assert client.post(f'/api/model-releases/{r_no_rec["id"]}/publish', headers=admin_hdrs).status_code == 409
+
+    # 3. run_train_and_export.export_artifacts ghi giao uoc config.json day du -> eval doc dung ca ten tuy chinh
+    weights_src = tmp_path / 'weights_custom'
+    weights_src.mkdir()
+    (weights_src / 'best.pt').write_bytes(b'rec-custom')
+    (weights_src / 'yolo_last.pt').write_bytes(b'det-custom')
+    (weights_src / 'def_v2.pt').write_bytes(b'def-custom')
+    exported_dir = tmp_path / 'exported_custom'
+    cfg = bridge_mod.export_artifacts(
+        export_dir=exported_dir,
+        version='8.1.0',
+        targets=['64', '91'],
+        image_count=10,
+        weights_dir=weights_src,
+        recognition_file='best.pt',
+        detector_file='yolo_last.pt',
+        defect_file='def_v2.pt',
+        class_order=['91', '64'],
+        input_size=(320, 320),
+    )
+    assert cfg['recognition']['file'] == 'best.pt'
+    assert cfg['recognition']['class_names'] == ['91', '64']
+    assert cfg['recognition']['input_size'] == [320, 320]
+    assert cfg['recognition']['preprocess']['resize_size'] == [360, 360]
+    assert cfg['detector']['file'] == 'yolo_last.pt'
+    assert cfg['defect']['file'] == 'def_v2.pt'
+
+    rep_custom = eval_mod.build_evaluation_report(
+        export_dir=exported_dir,
+        dataset_id='val',
+        predictions_path=preds_csv,
+    )
+    assert rep_custom['recognition']['model_file'] == 'best.pt'
+    assert rep_custom['fixed_components']['detector']['compatible'] is True
+    assert rep_custom['fixed_components']['defect']['compatible'] is True
+
+    # 4. generate_onnx_smoke_tests.py:
+    #    (a) Bo nhanh du phong '*.onnx' theo bang chu cai (khong chon nham defect.onnx)
+    ambig_dir = tmp_path / 'ambig_onnx'
+    ambig_dir.mkdir()
+    (ambig_dir / 'defect.onnx').write_bytes(b'def')
+    (ambig_dir / 'detector.onnx').write_bytes(b'det')
+    (ambig_dir / 'model.onnx').write_bytes(b'rec')
+    try:
+        gen_mod._find_recognition_onnx(ambig_dir, None, {})
+        raise AssertionError('Expected FileNotFoundError instead of alphabetical *.onnx fallback')
+    except FileNotFoundError as error:
+        assert 'recognition.file' in str(error)
+
+    assert (
+        gen_mod._find_recognition_onnx(ambig_dir, None, {'recognition': {'file': 'model.onnx'}}) == 'model.onnx'
+    )
+
+    #    (b) Shape ONNX dong -> KHONG mac dinh 320x320; phai bao loi neu chua khai input_size
+    try:
+        gen_mod._resolve_input_hw(onnx_input_shape=[1, 3, 'height', 'width'], config={}, explicit_input_size=None)
+        raise AssertionError('Expected ValueError for dynamic ONNX input shape without input_size')
+    except ValueError as error:
+        assert 'input_size' in str(error)
+
+    assert (
+        gen_mod._resolve_input_hw(
+            onnx_input_shape=[1, 3, None, None],
+            config={'recognition': {'input_size': [320, 320]}},
+            explicit_input_size=None,
+        )
+        == (320, 320)
+    )
+    try:
+        gen_mod._resolve_input_hw(
+            onnx_input_shape=[1, 3, 320, 320],
+            config={},
+            explicit_input_size='224',
+        )
+        raise AssertionError('Expected ValueError when explicit input_size mismatches static ONNX shape')
+    except ValueError:
+        pass
+
+    #    (c) Doi chieu nhan that (ground truth) theo class_names; that bai ngay neu model du doan lech
+    assert (
+        gen_mod._verify_smoke_prediction(
+            model_rel='model.onnx',
+            image_path=Path('pill_91.jpg'),
+            true_label='91',
+            class_names=['64', '91'],
+            output_shape=[1, 2],
+            predicted_class_index=1,
+        )
+        == 1
+    )
+    try:
+        gen_mod._verify_smoke_prediction(
+            model_rel='model.onnx',
+            image_path=Path('pill_91.jpg'),
+            true_label='91',
+            class_names=['64', '91'],
+            output_shape=[1, 2],
+            predicted_class_index=0,
+        )
+        raise AssertionError('Expected RuntimeError when model predicts wrong class on smoke sample')
+    except RuntimeError as error:
+        assert 'du doan sai' in str(error)
+
+    try:
+        gen_mod._resolve_class_names(config={'targets': ['64', '91']}, explicit_class_names=None)
+        raise AssertionError('Expected ValueError when recognition.class_names is missing')
+    except ValueError as error:
+        assert 'recognition.class_names' in str(error)
+
+    #    (d) Thong bao loi manifest giai 0 anh tach bach voi truong hop chua truyen tham so
+    bad_manifest = tmp_path / 'broken_manifest.csv'
+    bad_manifest.write_text(
+        'image_path,class_id\nmissing/img1.jpg,64\nmissing/img2.jpg,91\n',
+        encoding='utf-8',
+    )
+    (ambig_dir / 'config.json').write_text(
+        json.dumps(
+            {
+                'recognition': {
+                    'file': 'model.onnx',
+                    'class_names': ['64', '91'],
+                    'input_size': [320, 320],
+                }
+            }
+        ),
+        encoding='utf-8',
+    )
+    try:
+        gen_mod.generate_smoke_tests(export_dir=ambig_dir, dataset_manifest=bad_manifest, num_samples=2)
+        raise AssertionError('Expected ValueError when manifest resolves 0 images')
+    except ValueError as error:
+        msg = str(error)
+        assert 'da doc 2 dong' in msg
+        assert 'khong thay tep anh: 2' in msg
+        assert 'image_path' in msg
+        assert 'Chua truyen nguon anh mau' not in msg
+
+    try:
+        gen_mod.generate_smoke_tests(export_dir=ambig_dir, num_samples=2)
+        raise AssertionError('Expected ValueError when neither manifest nor sample_images is provided')
+    except ValueError as error:
+        assert '--dataset-manifest' in str(error) and '--sample-images' in str(error)
+
+    #    (e) Manifest hop le giu lai ca (path, label) thay vi bo nhan that
+    img_a = tmp_path / 'sample_64.jpg'
+    img_b = tmp_path / 'sample_91.jpg'
+    img_a.write_bytes(b'jpg-a')
+    img_b.write_bytes(b'jpg-b')
+    good_manifest = tmp_path / 'good_manifest.csv'
+    good_manifest.write_text(
+        f'crop_path,class_id\n{img_a.name},64\n{img_b.name},91\n',
+        encoding='utf-8',
+    )
+    entries, stats = gen_mod._resolve_manifest_image_entries(good_manifest, limit=2)
+    assert stats['total_rows'] == 2
+    assert [(p.name, lbl) for p, lbl in entries] == [('sample_64.jpg', '64'), ('sample_91.jpg', '91')]

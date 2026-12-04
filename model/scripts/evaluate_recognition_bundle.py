@@ -20,7 +20,6 @@ import hashlib
 import json
 import math
 from pathlib import Path
-import sys
 from typing import Any
 
 PROTOCOL_VERSION = 'recognition_v1'
@@ -149,21 +148,38 @@ def _check_onnx_loadable(path: Path) -> tuple[bool, str | None]:
 def _find_component_file(export_dir: Path, config: dict[str, Any], component: str) -> str | None:
     section = config.get(component)
     if isinstance(section, dict) and isinstance(section.get('file'), str) and section['file'].strip():
-        return section['file'].strip()
+        return section['file'].strip().replace('\\', '/')
+    matches: list[str] = []
     for ext in ('.onnx', '.pt', '.pth'):
         for candidate in sorted(export_dir.rglob(f'*{component}*{ext}')):
             if candidate.is_file():
-                return candidate.relative_to(export_dir).as_posix()
+                matches.append(candidate.relative_to(export_dir).as_posix())
+    if len(matches) == 1:
+        return matches[0]
+    if len(matches) > 1:
+        raise ValueError(
+            f'Tim thay nhieu tep trong so khop "{component}" trong {export_dir}: {matches}. '
+            f'Hay khai bao ro {component}.file trong config.json.'
+        )
     return None
 
 
 def inspect_fixed_components(export_dir: Path, config: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    """Kiem tra Detector va Defect co dinh: ton tai tep, SHA-256 va tuong thich (khong re-train)."""
+    """Kiem tra Detector va Defect co dinh: ton tai tep, SHA-256 va tuong thich (khong bo qua im lang)."""
     fixed: dict[str, dict[str, Any]] = {}
     root = export_dir.resolve()
     for component in ('detector', 'defect'):
         rel_file = _find_component_file(export_dir, config, component)
         if rel_file is None:
+            fixed[component] = {
+                'file': None,
+                'sha256': None,
+                'compatible': False,
+                'note': (
+                    f'Khong tim thay tep trong so {component} trong EXPORT_DIR '
+                    f'(hay khai bao {component}.file trong config.json).'
+                ),
+            }
             continue
         target = (export_dir / rel_file).resolve()
         if root not in target.parents or not target.is_file():
@@ -276,13 +292,21 @@ def build_evaluation_report(
     config_path = export_dir / 'config.json'
     config = json.loads(config_path.read_text(encoding='utf-8')) if config_path.is_file() else {}
 
-    targets = [str(item).strip() for item in (supported_targets or config.get('targets') or []) if str(item).strip()]
+    rec_cfg = config.get('recognition') if isinstance(config.get('recognition'), dict) else {}
+    config_targets = rec_cfg.get('class_names') or config.get('targets') or []
+    targets = [str(item).strip() for item in (supported_targets or config_targets) if str(item).strip()]
     recognition_file = _find_component_file(export_dir, config, 'recognition')
-    recognition_sha256: str | None = None
-    if recognition_file is not None:
-        rec_path = (export_dir / recognition_file).resolve()
-        if export_dir.resolve() in rec_path.parents and rec_path.is_file():
-            recognition_sha256 = sha256_file(rec_path)
+    if recognition_file is None:
+        raise FileNotFoundError(
+            f'Khong tim thay tep trong so Recognition trong {export_dir}. '
+            'Hay khai bao recognition.file trong config.json (hoac truyen --recognition-file luc export).'
+        )
+    rec_path = (export_dir / recognition_file).resolve()
+    if export_dir.resolve() not in rec_path.parents or not rec_path.is_file():
+        raise FileNotFoundError(
+            f'Tep trong so Recognition "{recognition_file}" khai bao trong config.json khong ton tai trong {export_dir}.'
+        )
+    recognition_sha256 = sha256_file(rec_path)
 
     fixed_manifest_fp = (
         sha256_file(eval_dataset_manifest_path) if eval_dataset_manifest_path is not None else None

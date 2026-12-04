@@ -188,10 +188,10 @@ def _extract_recognition_summary(manifest: dict[str, Any]) -> tuple[QualityGateM
 
     fixed = evaluation.get('fixed_components')
     fixed_compatible: bool | None = None
-    if isinstance(fixed, dict) and fixed:
+    if isinstance(fixed, dict):
         fixed_compatible = all(
-            isinstance(item, dict) and item.get('compatible') is True
-            for item in fixed.values()
+            isinstance(fixed.get(comp_name), dict) and fixed[comp_name].get('compatible') is True
+            for comp_name in ('detector', 'defect')
         )
 
     sample_count = evaluation.get('sample_count')
@@ -335,11 +335,20 @@ def evaluate_quality_gate(
     rec_raw = evaluation.get('recognition') if isinstance(evaluation.get('recognition'), dict) else {}
     rec_file = rec_raw.get('model_file')
     rec_sha = str(rec_raw.get('model_sha256') or '').strip().lower() or None
-    if isinstance(rec_file, str) and rec_file:
-        declared_rec_sha = str(manifest_files.get(rec_file, '')).removeprefix('sha256:').strip().lower()
+    if not isinstance(rec_file, str) or not rec_file.strip():
+        reasons.append(
+            'Thiếu đường dẫn tệp mô hình Recognition (evaluation.recognition.model_file) để đối chiếu SHA-256.'
+        )
+    else:
+        rec_file_clean = rec_file.strip()
+        declared_rec_sha = str(manifest_files.get(rec_file_clean, '')).removeprefix('sha256:').strip().lower()
         if not declared_rec_sha:
-            reasons.append(f'Tệp mô hình Recognition "{rec_file}" không có trong manifest.files.')
-        elif rec_sha and rec_sha != declared_rec_sha:
+            reasons.append(f'Tệp mô hình Recognition "{rec_file_clean}" không có trong manifest.files.')
+        elif not rec_sha:
+            reasons.append(
+                'Thiếu mã SHA-256 mô hình Recognition (evaluation.recognition.model_sha256) trong báo cáo đánh giá.'
+            )
+        elif rec_sha != declared_rec_sha:
             reasons.append('SHA-256 mô hình Recognition trong báo cáo đánh giá không khớp tệp trong gói.')
 
     # 3. Kiem tra nguong Recognition (cau hinh qua .env).
@@ -396,9 +405,13 @@ def evaluate_quality_gate(
                     f'Bản mới bị thiếu lớp thuốc cũ so với bản đang chạy: {", ".join(dropped_targets[:6])}.'
                 )
 
-    # 5. Kiem tra Detector va Defect co dinh (SHA-256 & tuong thich, khong re-evaluate chuyen sau).
+    # 5. Kiem tra Detector va Defect co dinh (SHA-256 & tuong thich — KHONG bo qua im lang khi thieu).
     fixed_raw = evaluation.get('fixed_components')
-    if isinstance(fixed_raw, dict):
+    if not isinstance(fixed_raw, dict):
+        reasons.append(
+            'Thiếu thông tin kiểm tra thành phần cố định (detector, defect) trong evaluation.fixed_components.'
+        )
+    else:
         prev_fixed = (
             current_published_manifest.get('evaluation', {}).get('fixed_components', {})
             if isinstance(current_published_manifest, dict)
@@ -408,20 +421,35 @@ def evaluate_quality_gate(
         for comp_name in ('detector', 'defect'):
             comp = fixed_raw.get(comp_name)
             if comp is None:
+                reasons.append(
+                    f'Thiếu kết quả kiểm tra mô hình cố định "{comp_name}" trong evaluation.fixed_components.'
+                )
                 continue
             if not isinstance(comp, dict):
                 reasons.append(f'Thông tin thành phần cố định "{comp_name}" không hợp lệ.')
                 continue
             comp_file = comp.get('file')
             comp_sha = str(comp.get('sha256') or '').strip().lower()
-            if comp.get('compatible') is not True:
+            is_compatible = comp.get('compatible') is True
+            if not is_compatible:
                 note = comp.get('note') or 'không tương thích'
                 reasons.append(f'Mô hình cố định {comp_name} không tương thích: {note}.')
-            if isinstance(comp_file, str) and comp_file:
-                declared_sha = str(manifest_files.get(comp_file, '')).removeprefix('sha256:').strip().lower()
+            if not isinstance(comp_file, str) or not comp_file.strip():
+                if is_compatible:
+                    reasons.append(
+                        f'Thiếu đường dẫn tệp mô hình cố định "{comp_name}" để đối chiếu SHA-256.'
+                    )
+            else:
+                comp_file_clean = comp_file.strip()
+                declared_sha = str(manifest_files.get(comp_file_clean, '')).removeprefix('sha256:').strip().lower()
                 if not declared_sha:
-                    reasons.append(f'Thiếu tệp mô hình cố định {comp_name} ("{comp_file}") trong gói.')
-                elif comp_sha and comp_sha != declared_sha:
+                    reasons.append(f'Thiếu tệp mô hình cố định {comp_name} ("{comp_file_clean}") trong gói.')
+                elif not comp_sha:
+                    if is_compatible:
+                        reasons.append(
+                            f'Thiếu mã SHA-256 của mô hình cố định "{comp_name}" trong báo cáo đánh giá.'
+                        )
+                elif comp_sha != declared_sha:
                     reasons.append(f'SHA-256 của mô hình cố định {comp_name} không khớp với manifest.files.')
             if (
                 isinstance(prev_fixed, dict)

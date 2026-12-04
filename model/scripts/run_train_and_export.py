@@ -6,16 +6,21 @@ Nhan dung giao uoc bien moi truong ma `model/scripts/train_worker.py` truyen vao
   - TARGET_VERSION : phien ban model can xuat (vd: 1.2.0)
 
 Cach dung:
-  # 1. Dung truc tiep lam --train-cmd cho train_worker.py (co du co eval + auto smoke_tests):
+  # 1. Dung truc tiep lam --train-cmd cho train_worker.py (co du co eval + auto smoke_tests + giao uoc config.json):
   python model/scripts/train_worker.py \
     --server-url http://192.168.1.20:8000 \
     --api-key "<TRAINER_API_KEY>" \
-    --train-cmd "python model/scripts/run_train_and_export.py --weights-dir model/runs/exported_onnx --eval-predictions model/runs/exported_onnx/eval_predictions.csv --eval-dataset-manifest data/processed/vaipe/recognition/yolov7_rois/validation.csv --eval-dataset-id vaipe_golden_val --auto-smoke-tests"
+    --train-cmd "python model/scripts/run_train_and_export.py --weights-dir model/runs/exported_onnx --recognition-file recognition.onnx --detector-file detector.onnx --defect-file defect.onnx --input-size 320 --class-order 64,91,89,99,51,46,10 --eval-predictions model/runs/exported_onnx/eval_predictions.csv --eval-dataset-manifest data/processed/vaipe/recognition/yolov7_rois/validation.csv --eval-dataset-id vaipe_golden_val --auto-smoke-tests"
 
   # 2. Hoac goi kem 1 lenh train + eval tuy chinh (nhan them bien PREPARED_MANIFEST_CSV, EVAL_OUTPUT):
   python model/scripts/run_train_and_export.py \
     --trainer-cmd ".venv/Scripts/python model/scripts/train_recognition_pim.py --device cuda" \
     --weights-dir model/runs/exported_onnx \
+    --recognition-file recognition.onnx \
+    --detector-file detector.onnx \
+    --defect-file defect.onnx \
+    --input-size 320 \
+    --class-order 64,91,89,99,51,46,10 \
     --eval-predictions model/runs/exported_onnx/eval_predictions.csv \
     --eval-dataset-manifest data/processed/vaipe/recognition/yolov7_rois/validation.csv \
     --eval-dataset-id vaipe_golden_val \
@@ -32,8 +37,17 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+MODEL_SRC_DIR = REPO_ROOT / 'model' / 'src'
+if str(MODEL_SRC_DIR) not in sys.path:
+    sys.path.insert(0, str(MODEL_SRC_DIR))
+
+from recognition.preprocess import build_eval_preprocess_config, parse_input_size  # noqa: E402
 
 VERSION_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$')
+WEIGHT_EXTENSIONS = {'.onnx', '.pt', '.pth'}
 
 
 def prepare_dataset_csv(dataset_dir: Path) -> tuple[Path, list[dict], list[str]]:
@@ -83,6 +97,46 @@ def prepare_dataset_csv(dataset_dir: Path) -> tuple[Path, list[dict], list[str]]
     return csv_path, valid_rows, targets_seen
 
 
+def _resolve_component_relpath(
+    export_dir: Path,
+    component: str,
+    explicit_rel: str | None,
+) -> str | None:
+    """Xac dinh duong dan tuong doi cua tep trong so trong EXPORT_DIR (khong doan mo khi co nhieu tep)."""
+    root = export_dir.resolve()
+    if explicit_rel is not None:
+        rel = explicit_rel.strip().replace('\\', '/')
+        if not rel:
+            raise ValueError(f'--{component}-file khong duoc rong')
+        candidate = (export_dir / rel).resolve()
+        if root not in candidate.parents or not candidate.is_file():
+            raise FileNotFoundError(
+                f'Khong tim thay tep {component} da khai bao (--{component}-file={rel}) trong {export_dir}'
+            )
+        return candidate.relative_to(root).as_posix()
+
+    matches = sorted(
+        p.resolve().relative_to(root).as_posix()
+        for p in export_dir.rglob(f'*{component}*')
+        if p.is_file() and p.suffix.lower() in WEIGHT_EXTENSIONS
+    )
+    if len(matches) == 1:
+        return matches[0]
+    if len(matches) > 1:
+        raise ValueError(
+            f'Tim thay nhieu tep khop "{component}" trong {export_dir}: {matches}. '
+            f'Hay truyen ro --{component}-file.'
+        )
+    return None
+
+
+def _parse_class_order(raw: str) -> list[str]:
+    classes = [item.strip() for item in raw.split(',') if item.strip()]
+    if len(classes) != len(set(classes)):
+        raise ValueError(f'--class-order chua nhan trung lap: {classes}')
+    return classes
+
+
 def export_artifacts(
     *,
     export_dir: Path,
@@ -90,7 +144,12 @@ def export_artifacts(
     targets: list[str],
     image_count: int,
     weights_dir: Path | None,
-) -> None:
+    recognition_file: str | None = None,
+    detector_file: str | None = None,
+    defect_file: str | None = None,
+    class_order: list[str] | None = None,
+    input_size: tuple[int, int] | None = None,
+) -> dict[str, Any]:
     export_dir.mkdir(parents=True, exist_ok=True)
     exported_models: list[str] = []
 
@@ -104,6 +163,12 @@ def export_artifacts(
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(src, dst)
                 exported_models.append(rel.as_posix())
+    else:
+        exported_models = sorted(
+            p.relative_to(export_dir).as_posix()
+            for p in export_dir.rglob('*')
+            if p.is_file() and p.suffix.lower() in {'.onnx', '.pt', '.pth', '.npy', '.json'}
+        )
 
     if not exported_models:
         raise RuntimeError(
@@ -112,17 +177,81 @@ def export_artifacts(
         )
 
     config_path = export_dir / 'config.json'
-    if not config_path.is_file():
-        config = {
-            'version': version,
-            'bundle_kind': 'production',
-            'deployment_scope': 'academic_experiment_only',
-            'identity_gate_validated': False,
-            'targets': targets,
-            'training_images': image_count,
-            'exported_files': exported_models,
-        }
-        config_path.write_text(json.dumps(config, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+    existing_cfg: dict[str, Any] = {}
+    if config_path.is_file():
+        loaded = json.loads(config_path.read_text(encoding='utf-8'))
+        if isinstance(loaded, dict):
+            existing_cfg = loaded
+
+    existing_rec = existing_cfg.get('recognition') if isinstance(existing_cfg.get('recognition'), dict) else {}
+    existing_det = existing_cfg.get('detector') if isinstance(existing_cfg.get('detector'), dict) else {}
+    existing_def = existing_cfg.get('defect') if isinstance(existing_cfg.get('defect'), dict) else {}
+
+    rec_rel = _resolve_component_relpath(
+        export_dir,
+        'recognition',
+        recognition_file or (existing_rec.get('file') if isinstance(existing_rec.get('file'), str) else None),
+    )
+    det_rel = _resolve_component_relpath(
+        export_dir,
+        'detector',
+        detector_file or (existing_det.get('file') if isinstance(existing_det.get('file'), str) else None),
+    )
+    def_rel = _resolve_component_relpath(
+        export_dir,
+        'defect',
+        defect_file or (existing_def.get('file') if isinstance(existing_def.get('file'), str) else None),
+    )
+
+    resolved_class_names: list[str] | None = None
+    if class_order:
+        resolved_class_names = list(class_order)
+    elif isinstance(existing_rec.get('class_names'), list) and existing_rec['class_names']:
+        resolved_class_names = [str(item).strip() for item in existing_rec['class_names'] if str(item).strip()]
+    elif targets:
+        resolved_class_names = list(targets)
+
+    resolved_input_size: list[int] | None = None
+    if input_size is not None:
+        resolved_input_size = [int(input_size[0]), int(input_size[1])]
+    elif existing_rec.get('input_size') is not None:
+        h, w = parse_input_size(existing_rec['input_size'])
+        resolved_input_size = [h, w]
+
+    preprocess_cfg = (
+        existing_rec['preprocess']
+        if isinstance(existing_rec.get('preprocess'), dict) and input_size is None
+        else build_eval_preprocess_config(
+            (resolved_input_size[0], resolved_input_size[1]) if resolved_input_size else None
+        )
+    )
+
+    rec_section: dict[str, Any] = {
+        **existing_rec,
+        'file': rec_rel,
+        'class_names': resolved_class_names or [],
+        'input_size': resolved_input_size,
+        'preprocess': preprocess_cfg,
+    }
+    det_section: dict[str, Any] = {**existing_det, 'file': det_rel}
+    def_section: dict[str, Any] = {**existing_def, 'file': def_rel}
+
+    config: dict[str, Any] = {
+        **existing_cfg,
+        'schema_version': int(existing_cfg.get('schema_version', 1)),
+        'version': version,
+        'bundle_kind': str(existing_cfg.get('bundle_kind') or 'production'),
+        'deployment_scope': str(existing_cfg.get('deployment_scope') or 'academic_experiment_only'),
+        'identity_gate_validated': bool(existing_cfg.get('identity_gate_validated', False)),
+        'targets': resolved_class_names or targets,
+        'recognition': rec_section,
+        'detector': det_section,
+        'defect': def_section,
+        'training_images': image_count,
+        'exported_files': exported_models,
+    }
+    config_path.write_text(json.dumps(config, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+    return config
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -132,6 +261,31 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--version', default=os.environ.get('TARGET_VERSION', ''))
     parser.add_argument('--trainer-cmd', default='', help='Lenh train Recognition tuy chinh chay truoc buoc export')
     parser.add_argument('--weights-dir', type=Path, default=None, help='Thu muc chua .onnx/.pt sau khi train')
+    parser.add_argument(
+        '--recognition-file',
+        default=None,
+        help='Duong dan tuong doi tep trong so Recognition trong EXPORT_DIR (ghi vao config.json: recognition.file)',
+    )
+    parser.add_argument(
+        '--detector-file',
+        default=None,
+        help='Duong dan tuong doi tep trong so Detector co dinh trong EXPORT_DIR (ghi vao config.json: detector.file)',
+    )
+    parser.add_argument(
+        '--defect-file',
+        default=None,
+        help='Duong dan tuong doi tep trong so Defect co dinh trong EXPORT_DIR (ghi vao config.json: defect.file)',
+    )
+    parser.add_argument(
+        '--class-order',
+        default='',
+        help='Thu tu nhan lop dau ra cua model Recognition (cach nhau dau phay), khop chinh xac chi so 0..N-1',
+    )
+    parser.add_argument(
+        '--input-size',
+        default=None,
+        help='Kich thuoc anh dau vao cua model Recognition (vd: 320 hoac 320x320), bat buoc neu ONNX co shape dong',
+    )
     parser.add_argument(
         '--eval-cmd',
         default=os.environ.get('EVAL_CMD', ''),
@@ -173,6 +327,9 @@ def main(argv: list[str] | None = None) -> int:
         print(f'TARGET_VERSION khong hop le: {args.version!r}', file=sys.stderr)
         return 2
 
+    explicit_class_order = _parse_class_order(args.class_order) if args.class_order else None
+    parsed_input_size = parse_input_size(args.input_size) if args.input_size else None
+
     csv_path, rows, targets = prepare_dataset_csv(args.dataset_dir)
     print(f'[TRAIN-BRIDGE] Da chuan bi {len(rows)} anh ({len(targets)} mau: {targets}) -> {csv_path}')
 
@@ -188,16 +345,20 @@ def main(argv: list[str] | None = None) -> int:
         if proc.returncode != 0:
             return proc.returncode
 
-    # Neu --trainer-cmd da tu xuat tep vao export_dir thi khong bat buoc --weights-dir
-    already_exported = [p for p in args.export_dir.rglob('*') if p.is_file()] if args.export_dir.is_dir() else []
-    if not already_exported or args.weights_dir is not None:
-        export_artifacts(
-            export_dir=args.export_dir,
-            version=args.version,
-            targets=targets,
-            image_count=len(rows),
-            weights_dir=args.weights_dir,
-        )
+    # Luon chot giao uoc config.json (recognition/detector/defect + class_names + input_size)
+    config = export_artifacts(
+        export_dir=args.export_dir,
+        version=args.version,
+        targets=targets,
+        image_count=len(rows),
+        weights_dir=args.weights_dir,
+        recognition_file=args.recognition_file,
+        detector_file=args.detector_file,
+        defect_file=args.defect_file,
+        class_order=explicit_class_order,
+        input_size=parsed_input_size,
+    )
+    effective_targets = config['recognition'].get('class_names') or targets
 
     eval_output = args.export_dir / 'evaluation.json'
     if args.eval_cmd:
@@ -224,7 +385,7 @@ def main(argv: list[str] | None = None) -> int:
             '--dataset-id',
             args.eval_dataset_id,
             '--targets',
-            ','.join(targets),
+            ','.join(effective_targets),
         ]
         if args.eval_predictions is not None:
             cmd.extend(['--predictions', str(args.eval_predictions)])
@@ -255,6 +416,12 @@ def main(argv: list[str] | None = None) -> int:
             '--num-samples',
             str(args.smoke_num_samples),
         ]
+        if args.recognition_file:
+            smoke_cmd.extend(['--model', args.recognition_file])
+        if args.input_size:
+            smoke_cmd.extend(['--input-size', args.input_size])
+        if args.class_order:
+            smoke_cmd.extend(['--class-order', args.class_order])
         smoke_proc = subprocess.run(smoke_cmd, check=False)
         if smoke_proc.returncode != 0:
             return smoke_proc.returncode

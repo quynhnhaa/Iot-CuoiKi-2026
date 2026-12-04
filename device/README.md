@@ -29,7 +29,24 @@ Tài liệu này hướng dẫn quy trình **đóng gói → xuất bản trên 
 
 ## 3. Bước 1 — Đánh giá & Đóng gói model (trên Máy Train)
 
-Sau khi train lại mô hình **Recognition (FGVC-PIM)** trên tập thuốc cũ + thuốc mới (giữ cố định trọng số **Detector** và **Defect** trong cùng thư mục xuất), chạy bước đánh giá để sinh `evaluation.json` rồi đóng gói `.tar.gz`:
+Sau khi train lại mô hình **Recognition (FGVC-PIM)** trên tập thuốc cũ + thuốc mới (giữ cố định trọng số **Detector** và **Defect** trong cùng thư mục xuất), đảm bảo `config.json` trong thư mục xuất khai báo tường minh giao ước các tệp trọng số, thứ tự nhãn đầu ra `recognition.class_names` (khớp đúng chỉ số `0..N-1`) và `recognition.input_size` (khi dùng `run_train_and_export.py`, script sẽ tự ghi khối này qua các cờ `--recognition-file`, `--detector-file`, `--defect-file`, `--class-order`, `--input-size`):
+
+```json
+{
+  "schema_version": 1,
+  "version": "1.0.0",
+  "bundle_kind": "production",
+  "recognition": {
+    "file": "recognition.onnx",
+    "class_names": ["64", "91"],
+    "input_size": [320, 320]
+  },
+  "detector": { "file": "detector.onnx" },
+  "defect": { "file": "defect.onnx" }
+}
+```
+
+Sau đó chạy bước đánh giá để sinh `evaluation.json`, sinh `smoke_tests.json` (có đối chiếu nhãn thật) rồi đóng gói `.tar.gz`:
 
 ```bash
 # 1. Đánh giá mô hình Recognition trên tập kiểm thử CỐ ĐỊNH (tách khỏi tập train, gồm thuốc cũ + mới)
@@ -39,9 +56,11 @@ python model/scripts/evaluate_recognition_bundle.py \
   --predictions model/runs/export_v1/eval_predictions.csv \
   --eval-dataset-manifest data/processed/vaipe/recognition/yolov7_rois/validation.csv \
   --dataset-id vaipe_golden_val \
-  --targets MC-064,MC-091
+  --targets 64,91
 
-# 2. Tự động sinh smoke/*.npy và smoke_tests.json từ model ONNX + ảnh mẫu thật:
+# 2. Tự động sinh smoke/*.npy và smoke_tests.json từ model ONNX + ảnh mẫu thật
+#    (đọc recognition.file, recognition.class_names, recognition.input_size từ config.json;
+#    bước sinh sẽ fail ngay nếu model dự đoán lệch nhãn thật):
 python model/scripts/generate_onnx_smoke_tests.py \
   --export-dir model/runs/export_v1 \
   --dataset-manifest data/processed/vaipe/recognition/yolov7_rois/validation.csv \
@@ -53,7 +72,7 @@ python model/scripts/package_model_bundle.py \
   --input-dir model/runs/export_v1 \
   --eval-report model/runs/export_v1/evaluation.json \
   --smoke-tests model/runs/export_v1/smoke_tests.json \
-  --targets MC-064,MC-091 \
+  --targets 64,91 \
   --notes "Cập nhật mẫu thuốc mới"
 ```
 
@@ -65,12 +84,13 @@ Cấu trúc chuẩn của tệp `smoke_tests.json` (do `generate_onnx_smoke_test
     "model": "recognition.onnx",
     "input": "smoke/recognition_sample_0.npy",
     "expected_shape": [1, 7],
-    "expected_class_index": 0
+    "expected_class_index": 0,
+    "expected_label": "64"
   }
 ]
 ```
 
-Trong đó `model` bắt buộc là tệp `.onnx` nằm trong gói, `input` là tệp tensor `.npy` (`float32`, shape `[1, 3, H, W]`), `expected_shape` là kích thước tensor đầu ra chính và `expected_class_index` là chỉ số lớp `argmax` kỳ vọng mà `device/self_test.py` sẽ kiểm tra trước khi đổi symlink.
+Trong đó `model` bắt buộc là tệp `.onnx` nằm trong gói, `input` là tệp tensor `.npy` (`float32`, shape `[1, 3, H, W]`, tiền xử lý dùng chung từ `model/src/recognition/preprocess.py`), `expected_shape` là kích thước tensor đầu ra chính và `expected_class_index` là chỉ số lớp tương ứng với **nhãn thật** (`expected_label`, đã được xác minh khớp dự đoán của model lúc đóng gói và sẽ được `device/self_test.py` kiểm lại trên Raspberry Pi trước khi đổi symlink).
 
 Nếu muốn tạo nhanh gói mẫu (`--demo`) để kiểm thử đường truyền OTA trong mạng LAN cô lập trước khi có trọng số thật:
 
@@ -168,13 +188,14 @@ python model/scripts/train_worker.py \
   --demo --once
 
 # 2. Chạy trên máy GPU qua mạng LAN (train Recognition + tự động evaluate + tự sinh smoke_tests):
-#    Bắt buộc truyền cờ --eval-* (--eval-predictions / --eval-metrics-json / --eval-cmd),
+#    Bắt buộc truyền rõ tệp trọng số / thứ tự lớp / kích thước ảnh (để chốt giao ước config.json),
+#    cờ --eval-* (--eval-predictions / --eval-metrics-json / --eval-cmd),
 #    --eval-dataset-manifest (tập test cố định) và --auto-smoke-tests (hoặc --smoke-tests);
-#    nếu thiếu evaluation.json hoặc smoke_tests.json thì train_worker.py sẽ fail rõ ràng ngay lập tức.
+#    nếu thiếu evaluation.json, thiếu smoke_tests.json hoặc model đoán lệch nhãn thật thì job fail rõ ràng ngay.
 python model/scripts/train_worker.py \
   --server-url http://192.168.1.20:8000 \
   --api-key "<TRAINER_API_KEY>" \
-  --train-cmd "python model/scripts/run_train_and_export.py --weights-dir model/runs/exported_onnx --eval-predictions model/runs/exported_onnx/eval_predictions.csv --eval-dataset-manifest data/processed/vaipe/recognition/yolov7_rois/validation.csv --eval-dataset-id vaipe_golden_val --auto-smoke-tests"
+  --train-cmd "python model/scripts/run_train_and_export.py --weights-dir model/runs/exported_onnx --recognition-file recognition.onnx --detector-file detector.onnx --defect-file defect.onnx --input-size 320 --class-order 64,91,89,99,51,46,10 --eval-predictions model/runs/exported_onnx/eval_predictions.csv --eval-dataset-manifest data/processed/vaipe/recognition/yolov7_rois/validation.csv --eval-dataset-id vaipe_golden_val --auto-smoke-tests"
 ```
 
 4. Worker tự tải `dataset.zip`, huấn luyện Recognition, chạy đánh giá (`evaluation.json`), đóng gói `.tar.gz` và đẩy ngược về trang **Phiên bản AI** (trạng thái *Bản nháp*).

@@ -8,8 +8,12 @@ from conftest import auth_headers, make_user
 
 def _make_bundle_bytes(version: str, *, corrupt_hash: bool = False) -> bytes:
     payload = f'demo-model-weights-{version}'.encode('utf-8')
+    det_payload = b'fixed-detector-weights'
+    def_payload = b'fixed-defect-weights'
     sample_npy = b'fake-npy-tensor'
     digest = hashlib.sha256(payload).hexdigest()
+    det_digest = hashlib.sha256(det_payload).hexdigest()
+    def_digest = hashlib.sha256(def_payload).hexdigest()
     sample_digest = hashlib.sha256(sample_npy).hexdigest()
     if corrupt_hash:
         digest = '0' * 64
@@ -20,7 +24,12 @@ def _make_bundle_bytes(version: str, *, corrupt_hash: bool = False) -> bytes:
         'deployment_scope': 'academic_experiment_only',
         'supported_targets': ['MC-064'],
         'notes': f'Ghi chu {version}',
-        'files': {'recognition.onnx': digest, 'smoke/sample.npy': sample_digest},
+        'files': {
+            'recognition.onnx': digest,
+            'detector.onnx': det_digest,
+            'defect.onnx': def_digest,
+            'smoke/sample.npy': sample_digest,
+        },
         'smoke_tests': [
             {
                 'model': 'recognition.onnx',
@@ -44,24 +53,26 @@ def _make_bundle_bytes(version: str, *, corrupt_hash: bool = False) -> bytes:
                 'per_class_f1': {'MC-064': 0.97},
             },
             'verifier': {'status': 'not_included', 'identity_gate_validated': False},
-            'fixed_components': {},
+            'fixed_components': {
+                'detector': {'file': 'detector.onnx', 'sha256': det_digest, 'compatible': True},
+                'defect': {'file': 'defect.onnx', 'sha256': def_digest, 'compatible': True},
+            },
         },
     }
     manifest_bytes = json.dumps(manifest).encode('utf-8')
 
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode='w:gz') as archive:
-        m_info = tarfile.TarInfo('manifest.json')
-        m_info.size = len(manifest_bytes)
-        archive.addfile(m_info, io.BytesIO(manifest_bytes))
-
-        w_info = tarfile.TarInfo('recognition.onnx')
-        w_info.size = len(payload)
-        archive.addfile(w_info, io.BytesIO(payload))
-
-        s_info = tarfile.TarInfo('smoke/sample.npy')
-        s_info.size = len(sample_npy)
-        archive.addfile(s_info, io.BytesIO(sample_npy))
+        for arcname, data in (
+            ('manifest.json', manifest_bytes),
+            ('recognition.onnx', payload),
+            ('detector.onnx', det_payload),
+            ('defect.onnx', def_payload),
+            ('smoke/sample.npy', sample_npy),
+        ):
+            info = tarfile.TarInfo(arcname)
+            info.size = len(data)
+            archive.addfile(info, io.BytesIO(data))
     return buf.getvalue()
 
 
