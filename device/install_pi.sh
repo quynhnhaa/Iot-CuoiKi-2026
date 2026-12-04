@@ -23,4 +23,8 @@ sudo cp "${INSTALL_ROOT}/device/systemd/pill-ota.timer" /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl enable --now pill-ota.timer
 
+if ! /usr/bin/python3 -c "import numpy, onnxruntime" >/dev/null 2>&1; then
+  echo "LUU Y: /usr/bin/python3 chua co numpy/onnxruntime. Neu goi model production co smoke_tests ONNX, hay dat OTA_SELF_TEST_PYTHON=/duong/dan/.venv/bin/python trong ${CONFIG_DIR}/device.env."
+fi
+
 echo "Da cai xong pill-ota.timer va tmpfiles.d. Kiem tra log bang: journalctl -u pill-ota.service -f"

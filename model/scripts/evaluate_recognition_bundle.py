@@ -131,6 +131,70 @@ def load_predictions_file(
     return predictions, fingerprint_records
 
 
+def _is_sha256_hex(value: str) -> bool:
+    return len(value) == 64 and all(ch in '0123456789abcdefABCDEF' for ch in value)
+
+
+def _validate_predictions_against_eval_manifest(
+    *,
+    manifest_path: Path,
+    prediction_count: int,
+    fingerprint_records: list[tuple[str, str]],
+) -> None:
+    """Doi chieu --predictions voi --eval-dataset-manifest de tranh gan nham dau van tay tap vang."""
+    if manifest_path.suffix.lower() == '.json':
+        raw = json.loads(manifest_path.read_text(encoding='utf-8'))
+        rows = raw['images'] if isinstance(raw, dict) and isinstance(raw.get('images'), list) else raw
+        if not isinstance(rows, list):
+            raise ValueError(f'Tep manifest JSON {manifest_path} phai la danh sach hoac co khoa "images"')
+    else:
+        with manifest_path.open('r', newline='', encoding='utf-8') as handle:
+            rows = list(csv.DictReader(handle))
+
+    if not rows:
+        raise ValueError(f'Tep manifest tap test co dinh rong: {manifest_path}')
+
+    if prediction_count != len(rows):
+        raise ValueError(
+            f'So mau du doan ({prediction_count}) khong khop so mau trong '
+            f'--eval-dataset-manifest ({len(rows)}): {manifest_path}'
+        )
+
+    pred_keys = [sample_key.replace('\\', '/') for _label, sample_key in fingerprint_records]
+    if len(pred_keys) != prediction_count:
+        return
+
+    key_columns = ('image_sha256', 'sample_id', 'image_path', 'crop_path', 'image_id', 'file')
+    manifest_keys: list[str] = []
+    for row in rows:
+        if not isinstance(row, dict):
+            return
+        val = ''
+        for col in key_columns:
+            raw_val = str(row.get(col) or '').strip()
+            if raw_val:
+                val = raw_val.replace('\\', '/')
+                break
+        if not val:
+            return
+        manifest_keys.append(val)
+
+    # Neu mot ben dung image_sha256 (64 ky tu hex) con ben kia chi co duong dan/ID ngan thi khac mien khoa
+    if pred_keys and all(_is_sha256_hex(k) for k in pred_keys) != all(_is_sha256_hex(k) for k in manifest_keys):
+        return
+
+    if sorted(pred_keys) != sorted(manifest_keys):
+        # Cho phep so sanh theo ten tep cuoi neu mot ben la duong dan tuong doi va mot ben la tuyet doi
+        pred_names = sorted(Path(k).name for k in pred_keys)
+        manifest_names = sorted(Path(k).name for k in manifest_keys)
+        both_paths = all('/' in k for k in pred_keys) or all('/' in k for k in manifest_keys)
+        if not (both_paths and pred_names == manifest_names):
+            raise ValueError(
+                'Danh sach dinh danh mau (sample_id/image_path/image_sha256) trong --predictions '
+                f'khong khop voi --eval-dataset-manifest ({manifest_path}).'
+            )
+
+
 def _check_onnx_loadable(path: Path) -> tuple[bool, str | None]:
     if path.suffix.lower() != '.onnx':
         return True, None
@@ -317,6 +381,12 @@ def build_evaluation_report(
             predictions_path,
             require_sample_key=(fixed_manifest_fp is None),
         )
+        if eval_dataset_manifest_path is not None:
+            _validate_predictions_against_eval_manifest(
+                manifest_path=eval_dataset_manifest_path,
+                prediction_count=len(preds),
+                fingerprint_records=fp_records,
+            )
         computed = compute_recognition_metrics(preds, expected_classes=targets or None)
         dataset_fingerprint = fixed_manifest_fp or compute_dataset_fingerprint(fp_records)
         accuracy = computed['accuracy']

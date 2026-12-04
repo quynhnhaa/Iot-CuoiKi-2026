@@ -37,7 +37,7 @@ from recognition.preprocess import (  # noqa: E402
 )
 
 PATH_COLUMNS = ('image_path', 'crop_path')
-LABEL_COLUMNS = ('class_id', 'target_code', 'recognition_label')
+LABEL_COLUMNS = ('class_id', 'recognition_label', 'target_code')
 
 
 def _load_export_config(export_dir: Path) -> dict[str, Any]:

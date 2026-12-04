@@ -5,6 +5,7 @@ Wants=network-online.target
 
 [Service]
 Type=oneshot
+TimeoutStartSec=600
 EnvironmentFile=/etc/pill-counter/device.env
 ExecStart=/usr/bin/python3 /opt/pill-counter/device/ota_updater.py --once
 ProtectSystem=strict

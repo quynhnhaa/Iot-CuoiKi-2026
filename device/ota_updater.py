@@ -40,6 +40,9 @@ CHUNK_BYTES = 1024 * 1024
 MAX_BUNDLE_BYTES = 500 * 1024 * 1024
 MAX_MANIFEST_BYTES = 1 * 1024 * 1024
 MAX_EXTRACTED_BYTES = 2 * 1024 * 1024 * 1024
+SELF_TEST_TIMEOUT_SECONDS = 120.0
+SYSTEMCTL_RESTART_TIMEOUT_SECONDS = 60.0
+SYSTEMCTL_STATUS_TIMEOUT_SECONDS = 15.0
 
 
 def sha256_file(path: Path) -> str:
@@ -359,13 +362,25 @@ def read_current_version(models_dir: Path) -> str | None:
     return None
 
 
+def _resolve_symlink_target(link_path: Path, target_dir: Path) -> Path:
+    """Tinh dich symlink an toan ngay ca khi truyen duong dan tuong doi (vd: ./tmp-pi-models)."""
+    resolved_parent = link_path.resolve().parent
+    resolved_target = target_dir.resolve()
+    try:
+        return Path(os.path.relpath(resolved_target, resolved_parent))
+    except ValueError:
+        # Khac o dia tren Windows -> giu duong dan tuyet doi da resolve
+        return resolved_target
+
+
 def _atomic_point_symlink(link_path: Path, target_dir: Path) -> None:
     """Doi symlink nguyen tu tren Linux; tren Windows (khong co quyen symlink) dung tep con tro."""
+    symlink_target = _resolve_symlink_target(link_path, target_dir)
     if os.name != 'nt':
         tmp_link = link_path.with_name(f'.{link_path.name}.tmp')
         if tmp_link.exists() or tmp_link.is_symlink():
             tmp_link.unlink()
-        tmp_link.symlink_to(target_dir, target_is_directory=True)
+        tmp_link.symlink_to(symlink_target, target_is_directory=True)
         os.replace(tmp_link, link_path)
         return
 
@@ -376,56 +391,88 @@ def _atomic_point_symlink(link_path: Path, target_dir: Path) -> None:
                 link_path.unlink()
             else:
                 shutil.rmtree(link_path)
-        link_path.symlink_to(target_dir, target_is_directory=True)
+        link_path.symlink_to(symlink_target, target_is_directory=True)
     except OSError:
-        _atomic_write_text(link_path.with_suffix('.txt'), target_dir.name.removeprefix('v'))
+        _atomic_write_text(link_path.with_suffix('.txt'), target_dir.resolve().name.removeprefix('v'))
+
+
+def _clear_current_release(models_dir: Path) -> None:
+    """Xoa con tro current khi ban cai dat dau tien that bai luc khoi dong service."""
+    current_link = models_dir / 'current'
+    if current_link.is_symlink() or current_link.is_file():
+        current_link.unlink(missing_ok=True)
+    (models_dir / 'current.txt').unlink(missing_ok=True)
 
 
 def switch_release(models_dir: Path, new_release_dir: Path) -> Path | None:
-    current_link = models_dir / 'current'
-    previous_link = models_dir / 'previous'
+    resolved_models = models_dir.resolve()
+    resolved_new = new_release_dir.resolve()
+    current_link = resolved_models / 'current'
+    previous_link = resolved_models / 'previous'
     old_target: Path | None = None
 
     if current_link.is_symlink():
-        old_target = current_link.resolve()
-        _atomic_point_symlink(previous_link, old_target)
-    elif (models_dir / 'current.txt').is_file():
-        old_ver = (models_dir / 'current.txt').read_text(encoding='utf-8').strip()
+        candidate = current_link.resolve()
+        if candidate.is_dir():
+            old_target = candidate
+            _atomic_point_symlink(previous_link, old_target)
+    elif (resolved_models / 'current.txt').is_file():
+        old_ver = (resolved_models / 'current.txt').read_text(encoding='utf-8').strip()
         if VERSION_RE.match(old_ver):
-            candidate = models_dir / 'releases' / f'v{old_ver}'
+            candidate = resolved_models / 'releases' / f'v{old_ver}'
             if candidate.is_dir():
-                old_target = candidate
-                _atomic_write_text(models_dir / 'previous.txt', old_ver)
+                old_target = candidate.resolve()
+                _atomic_write_text(resolved_models / 'previous.txt', old_ver)
 
-    _atomic_point_symlink(current_link, new_release_dir)
-    _atomic_write_text(models_dir / 'current.txt', new_release_dir.name.removeprefix('v'))
+    _atomic_point_symlink(current_link, resolved_new)
+    _atomic_write_text(resolved_models / 'current.txt', resolved_new.name.removeprefix('v'))
     return old_target
 
 
 def rollback_release(models_dir: Path, old_target: Path) -> None:
     """Khoi phuc current ve old_target ma khong ghi de previous bang ban vua loi."""
-    current_link = models_dir / 'current'
-    _atomic_point_symlink(current_link, old_target)
-    _atomic_write_text(models_dir / 'current.txt', old_target.name.removeprefix('v'))
+    resolved_models = models_dir.resolve()
+    resolved_old = old_target.resolve()
+    current_link = resolved_models / 'current'
+    _atomic_point_symlink(current_link, resolved_old)
+    _atomic_write_text(resolved_models / 'current.txt', resolved_old.name.removeprefix('v'))
 
 
 def restart_and_check_service(service_name: str, wait_seconds: float) -> tuple[bool, str]:
-    restart = subprocess.run(
-        ['systemctl', 'restart', service_name],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    try:
+        restart = subprocess.run(
+            ['systemctl', 'restart', service_name],
+            capture_output=True,
+            text=True,
+            encoding='utf-8',
+            errors='replace',
+            timeout=SYSTEMCTL_RESTART_TIMEOUT_SECONDS,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return (
+            False,
+            f'systemctl restart {service_name} qua thoi gian ({SYSTEMCTL_RESTART_TIMEOUT_SECONDS:.0f}s)',
+        )
     if restart.returncode != 0:
         return False, f'systemctl restart that bai: {restart.stderr.strip()}'
 
     time.sleep(wait_seconds)
-    status = subprocess.run(
-        ['systemctl', 'is-active', service_name],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    try:
+        status = subprocess.run(
+            ['systemctl', 'is-active', service_name],
+            capture_output=True,
+            text=True,
+            encoding='utf-8',
+            errors='replace',
+            timeout=SYSTEMCTL_STATUS_TIMEOUT_SECONDS,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return (
+            False,
+            f'systemctl is-active {service_name} qua thoi gian ({SYSTEMCTL_STATUS_TIMEOUT_SECONDS:.0f}s)',
+        )
     if status.returncode != 0 or status.stdout.strip() != 'active':
         return False, f'Service {service_name} khong hoat dong sau restart: {status.stdout.strip()}'
     return True, ''
@@ -445,13 +492,32 @@ def prune_old_releases(models_dir: Path, keep: int, protected: set[Path]) -> Non
             shutil.rmtree(old_dir, ignore_errors=True)
 
 
-def _run_self_test(release_dir: Path) -> None:
-    test_proc = subprocess.run(
-        [sys.executable, str(SELF_TEST_SCRIPT), '--model-dir', str(release_dir)],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+def _resolve_self_test_python(explicit_python: str | Path | None = None) -> str:
+    if explicit_python is not None and str(explicit_python).strip():
+        return str(explicit_python).strip()
+    env_python = os.environ.get('OTA_SELF_TEST_PYTHON', '').strip()
+    return env_python or sys.executable
+
+
+def _run_self_test(
+    release_dir: Path,
+    *,
+    self_test_python: str | Path | None = None,
+    timeout: float = SELF_TEST_TIMEOUT_SECONDS,
+) -> None:
+    python_bin = _resolve_self_test_python(self_test_python)
+    try:
+        test_proc = subprocess.run(
+            [python_bin, str(SELF_TEST_SCRIPT), '--model-dir', str(release_dir)],
+            capture_output=True,
+            text=True,
+            encoding='utf-8',
+            errors='replace',
+            timeout=timeout,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as error:
+        raise RuntimeError(f'Self-test qua thoi gian ({timeout:.0f}s)') from error
     if test_proc.returncode != 0:
         raise RuntimeError(test_proc.stderr.strip() or test_proc.stdout.strip() or 'Self-test that bai')
 
@@ -465,20 +531,23 @@ def run_once(
     use_systemd: bool,
     health_wait_seconds: float,
     keep_releases: int,
+    self_test_python: str | Path | None = None,
 ) -> int:
-    models_dir.mkdir(parents=True, exist_ok=True)
-    with _acquire_updater_lock(models_dir) as acquired:
+    resolved_models = models_dir.resolve()
+    resolved_models.mkdir(parents=True, exist_ok=True)
+    with _acquire_updater_lock(resolved_models) as acquired:
         if not acquired:
             print('[OTA] Mot tien trinh cap nhat khac dang chay; bo qua chu ky nay.')
             return 0
         return _run_once_locked(
             client=client,
-            models_dir=models_dir,
+            models_dir=resolved_models,
             batch_lock_file=batch_lock_file,
             service_name=service_name,
             use_systemd=use_systemd,
             health_wait_seconds=health_wait_seconds,
             keep_releases=keep_releases,
+            self_test_python=self_test_python,
         )
 
 
@@ -491,7 +560,9 @@ def _run_once_locked(
     use_systemd: bool,
     health_wait_seconds: float,
     keep_releases: int,
+    self_test_python: str | Path | None = None,
 ) -> int:
+    models_dir = models_dir.resolve()
     staging_dir = models_dir / 'staging'
     releases_dir = models_dir / 'releases'
     releases_dir.mkdir(parents=True, exist_ok=True)
@@ -508,7 +579,7 @@ def _run_once_locked(
         print(f'[OTA] Dang chay ban moi nhat v{current_version}.')
         return 0
 
-    new_release_dir = releases_dir / f'v{target_version}'
+    new_release_dir = (releases_dir / f'v{target_version}').resolve()
     _ensure_within(releases_dir, new_release_dir, 'thu muc release')
     verified_marker = staging_dir / f'v{target_version}.verified'
 
@@ -516,7 +587,7 @@ def _run_once_locked(
     if new_release_dir.is_dir() and verified_marker.is_file():
         if verified_marker.read_text(encoding='utf-8').strip().lower() == expected_sha:
             try:
-                _run_self_test(new_release_dir)
+                _run_self_test(new_release_dir, self_test_python=self_test_python)
                 already_verified = True
                 print(f'[OTA] Tai su dung ban v{target_version} da tai va kiem tra truoc do.')
             except Exception:  # noqa: BLE001
@@ -536,7 +607,7 @@ def _run_once_locked(
 
             client.report(state='verifying', current_version=current_version, target_version=target_version)
             safe_extract_tar_gz(bundle_path, new_release_dir)
-            _run_self_test(new_release_dir)
+            _run_self_test(new_release_dir, self_test_python=self_test_python)
             bundle_path.unlink(missing_ok=True)
             staging_dir.mkdir(parents=True, exist_ok=True)
             _atomic_write_text(verified_marker, expected_sha)
@@ -582,7 +653,18 @@ def _run_once_locked(
                 print(f'[OTA] Service loi sau khi doi sang v{target_version}: {err_msg}', file=sys.stderr)
                 if old_target is not None and old_target.is_dir():
                     rollback_release(models_dir, old_target)
-                    subprocess.run(['systemctl', 'restart', service_name], check=False)
+                    try:
+                        subprocess.run(
+                            ['systemctl', 'restart', service_name],
+                            capture_output=True,
+                            text=True,
+                            encoding='utf-8',
+                            errors='replace',
+                            timeout=SYSTEMCTL_RESTART_TIMEOUT_SECONDS,
+                            check=False,
+                        )
+                    except subprocess.TimeoutExpired:
+                        pass
                     client.report(
                         state='rolled_back',
                         current_version=current_version,
@@ -590,6 +672,8 @@ def _run_once_locked(
                         last_error=err_msg,
                     )
                 else:
+                    # Ban cai dat dau tien chua co old_target: xoa con tro current de chu ky sau thu lai duoc.
+                    _clear_current_release(models_dir)
                     client.report(
                         state='failed',
                         current_version=current_version,
@@ -630,6 +714,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=Path(os.environ['OTA_BATCH_LOCK_FILE']) if os.environ.get('OTA_BATCH_LOCK_FILE') else None,
     )
     parser.add_argument('--service-name', default=os.environ.get('OTA_AI_SERVICE', 'pill-ai.service'))
+    parser.add_argument(
+        '--self-test-python',
+        default=os.environ.get('OTA_SELF_TEST_PYTHON', ''),
+        help='Duong dan python dung cho self_test.py (mac dinh dung sys.executable hoac venv co onnxruntime)',
+    )
     parser.add_argument('--no-systemd', action='store_true', help='Bo qua systemctl (dung khi test tren PC)')
     parser.add_argument('--health-wait', type=float, default=10.0)
     parser.add_argument('--keep-releases', type=int, default=3)
@@ -645,6 +734,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     client = OtaClient(server_url=args.server_url, api_key=args.api_key)
+    self_test_python = args.self_test_python.strip() or None
     if args.once:
         return run_once(
             client=client,
@@ -654,6 +744,7 @@ def main(argv: list[str] | None = None) -> int:
             use_systemd=not args.no_systemd,
             health_wait_seconds=args.health_wait,
             keep_releases=args.keep_releases,
+            self_test_python=self_test_python,
         )
 
     while True:
@@ -666,6 +757,7 @@ def main(argv: list[str] | None = None) -> int:
                 use_systemd=not args.no_systemd,
                 health_wait_seconds=args.health_wait,
                 keep_releases=args.keep_releases,
+                self_test_python=self_test_python,
             )
         except Exception as error:  # noqa: BLE001
             print(f'[OTA] Loi chu ky kiem tra: {error}', file=sys.stderr)

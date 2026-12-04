@@ -70,6 +70,22 @@ def _require_owned_running_job(session: Session, job_id: int, trainer: User) -> 
     return job
 
 
+def _required_job_target_labels(session: Session, job: TrainingJob) -> list[str]:
+    """Tra ve danh sach nhan (recognition_label hoac code) cua cac mau thuoc co anh trong job."""
+    image_target_ids = select(TargetImage.target_id)
+    if job.started_at is not None:
+        image_target_ids = image_target_ids.where(TargetImage.created_at <= job.started_at)
+    targets = session.scalars(
+        select(Target).where(Target.id.in_(image_target_ids)).order_by(Target.id)
+    ).all()
+    labels: list[str] = []
+    for target in targets:
+        label = (target.recognition_label or '').strip() or (target.code or '').strip()
+        if label and label not in labels:
+            labels.append(label)
+    return labels
+
+
 @router.get('', response_model=list[TrainingJobRead], dependencies=[Depends(require_admin)])
 def list_training_jobs(session: Session = Depends(get_session)) -> list[TrainingJobRead]:
     rows = session.scalars(select(TrainingJob).order_by(TrainingJob.id.desc())).all()
@@ -205,11 +221,10 @@ def claim_next_training_job(
         return Response(status_code=status.HTTP_204_NO_CONTENT)
 
     targets = session.scalars(select(Target).order_by(Target.id)).all()
-    counts = dict(
-        session.execute(
-            select(TargetImage.target_id, func.count(TargetImage.id)).group_by(TargetImage.target_id)
-        ).all()
-    )
+    counts_stmt = select(TargetImage.target_id, func.count(TargetImage.id))
+    if claimed_job.started_at is not None:
+        counts_stmt = counts_stmt.where(TargetImage.created_at <= claimed_job.started_at)
+    counts = dict(session.execute(counts_stmt.group_by(TargetImage.target_id)).all())
     dataset_targets = [
         TrainingDatasetTarget(
             id=target.id,
@@ -243,7 +258,10 @@ def download_training_dataset(
 
     settings = get_settings()
     targets = {target.id: target for target in session.scalars(select(Target)).all()}
-    images = session.scalars(select(TargetImage).order_by(TargetImage.target_id, TargetImage.id)).all()
+    images_stmt = select(TargetImage).order_by(TargetImage.target_id, TargetImage.id)
+    if job.started_at is not None:
+        images_stmt = images_stmt.where(TargetImage.created_at <= job.started_at)
+    images = session.scalars(images_stmt).all()
 
     tmp_handle = tempfile.NamedTemporaryFile(prefix=f'dataset-job-{job.id}-', suffix='.zip', delete=False)
     tmp_path = Path(tmp_handle.name)
@@ -313,6 +331,21 @@ async def complete_training_job(
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_CONTENT,
             f'Phiên bản trong gói ({version}) không khớp phiên bản yêu cầu ({job.target_version})',
+        )
+
+    required_labels = _required_job_target_labels(session, job)
+    raw_supported = manifest.get('supported_targets')
+    supported_set = (
+        {str(item).strip() for item in raw_supported if str(item).strip()}
+        if isinstance(raw_supported, list)
+        else set()
+    )
+    missing_labels = [lbl for lbl in required_labels if lbl not in supported_set]
+    if missing_labels:
+        tmp_path.unlink(missing_ok=True)
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            f'Gói model thiếu nhãn mục tiêu của yêu cầu train: {", ".join(missing_labels)}',
         )
 
     stored_name = f'model-v{version}-{uuid4().hex[:12]}.tar.gz'

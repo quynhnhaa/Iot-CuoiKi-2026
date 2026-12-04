@@ -325,3 +325,153 @@ def test_device_ota_helpers_block_traversal_and_cross_origin(tmp_path):
         assert (models_dir / 'previous').resolve() == v1.resolve()
     else:
         assert (models_dir / 'previous.txt').read_text(encoding='utf-8').strip() == '1.0.0'
+
+
+def test_device_ota_relative_models_dir_first_install_recovery_and_self_test_python(tmp_path, monkeypatch):
+    import importlib.util
+    import os
+    import subprocess
+    from pathlib import Path
+
+    updater_path = Path(__file__).resolve().parents[3] / 'device' / 'ota_updater.py'
+    spec = importlib.util.spec_from_file_location('ota_updater_phase1_mod', updater_path)
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    # 1. BUG-04: Duong dan tuong doi ./tmp-pi-models KHONG duoc tao symlink bi nhan doi thu muc
+    monkeypatch.chdir(tmp_path)
+    rel_models = Path('./tmp-pi-models')
+    rel_v1 = rel_models / 'releases' / 'v1.0.0'
+    rel_v1.mkdir(parents=True)
+    (rel_v1 / 'manifest.json').write_text(json.dumps({'version': '1.0.0'}), encoding='utf-8')
+
+    captured_targets: list[tuple[Path, Path | str]] = []
+    orig_symlink_to = Path.symlink_to
+
+    def _spy_symlink_to(self: Path, target, target_is_directory: bool = False):
+        captured_targets.append((self, target))
+        return orig_symlink_to(self, target, target_is_directory=target_is_directory)
+
+    monkeypatch.setattr(Path, 'symlink_to', _spy_symlink_to)
+    mod.switch_release(rel_models, rel_v1)
+
+    if (rel_models / 'current').is_symlink():
+        assert (rel_models / 'current' / 'manifest.json').is_file()
+        assert (rel_models / 'current').resolve() == rel_v1.resolve()
+    assert captured_targets, 'Expected symlink_to to be attempted'
+    _link_arg, target_arg = captured_targets[0]
+    # Dich symlink phai la duong dan tuong doi tinh tu thu muc cha (releases/v1.0.0) hoac duong dan tuyet doi,
+    # tuyet doi khong duoc bat dau bang "tmp-pi-models" gay dangling symlink.
+    assert not str(target_arg).replace('\\', '/').startswith('tmp-pi-models/')
+
+    # 2. BUG-05: Lan OTA dau tien (old_target is None) loi restart service -> PHAI xoa current de chu ky sau thu lai duoc
+    fresh_models = Path('./fresh-models')
+    payload = b'weights-v1'
+    manifest = json.dumps(
+        {'schema_version': 1, 'version': '1.0.0', 'files': {'model.stub': hashlib.sha256(payload).hexdigest()}}
+    ).encode('utf-8')
+    bundle_bytes = _build_custom_tar([('manifest.json', manifest), ('model.stub', payload)])
+    bundle_sha = hashlib.sha256(bundle_bytes).hexdigest()
+
+    class _StubOtaClient:
+        def __init__(self) -> None:
+            self.reports: list[dict] = []
+            self.downloads = 0
+
+        def get_latest(self):
+            return {
+                'version': '1.0.0',
+                'sha256': bundle_sha,
+                'download_url': '/api/device/model/1.0.0/download',
+            }
+
+        def download_bundle(self, _url: str, destination: Path) -> None:
+            self.downloads += 1
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_bytes(bundle_bytes)
+
+        def report(self, *, state: str, current_version=None, target_version=None, last_error=None) -> None:
+            self.reports.append(
+                {
+                    'state': state,
+                    'current_version': current_version,
+                    'target_version': target_version,
+                    'last_error': last_error,
+                }
+            )
+
+    stub_client = _StubOtaClient()
+    orig_run_self_test = mod._run_self_test
+    orig_restart_and_check_service = mod.restart_and_check_service
+    monkeypatch.setattr(mod, '_run_self_test', lambda _release_dir, **_kwargs: None)
+    monkeypatch.setattr(mod, 'restart_and_check_service', lambda _svc, _wait: (False, 'pill-ai.service failed'))
+
+    rc1 = mod.run_once(
+        client=stub_client,
+        models_dir=fresh_models,
+        batch_lock_file=None,
+        service_name='pill-ai.service',
+        use_systemd=True,
+        health_wait_seconds=0.0,
+        keep_releases=3,
+    )
+    assert rc1 == 1
+    assert stub_client.downloads == 1
+    assert stub_client.reports[-1]['state'] == 'failed'
+    assert mod.read_current_version(fresh_models) is None
+    assert not (fresh_models / 'current').is_symlink()
+    assert not (fresh_models / 'current.txt').exists()
+
+    # Chu ky 2: service da san sang -> tai su dung ban da verify (khong download lai) va applied thanh cong
+    monkeypatch.setattr(mod, 'restart_and_check_service', lambda _svc, _wait: (True, ''))
+    rc2 = mod.run_once(
+        client=stub_client,
+        models_dir=fresh_models,
+        batch_lock_file=None,
+        service_name='pill-ai.service',
+        use_systemd=True,
+        health_wait_seconds=0.0,
+        keep_releases=3,
+    )
+    assert rc2 == 0
+    assert stub_client.downloads == 1
+    assert stub_client.reports[-1]['state'] == 'applied'
+    assert mod.read_current_version(fresh_models) == '1.0.0'
+
+    # 3. RISK-01 & RISK-04: OTA_SELF_TEST_PYTHON va timeout + encoding='utf-8' cho subprocess
+    monkeypatch.setattr(mod, '_run_self_test', orig_run_self_test)
+    monkeypatch.setattr(mod, 'restart_and_check_service', orig_restart_and_check_service)
+    custom_py = tmp_path / 'ai-venv' / 'python'
+    monkeypatch.setenv('OTA_SELF_TEST_PYTHON', str(custom_py))
+    seen_calls: list[dict] = []
+
+    class _DoneProc:
+        returncode = 0
+        stdout = 'ok'
+        stderr = ''
+
+    def _fake_subproc_ok(cmd, **kwargs):
+        seen_calls.append({'cmd': cmd, 'kwargs': kwargs})
+        return _DoneProc()
+
+    monkeypatch.setattr(mod.subprocess, 'run', _fake_subproc_ok)
+    mod._run_self_test(rel_v1)
+    assert seen_calls[0]['cmd'][0] == str(custom_py)
+    assert seen_calls[0]['kwargs'].get('encoding') == 'utf-8'
+    assert seen_calls[0]['kwargs'].get('errors') == 'replace'
+    assert (seen_calls[0]['kwargs'].get('timeout') or 0) > 0
+
+    def _fake_subproc_timeout(cmd, **kwargs):
+        raise subprocess.TimeoutExpired(cmd=cmd, timeout=kwargs.get('timeout') or 1)
+
+    monkeypatch.setattr(mod.subprocess, 'run', _fake_subproc_timeout)
+    try:
+        mod._run_self_test(rel_v1)
+        raise AssertionError('Expected RuntimeError on self_test timeout')
+    except RuntimeError as error:
+        assert 'qua thoi gian' in str(error) or 'timeout' in str(error).lower()
+
+    ok_svc, err_svc = mod.restart_and_check_service('pill-ai.service', 0.0)
+    assert ok_svc is False
+    assert 'timeout' in err_svc.lower() or 'qua thoi gian' in err_svc.lower()

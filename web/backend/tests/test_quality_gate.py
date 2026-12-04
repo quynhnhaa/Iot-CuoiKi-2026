@@ -1054,3 +1054,344 @@ def test_strict_config_contract_no_silent_skips_or_fallbacks(client, tmp_path, m
         assert manifest_member is not None
         packaged_manifest = json.loads(manifest_member.read().decode('utf-8'))
     assert packaged_manifest['supported_targets'] == ['64', '91']
+
+
+def test_risk04_train_worker_utf8_and_multi_hour_timeout(tmp_path):
+    import sys
+    import zipfile
+
+    repo_root = Path(__file__).resolve().parents[3]
+    worker_spec = importlib.util.spec_from_file_location(
+        'train_worker_risk04', repo_root / 'model' / 'scripts' / 'train_worker.py'
+    )
+    assert worker_spec and worker_spec.loader
+    worker_mod = importlib.util.module_from_spec(worker_spec)
+    worker_spec.loader.exec_module(worker_mod)
+
+    # Timeout mac dinh cho GPU training phai >= nhieu gio (tuyet doi khong dung timeout ngan cua OTA)
+    assert worker_mod.DEFAULT_TRAIN_TIMEOUT_SECONDS >= 4 * 3600
+
+    class _StubClient:
+        def __init__(self) -> None:
+            self.failed_log: str | None = None
+            self.completed_log: str | None = None
+
+        def claim_next(self):
+            return {
+                'id': 91,
+                'target_version': '9.1.0',
+                'note': 'utf8 & timeout test',
+                'dataset_url': '/api/training-jobs/91/dataset.zip',
+                'complete_url': '/api/training-jobs/91/complete',
+                'fail_url': '/api/training-jobs/91/fail',
+                'targets': [{'code': 'MC-064', 'recognition_label': '64'}],
+            }
+
+        def download_dataset(self, _url: str, dest_zip: Path) -> None:
+            dest_zip.parent.mkdir(parents=True, exist_ok=True)
+            with zipfile.ZipFile(dest_zip, 'w') as zf:
+                zf.writestr('dataset_manifest.json', json.dumps({'images': []}))
+
+        def complete_job(self, _url: str, _bundle_path: Path, log: str):
+            self.completed_log = log
+            return {}
+
+        def fail_job(self, _url: str, log: str) -> None:
+            self.failed_log = log
+
+    # 1. Script con in byte UTF-8 tieng Viet (phai doc duoc khong loi UnicodeDecodeError tren Windows)
+    utf8_script = tmp_path / 'utf8_train.py'
+    utf8_script.write_text(
+        'import json, os, pathlib, sys\n'
+        'sys.stdout.buffer.write("Đã hoàn tất huấn luyện mô hình đếm thuốc\\n".encode("utf-8"))\n'
+        'exp = pathlib.Path(os.environ["EXPORT_DIR"])\n'
+        '(exp / "recognition.onnx").write_bytes(b"rec")\n'
+        '(exp / "smoke").mkdir(exist_ok=True)\n'
+        '(exp / "smoke" / "s0.npy").write_bytes(b"npy")\n'
+        '(exp / "config.json").write_text(json.dumps({"recognition": {"file": "recognition.onnx", "class_names": ["64"]}}), encoding="utf-8")\n'
+        '(exp / "evaluation.json").write_text(json.dumps({"recognition": {"accuracy": 0.99, "macro_f1": 0.99, "per_class_f1": {"64": 0.99}}}), encoding="utf-8")\n'
+        '(exp / "smoke_tests.json").write_text(json.dumps([{"model": "recognition.onnx", "input": "smoke/s0.npy", "expected_shape": [1, 1], "expected_class_index": 0}]), encoding="utf-8")\n',
+        encoding='utf-8',
+    )
+    stub_utf8 = _StubClient()
+    worker_mod.process_one_job(
+        client=stub_utf8,
+        work_root=tmp_path / 'worker_utf8',
+        demo=False,
+        train_cmd=f'"{sys.executable}" "{utf8_script}"',
+    )
+    assert stub_utf8.failed_log is None
+    assert stub_utf8.completed_log is not None
+    assert 'Đã hoàn tất huấn luyện mô hình đếm thuốc' in stub_utf8.completed_log
+
+    # 2. Khi dat --train-timeout nho va lenh train bi treo -> fail_job ro rang thay vi treo RUNNING mai mai
+    hang_script = tmp_path / 'hang_train.py'
+    hang_script.write_text('import time; time.sleep(5)\n', encoding='utf-8')
+    stub_hang = _StubClient()
+    worker_mod.process_one_job(
+        client=stub_hang,
+        work_root=tmp_path / 'worker_hang',
+        demo=False,
+        train_cmd=f'"{sys.executable}" "{hang_script}"',
+        train_timeout_seconds=0.3,
+    )
+    assert stub_hang.completed_log is None
+    assert stub_hang.failed_log is not None
+    assert 'qua thoi gian' in stub_hang.failed_log or 'timeout' in stub_hang.failed_log.lower()
+
+
+def test_risk05_smoke_test_recognition_match_and_eval_manifest_consistency(client, tmp_path, monkeypatch):
+    from app.config import get_settings
+
+    settings = get_settings()
+    monkeypatch.setattr(settings, 'model_releases_dir', tmp_path / 'releases')
+    admin_hdrs = auth_headers(client, 'qg-admin-risk05', 'admin')
+
+    # 1. Backend Quality Gate: goi co smoke_tests hop le nhung chi tro toi detector.onnx (bo sot recognition.onnx) -> PHAI CHAN
+    wrong_smoke_tar, _ = _make_release_tar(
+        '9.0.0',
+        evaluation=_valid_eval(),
+        smoke_tests_override=[
+            {
+                'model': 'detector.onnx',
+                'input': 'smoke/sample.npy',
+                'expected_shape': [1, 2],
+                'expected_class_index': 0,
+            }
+        ],
+    )
+    r_wrong = _upload(client, admin_hdrs, '9.0.0', wrong_smoke_tar).json()
+    assert r_wrong['quality_gate']['publishable'] is False
+    assert any('recognition.onnx' in reason for reason in r_wrong['quality_gate']['reasons'])
+    assert client.post(f'/api/model-releases/{r_wrong["id"]}/publish', headers=admin_hdrs).status_code == 409
+
+    # 2. evaluate_recognition_bundle.py: doi chieu --predictions voi --eval-dataset-manifest
+    repo_root = Path(__file__).resolve().parents[3]
+    eval_spec = importlib.util.spec_from_file_location(
+        'eval_rec_risk05', repo_root / 'model' / 'scripts' / 'evaluate_recognition_bundle.py'
+    )
+    assert eval_spec and eval_spec.loader
+    eval_mod = importlib.util.module_from_spec(eval_spec)
+    eval_spec.loader.exec_module(eval_mod)
+
+    exp_dir = tmp_path / 'exp_risk05'
+    exp_dir.mkdir()
+    (exp_dir / 'recognition.onnx').write_bytes(b'rec')
+    (exp_dir / 'detector.onnx').write_bytes(b'det')
+    (exp_dir / 'defect.onnx').write_bytes(b'def')
+
+    manifest_4 = tmp_path / 'val_4.csv'
+    manifest_4.write_text(
+        'sample_id,class_id\ns1,64\ns2,64\ns3,91\ns4,91\n',
+        encoding='utf-8',
+    )
+    preds_2 = tmp_path / 'preds_2.csv'
+    preds_2.write_text(
+        'sample_id,true_label,pred_label\ns1,64,64\ns2,64,64\n',
+        encoding='utf-8',
+    )
+    # Lẹch so luong mau (2 vs 4) -> PHAI ValueError
+    try:
+        eval_mod.build_evaluation_report(
+            export_dir=exp_dir,
+            dataset_id='val',
+            predictions_path=preds_2,
+            eval_dataset_manifest_path=manifest_4,
+        )
+        raise AssertionError('Expected ValueError when prediction row count mismatches eval_dataset_manifest')
+    except ValueError as error:
+        assert 'so mau' in str(error) or 'khop' in str(error)
+
+    # Cung so luong mau (2 vs 2) nhung KHAC tap sample_id -> PHAI ValueError
+    manifest_2 = tmp_path / 'val_2.csv'
+    manifest_2.write_text('sample_id,class_id\ns3,64\ns4,91\n', encoding='utf-8')
+    try:
+        eval_mod.build_evaluation_report(
+            export_dir=exp_dir,
+            dataset_id='val',
+            predictions_path=preds_2,
+            eval_dataset_manifest_path=manifest_2,
+        )
+        raise AssertionError('Expected ValueError when prediction sample IDs mismatch eval_dataset_manifest')
+    except ValueError as error:
+        assert 'sample' in str(error).lower() or 'dinh danh' in str(error) or 'khop' in str(error)
+
+    # Cung so luong va khop sample_id -> PASS
+    manifest_match = tmp_path / 'val_match.csv'
+    manifest_match.write_text('sample_id,class_id\ns1,64\ns2,64\n', encoding='utf-8')
+    ok_rep = eval_mod.build_evaluation_report(
+        export_dir=exp_dir,
+        dataset_id='val',
+        predictions_path=preds_2,
+        eval_dataset_manifest_path=manifest_match,
+    )
+    assert ok_rep['sample_count'] == 2
+
+
+def test_review5_worker_job_label_coverage_and_smoke_manifest_label_priority(tmp_path):
+    import sys
+    import zipfile
+
+    repo_root = Path(__file__).resolve().parents[3]
+    worker_spec = importlib.util.spec_from_file_location(
+        'train_worker_r5', repo_root / 'model' / 'scripts' / 'train_worker.py'
+    )
+    gen_spec = importlib.util.spec_from_file_location(
+        'gen_smoke_r5', repo_root / 'model' / 'scripts' / 'generate_onnx_smoke_tests.py'
+    )
+    bridge_spec = importlib.util.spec_from_file_location(
+        'bridge_r5', repo_root / 'model' / 'scripts' / 'run_train_and_export.py'
+    )
+    eval_spec = importlib.util.spec_from_file_location(
+        'eval_rec_r5', repo_root / 'model' / 'scripts' / 'evaluate_recognition_bundle.py'
+    )
+    assert (
+        worker_spec and worker_spec.loader
+        and gen_spec and gen_spec.loader
+        and bridge_spec and bridge_spec.loader
+        and eval_spec and eval_spec.loader
+    )
+    worker_mod = importlib.util.module_from_spec(worker_spec)
+    gen_mod = importlib.util.module_from_spec(gen_spec)
+    bridge_mod = importlib.util.module_from_spec(bridge_spec)
+    eval_mod = importlib.util.module_from_spec(eval_spec)
+    worker_spec.loader.exec_module(worker_mod)
+    gen_spec.loader.exec_module(gen_mod)
+    bridge_spec.loader.exec_module(bridge_mod)
+    eval_spec.loader.exec_module(eval_mod)
+
+    # 1. Review #5 Comment 1 (Worker): job yeu cau train them thuoc moi '120', nhung config.json
+    #    chi co class_names=['64', '91'] (quen cap nhat --class-order) -> worker PHAI fail_job neu ro '120'
+    class _StaleClassOrderClient:
+        def __init__(self) -> None:
+            self.uploaded_bundle: Path | None = None
+            self.failed_log: str | None = None
+
+        def claim_next(self):
+            return {
+                'id': 120,
+                'target_version': '10.0.0',
+                'note': 'them thuoc 120',
+                'dataset_url': '/api/training-jobs/120/dataset.zip',
+                'complete_url': '/api/training-jobs/120/complete',
+                'fail_url': '/api/training-jobs/120/fail',
+                'targets': [
+                    {'code': 'MC-064', 'recognition_label': '64'},
+                    {'code': 'MC-120', 'recognition_label': '120'},
+                ],
+            }
+
+        def download_dataset(self, _url: str, dest_zip: Path) -> None:
+            dest_zip.parent.mkdir(parents=True, exist_ok=True)
+            with zipfile.ZipFile(dest_zip, 'w') as zf:
+                zf.writestr('dataset_manifest.json', json.dumps({'images': []}))
+
+        def complete_job(self, _url: str, bundle_path: Path, _log: str):
+            self.uploaded_bundle = bundle_path
+            return {}
+
+        def fail_job(self, _url: str, log: str) -> None:
+            self.failed_log = log
+
+    stale_script = tmp_path / 'stale_class_order_train.py'
+    stale_script.write_text(
+        'import json, os, pathlib\n'
+        'exp = pathlib.Path(os.environ["EXPORT_DIR"])\n'
+        '(exp / "recognition.onnx").write_bytes(b"rec")\n'
+        '(exp / "smoke").mkdir(exist_ok=True)\n'
+        '(exp / "smoke" / "s0.npy").write_bytes(b"npy")\n'
+        '(exp / "config.json").write_text(json.dumps({"recognition": {"file": "recognition.onnx", "class_names": ["64", "91"]}}), encoding="utf-8")\n'
+        '(exp / "evaluation.json").write_text(json.dumps({"recognition": {"accuracy": 0.99, "macro_f1": 0.99, "per_class_f1": {"64": 0.99, "91": 0.99}}}), encoding="utf-8")\n'
+        '(exp / "smoke_tests.json").write_text(json.dumps([{"model": "recognition.onnx", "input": "smoke/s0.npy", "expected_shape": [1, 2], "expected_class_index": 0}]), encoding="utf-8")\n',
+        encoding='utf-8',
+    )
+    stale_client = _StaleClassOrderClient()
+    worker_mod.process_one_job(
+        client=stale_client,
+        work_root=tmp_path / 'worker_r5_stale',
+        demo=False,
+        train_cmd=f'"{sys.executable}" "{stale_script}"',
+    )
+    assert stale_client.uploaded_bundle is None
+    assert stale_client.failed_log is not None
+    assert '120' in stale_client.failed_log
+
+    # run_train_and_export.export_artifacts cung chan som neu --class-order bo sot nhan trong dataset
+    w_r5 = tmp_path / 'weights_r5'
+    w_r5.mkdir()
+    (w_r5 / 'recognition.onnx').write_bytes(b'rec')
+    try:
+        bridge_mod.export_artifacts(
+            export_dir=tmp_path / 'out_r5_missing_cls',
+            version='10.0.0',
+            targets=['64', '120'],
+            image_count=4,
+            weights_dir=w_r5,
+            class_order=['64', '91'],
+        )
+        raise AssertionError('Expected ValueError when class_order misses dataset target 120')
+    except ValueError as error:
+        assert '120' in str(error)
+
+    # 2. Review #5 Comment 2 (generate_onnx_smoke_tests.py): train-manifest.csv do bridge sinh ra
+    #    chua CA target_code ('MC-064') VA recognition_label ('64') -> phai uu tien recognition_label ('64')
+    ds_dir = tmp_path / 'bridge_ds'
+    (ds_dir / 'MC-064').mkdir(parents=True)
+    img_file = ds_dir / 'MC-064' / 'front.jpg'
+    img_file.write_bytes(b'fake-jpg')
+    (ds_dir / 'dataset_manifest.json').write_text(
+        json.dumps(
+            {
+                'job_id': 120,
+                'target_version': '10.0.0',
+                'images': [
+                    {
+                        'target_id': 1,
+                        'target_code': 'MC-064',
+                        'target_name': 'Thuoc 64',
+                        'recognition_label': '64',
+                        'file': 'MC-064/front.jpg',
+                    }
+                ],
+            }
+        ),
+        encoding='utf-8',
+    )
+    train_csv, _rows, targets_seen = bridge_mod.prepare_dataset_csv(ds_dir)
+    assert targets_seen == ['64']
+    entries, _stats = gen_mod._resolve_manifest_image_entries(train_csv, limit=1)
+    assert len(entries) == 1
+    assert entries[0][1] == '64'
+    assert (
+        gen_mod._verify_smoke_prediction(
+            model_rel='recognition.onnx',
+            image_path=entries[0][0],
+            true_label=entries[0][1],
+            class_names=['64', '91'],
+            output_shape=[1, 2],
+            predicted_class_index=0,
+        )
+        == 0
+    )
+
+    # 3. evaluate_recognition_bundle.py: --predictions dung image_sha256 trong khi --eval-dataset-manifest
+    #    chi co crop_path (cung so mau) -> khong duoc bao loi gia do khac mien khoa
+    exp_dir = tmp_path / 'exp_sha_vs_path'
+    exp_dir.mkdir()
+    (exp_dir / 'recognition.onnx').write_bytes(b'rec')
+    (exp_dir / 'detector.onnx').write_bytes(b'det')
+    (exp_dir / 'defect.onnx').write_bytes(b'def')
+    sha_preds = tmp_path / 'sha_preds.csv'
+    sha_preds.write_text(
+        f'image_sha256,true_label,pred_label\n{"a" * 64},64,64\n{"b" * 64},91,91\n',
+        encoding='utf-8',
+    )
+    path_manifest = tmp_path / 'path_val.csv'
+    path_manifest.write_text('crop_path,class_id\ncrops/1.jpg,64\ncrops/2.jpg,91\n', encoding='utf-8')
+    rep = eval_mod.build_evaluation_report(
+        export_dir=exp_dir,
+        dataset_id='val',
+        predictions_path=sha_preds,
+        eval_dataset_manifest_path=path_manifest,
+    )
+    assert rep['sample_count'] == 2

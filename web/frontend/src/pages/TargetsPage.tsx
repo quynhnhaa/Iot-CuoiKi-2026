@@ -114,6 +114,21 @@ export function TargetsPage() {
     }
   }
 
+  async function cancelTrainJob(job: TrainingJob) {
+    setBusy(true)
+    setError(null)
+    setNotice(null)
+    try {
+      const updated = await api.cancelTrainingJob(job.id)
+      setNotice(`Đã hủy yêu cầu train #${updated.id} (v${updated.target_version}).`)
+      await reload()
+    } catch (err) {
+      setError((err as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
   return (
     <div className="stack">
       <PageHeader
@@ -308,11 +323,22 @@ export function TargetsPage() {
                         <td className="nums">{formatTime(job.created_at)}</td>
                         <td className="nums">{formatTime(job.finished_at)}</td>
                         <td>
-                          {job.status === 'done' && job.release_id && (
-                            <Link className="btn secondary" to="/model-releases">
-                              Xem & Xuất bản
-                            </Link>
-                          )}
+                          <div className="row-actions">
+                            {job.status === 'done' && job.release_id && (
+                              <Link className="btn secondary sm" to="/model-releases">
+                                Xem &amp; Xuất bản
+                              </Link>
+                            )}
+                            {(job.status === 'pending' || job.status === 'running') && (
+                              <button
+                                className="btn danger sm"
+                                disabled={busy}
+                                onClick={() => void cancelTrainJob(job)}
+                              >
+                                Hủy
+                              </button>
+                            )}
+                          </div>
                         </td>
                       </tr>
                     )

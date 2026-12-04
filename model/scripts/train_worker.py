@@ -45,6 +45,9 @@ VERSION_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$')
 CHUNK_BYTES = 1024 * 1024
 MAX_DATASET_ZIP_BYTES = 2 * 1024 * 1024 * 1024
 MAX_EXTRACTED_DATASET_BYTES = 4 * 1024 * 1024 * 1024
+# GPU training co the chay nhieu gio lien tuc; khong dung timeout ngan cua OTA.
+# Co the doi qua --train-timeout hoac TRAIN_TIMEOUT_SECONDS (0 = khong gioi han).
+DEFAULT_TRAIN_TIMEOUT_SECONDS = 12 * 3600
 
 
 def _ensure_within(root: Path, candidate: Path, label: str) -> Path:
@@ -246,6 +249,7 @@ def process_one_job(
     demo: bool,
     train_cmd: str | None,
     allow_missing_smoke_tests: bool = False,
+    train_timeout_seconds: float | None = DEFAULT_TRAIN_TIMEOUT_SECONDS,
 ) -> bool:
     job = client.claim_next()
     if job is None:
@@ -265,7 +269,7 @@ def process_one_job(
     target_codes = [str(t['code']) for t in job.get('targets', [])]
     job_target_labels: list[str] = []
     for target in job.get('targets', []):
-        label = str(target.get('recognition_label') or target.get('code') or '').strip()
+        label = str(target.get('recognition_label') or '').strip() or str(target.get('code') or '').strip()
         if label and label not in job_target_labels:
             job_target_labels.append(label)
     print(f'[WORKER] Da nhan job #{job_id}: version=v{version}, targets={target_codes}, labels={job_target_labels}')
@@ -303,7 +307,27 @@ def process_one_job(
                 'DATASET_DIR': str(dataset_dir),
                 'EXPORT_DIR': str(export_dir),
             }
-            proc = subprocess.run(train_cmd, shell=True, env=env, capture_output=True, text=True, check=False)
+            effective_timeout = (
+                float(train_timeout_seconds)
+                if train_timeout_seconds is not None and float(train_timeout_seconds) > 0
+                else None
+            )
+            try:
+                proc = subprocess.run(
+                    train_cmd,
+                    shell=True,
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    encoding='utf-8',
+                    errors='replace',
+                    timeout=effective_timeout,
+                    check=False,
+                )
+            except subprocess.TimeoutExpired as error:
+                raise RuntimeError(
+                    f'Lenh train qua thoi gian cho phep ({effective_timeout:.0f}s)'
+                ) from error
             if proc.returncode != 0:
                 raise RuntimeError(proc.stderr.strip() or proc.stdout.strip() or f'Lenh train loi ({proc.returncode})')
             eval_json_path = export_dir / 'evaluation.json'
@@ -326,14 +350,26 @@ def process_one_job(
             else:
                 smoke_tests_data = json.loads(smoke_tests_path.read_text(encoding='utf-8'))
             config_json_path = export_dir / 'config.json'
+            cfg_classes: list[str] = []
             if config_json_path.is_file():
                 cfg = json.loads(config_json_path.read_text(encoding='utf-8'))
                 rec_cfg = cfg.get('recognition') if isinstance(cfg, dict) else None
                 raw_class_names = rec_cfg.get('class_names') if isinstance(rec_cfg, dict) else None
                 if isinstance(raw_class_names, list):
                     cfg_classes = [str(item).strip() for item in raw_class_names if str(item).strip()]
-                    if cfg_classes:
-                        bundle_targets = cfg_classes
+            if not cfg_classes:
+                raise RuntimeError(
+                    'Thieu recognition.class_names trong config.json (bundle_kind=production). '
+                    'Hay truyen --class-order cho run_train_and_export.py hoac khai bao recognition.class_names.'
+                )
+            missing_job_labels = [lbl for lbl in job_target_labels if lbl not in cfg_classes]
+            if missing_job_labels:
+                raise RuntimeError(
+                    f'recognition.class_names trong config.json ({cfg_classes}) thieu nhan thuoc '
+                    f'cua yeu cau train: {", ".join(missing_job_labels)}. '
+                    'Hay cap nhat --class-order (hoac recognition.class_names) bao gom day du lop moi.'
+                )
+            bundle_targets = cfg_classes
             files = collect_input_files(export_dir)
             log_text = (proc.stdout.strip() or f'Train thanh cong v{version} tu {image_count} anh')[-1500:]
 
@@ -377,6 +413,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         action='store_true',
         help='Chi dung khi server da tat WEB_QUALITY_GATE_REQUIRE_SMOKE_TESTS=false',
     )
+    parser.add_argument(
+        '--train-timeout',
+        type=float,
+        default=float(os.environ.get('TRAIN_TIMEOUT_SECONDS', str(DEFAULT_TRAIN_TIMEOUT_SECONDS))),
+        help='Gioi han thoi gian (giay) cho lenh train GPU (mac dinh 43200s = 12 gio; dat 0 de tat)',
+    )
     parser.add_argument('--poll-seconds', type=int, default=10)
     parser.add_argument('--once', action='store_true', help='Chi kiem tra 1 lan roi thoat')
     return parser.parse_args(argv)
@@ -396,6 +438,7 @@ def main(argv: list[str] | None = None) -> int:
             demo=args.demo,
             train_cmd=args.train_cmd or None,
             allow_missing_smoke_tests=args.allow_missing_smoke_tests,
+            train_timeout_seconds=args.train_timeout,
         )
         return 0
 
@@ -408,6 +451,7 @@ def main(argv: list[str] | None = None) -> int:
                 demo=args.demo,
                 train_cmd=args.train_cmd or None,
                 allow_missing_smoke_tests=args.allow_missing_smoke_tests,
+                train_timeout_seconds=args.train_timeout,
             )
             if worked:
                 continue

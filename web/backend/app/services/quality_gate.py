@@ -509,6 +509,15 @@ def evaluate_quality_gate(
             reasons.append(
                 'Gói production thiếu smoke_tests (cần ít nhất 1 ca kiểm thử ONNX + tệp mẫu .npy trong manifest.json để Raspberry Pi xác minh suy luận trước khi đổi symlink).'
             )
+        elif isinstance(rec_file, str) and rec_file.strip():
+            rec_file_clean = rec_file.strip()
+            if not any(
+                isinstance(case, dict) and str(case.get('model') or '').strip() == rec_file_clean
+                for case in smoke_tests
+            ):
+                reasons.append(
+                    f'Các ca smoke_tests chưa kiểm thử đúng tệp mô hình Recognition "{rec_file_clean}".'
+                )
 
     # 7. So sanh voi ban dang PUBLISHED (Champion vs Challenger).
     comparison_comparable: bool | None = None

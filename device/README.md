@@ -192,6 +192,11 @@ python model/scripts/train_worker.py \
 #    cờ --eval-* (--eval-predictions / --eval-metrics-json / --eval-cmd),
 #    --eval-dataset-manifest (tập test cố định) và --auto-smoke-tests (hoặc --smoke-tests);
 #    nếu thiếu evaluation.json, thiếu smoke_tests.json hoặc model đoán lệch nhãn thật thì job fail rõ ràng ngay.
+#    QUAN TRỌNG: Giá trị --class-order bên dưới chỉ là ví dụ cho 7 lớp ban đầu. Mỗi khi thêm mẫu thuốc mới
+#    trên Web (vd recognition_label=120), BẮT BUỘC cập nhật lại --class-order theo đúng thứ tự đầu ra 0..N-1
+#    của model mới (hoặc để script --trainer-cmd tự ghi recognition.class_names vào $EXPORT_DIR/config.json
+#    và bỏ --class-order truyền tay). Cả worker lẫn Web Server đều kiểm tra gói model phải phủ đủ mọi nhãn
+#    của job; nếu thiếu lớp mới, job sẽ bị đánh FAILED / từ chối 422 ngay lập tức.
 python model/scripts/train_worker.py \
   --server-url http://192.168.1.20:8000 \
   --api-key "<TRAINER_API_KEY>" \

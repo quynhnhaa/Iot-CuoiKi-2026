@@ -427,6 +427,8 @@ export const api = {
   listTrainingJobs: () => request<TrainingJob[]>('/training-jobs'),
   createTrainingJob: (payload: { target_version: string; note?: string | null }) =>
     request<TrainingJob>('/training-jobs', { method: 'POST', body: JSON.stringify(payload) }),
+  cancelTrainingJob: (id: number) =>
+    request<TrainingJob>(`/training-jobs/${id}/cancel`, { method: 'POST' }),
 
   listBatches: () => request<Batch[]>('/batches'),
   getBatch: (id: number) => request<BatchDetail>(`/batches/${id}`),

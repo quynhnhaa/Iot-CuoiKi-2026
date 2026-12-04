@@ -12,9 +12,11 @@ Cach dung:
     --api-key "<TRAINER_API_KEY>" \
     --train-cmd "python model/scripts/run_train_and_export.py --weights-dir model/runs/exported_onnx --recognition-file recognition.onnx --detector-file detector.onnx --defect-file defect.onnx --input-size 320 --class-order 64,91,89,99,51,46,10 --eval-predictions model/runs/exported_onnx/eval_predictions.csv --eval-dataset-manifest data/processed/vaipe/recognition/yolov7_rois/validation.csv --eval-dataset-id vaipe_golden_val --auto-smoke-tests"
 
-  # 2. Hoac goi kem 1 lenh train + eval tuy chinh (nhan them bien PREPARED_MANIFEST_CSV, EVAL_OUTPUT):
+  # 2. Hoac goi kem 1 lenh train tuy chinh xuat .onnx vao EXPORT_DIR (script nhan PREPARED_MANIFEST_CSV, EXPORT_DIR, TARGET_VERSION):
+  #    Luu y: `train_recognition_pim.py` hien chi chay cho 7 lop VAIPE co dinh va yeu cau `--run-name` (khong tu doc PREPARED_MANIFEST_CSV / xuat ONNX),
+  #    nen chi truyen script train hoac export phu hop giao uoc EXPORT_DIR, hoac dung --weights-dir kem cac tep .onnx da xuat san.
   python model/scripts/run_train_and_export.py \
-    --trainer-cmd ".venv/Scripts/python model/scripts/train_recognition_pim.py --device cuda" \
+    --trainer-cmd "python path/to/custom_train_and_export_onnx.py" \
     --weights-dir model/runs/exported_onnx \
     --recognition-file recognition.onnx \
     --detector-file detector.onnx \
@@ -74,7 +76,7 @@ def prepare_dataset_csv(dataset_dir: Path) -> tuple[Path, list[dict], list[str]]
         if not img_path.is_file():
             raise FileNotFoundError(f'Thieu anh mau: {img_path}')
         code = str(entry.get('target_code', '')).strip()
-        rec_label = str(entry.get('recognition_label') or code).strip()
+        rec_label = str(entry.get('recognition_label') or '').strip() or code
         if rec_label and rec_label not in targets_seen:
             targets_seen.append(rec_label)
         valid_rows.append(
@@ -216,6 +218,14 @@ def export_artifacts(
         resolved_class_names = list(class_order)
     elif isinstance(existing_rec.get('class_names'), list) and existing_rec['class_names']:
         resolved_class_names = [str(item).strip() for item in existing_rec['class_names'] if str(item).strip()]
+
+    if resolved_class_names:
+        missing_targets = [lbl for lbl in targets if lbl and lbl not in resolved_class_names]
+        if missing_targets:
+            raise ValueError(
+                f'recognition.class_names ({resolved_class_names}) thieu nhan thuoc trong dataset train: '
+                f'{", ".join(missing_targets)}. Hay cap nhat --class-order (hoac config.json) bao gom day du lop moi.'
+            )
 
     resolved_input_size: list[int] | None = None
     if input_size is not None:

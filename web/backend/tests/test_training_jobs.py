@@ -9,12 +9,12 @@ from conftest import auth_headers, make_user
 FAKE_PNG = b'\x89PNG\r\n\x1a\n' + b'\x00' * 32
 
 
-def _make_bundle(version: str) -> bytes:
+def _make_bundle(version: str, *, supported_targets: list[str] | None = None) -> bytes:
     payload = f'trained-weights-{version}'.encode('utf-8')
     manifest = {
         'schema_version': 1,
         'version': version,
-        'supported_targets': ['MC-NEW'],
+        'supported_targets': supported_targets if supported_targets is not None else ['new_1'],
         'files': {'detector.stub': hashlib.sha256(payload).hexdigest()},
     }
     m_bytes = json.dumps(manifest).encode('utf-8')
@@ -101,8 +101,38 @@ def test_training_job_end_to_end_with_trainer_role_and_ownership(client, tmp_pat
         manifest = json.loads(zf.read('dataset_manifest.json').decode('utf-8'))
         assert len(manifest['images']) == 2
 
-    # Trainer 1 gui goi .tar.gz hoan thanh -> tu tao ModelRelease draft
-    bundle = _make_bundle('2.0.0')
+    # Goi model thieu nhan recognition_label cua job (vd worker quen cap nhat --class-order
+    # hoac gui target.code thay vi recognition_label) -> server chan ngay 422, giu job RUNNING
+    for bad_targets in (['64', '91'], ['MC-NEW']):
+        bad_bundle = _make_bundle('2.0.0', supported_targets=bad_targets)
+        rejected = client.post(
+            claimed['complete_url'],
+            headers=worker1_hdrs,
+            data={'log': 'Goi thieu lop moi'},
+            files={'file': ('pill-model-v2.0.0.tar.gz', bad_bundle, 'application/gzip')},
+        )
+        assert rejected.status_code == 422
+        assert 'new_1' in rejected.json()['detail']
+    if (tmp_path / 'releases').exists():
+        assert list((tmp_path / 'releases').iterdir()) == []
+
+    # Neu admin them mau thuoc khac SAU khi job da duoc claim (started_at), job hien tai khong bi bat oan
+    import time
+
+    time.sleep(0.02)
+    up_later = client.post(
+        '/api/targets/with-images',
+        headers=admin_hdrs,
+        data={'code': 'MC-LATER', 'name': 'Viên thêm sau', 'recognition_label': 'later_2'},
+        files=[
+            ('images', ('sau-1.png', FAKE_PNG, 'image/png')),
+            ('images', ('sau-2.png', FAKE_PNG, 'image/png')),
+        ],
+    )
+    assert up_later.status_code == 201
+
+    # Trainer 1 gui goi .tar.gz hoan thanh (co du new_1) -> tu tao ModelRelease draft
+    bundle = _make_bundle('2.0.0', supported_targets=['64', '91', 'new_1'])
     done = client.post(
         claimed['complete_url'],
         headers=worker1_hdrs,
