@@ -74,14 +74,15 @@ def prepare_dataset_csv(dataset_dir: Path) -> tuple[Path, list[dict], list[str]]
         if not img_path.is_file():
             raise FileNotFoundError(f'Thieu anh mau: {img_path}')
         code = str(entry.get('target_code', '')).strip()
-        if code and code not in targets_seen:
-            targets_seen.append(code)
+        rec_label = str(entry.get('recognition_label') or code).strip()
+        if rec_label and rec_label not in targets_seen:
+            targets_seen.append(rec_label)
         valid_rows.append(
             {
                 'target_id': entry.get('target_id'),
                 'target_code': code,
                 'target_name': entry.get('target_name', ''),
-                'recognition_label': entry.get('recognition_label') or code,
+                'recognition_label': rec_label,
                 'image_path': str(img_path),
             }
         )

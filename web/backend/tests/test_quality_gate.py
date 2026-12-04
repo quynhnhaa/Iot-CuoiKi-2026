@@ -987,3 +987,70 @@ def test_strict_config_contract_no_silent_skips_or_fallbacks(client, tmp_path, m
         raise AssertionError('Expected ValueError when resize_size < input_size')
     except ValueError as error:
         assert 'resize_size' in str(error)
+
+    #    (g) train_worker.py uu tien config.json['recognition']['class_names'] cho supported_targets
+    #        (tranh dung target_code 'MC-064' gay lech voi evaluated_classes ['64', '91'])
+    import sys
+    import zipfile
+
+    worker_spec = importlib.util.spec_from_file_location(
+        'train_worker_r4', repo_root / 'model' / 'scripts' / 'train_worker.py'
+    )
+    assert worker_spec and worker_spec.loader
+    worker_mod = importlib.util.module_from_spec(worker_spec)
+    worker_spec.loader.exec_module(worker_mod)
+
+    class _CaptureClient:
+        def __init__(self) -> None:
+            self.uploaded_bundle: Path | None = None
+            self.failed_log: str | None = None
+
+        def claim_next(self):
+            return {
+                'id': 88,
+                'target_version': '8.3.0',
+                'note': 'label alignment test',
+                'dataset_url': '/api/training-jobs/88/dataset.zip',
+                'complete_url': '/api/training-jobs/88/complete',
+                'fail_url': '/api/training-jobs/88/fail',
+                'targets': [{'code': 'MC-064', 'recognition_label': '64'}],
+            }
+
+        def download_dataset(self, _url: str, dest_zip: Path) -> None:
+            dest_zip.parent.mkdir(parents=True, exist_ok=True)
+            with zipfile.ZipFile(dest_zip, 'w') as zf:
+                zf.writestr('dataset_manifest.json', json.dumps({'images': []}))
+
+        def complete_job(self, _url: str, bundle_path: Path, _log: str):
+            self.uploaded_bundle = bundle_path
+            return {}
+
+        def fail_job(self, _url: str, log: str) -> None:
+            self.failed_log = log
+
+    cap_client = _CaptureClient()
+    fake_export = tmp_path / 'fake_export_labels.py'
+    fake_export.write_text(
+        'import json, os, pathlib\n'
+        'exp = pathlib.Path(os.environ["EXPORT_DIR"])\n'
+        '(exp / "recognition.onnx").write_bytes(b"rec")\n'
+        '(exp / "smoke").mkdir(exist_ok=True)\n'
+        '(exp / "smoke" / "s0.npy").write_bytes(b"npy")\n'
+        '(exp / "config.json").write_text(json.dumps({"recognition": {"file": "recognition.onnx", "class_names": ["64", "91"]}}), encoding="utf-8")\n'
+        '(exp / "evaluation.json").write_text(json.dumps({"recognition": {"accuracy": 0.98, "macro_f1": 0.98, "per_class_f1": {"64": 0.98, "91": 0.98}}}), encoding="utf-8")\n'
+        '(exp / "smoke_tests.json").write_text(json.dumps([{"model": "recognition.onnx", "input": "smoke/s0.npy", "expected_shape": [1, 2], "expected_class_index": 0}]), encoding="utf-8")\n',
+        encoding='utf-8',
+    )
+    worker_mod.process_one_job(
+        client=cap_client,
+        work_root=tmp_path / 'worker_labels',
+        demo=False,
+        train_cmd=f'"{sys.executable}" "{fake_export}"',
+    )
+    assert cap_client.failed_log is None
+    assert cap_client.uploaded_bundle is not None
+    with tarfile.open(cap_client.uploaded_bundle, 'r:gz') as arc:
+        manifest_member = arc.extractfile('manifest.json')
+        assert manifest_member is not None
+        packaged_manifest = json.loads(manifest_member.read().decode('utf-8'))
+    assert packaged_manifest['supported_targets'] == ['64', '91']

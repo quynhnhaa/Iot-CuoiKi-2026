@@ -263,7 +263,12 @@ def process_one_job(
         return True
 
     target_codes = [str(t['code']) for t in job.get('targets', [])]
-    print(f'[WORKER] Da nhan job #{job_id}: version=v{version}, targets={target_codes}')
+    job_target_labels: list[str] = []
+    for target in job.get('targets', []):
+        label = str(target.get('recognition_label') or target.get('code') or '').strip()
+        if label and label not in job_target_labels:
+            job_target_labels.append(label)
+    print(f'[WORKER] Da nhan job #{job_id}: version=v{version}, targets={target_codes}, labels={job_target_labels}')
 
     work_root.mkdir(parents=True, exist_ok=True)
     job_dir = work_root / f'job_{job_id}_v{version}'
@@ -281,9 +286,10 @@ def process_one_job(
         print(f'[WORKER] Da tai {image_count} anh mau vao {dataset_dir}')
 
         evaluation_data: dict | None = None
+        bundle_targets = list(job_target_labels or target_codes)
         if demo:
             bundle_kind = 'demo'
-            files: dict[str, bytes | Path] = build_demo_files(version, target_codes)
+            files: dict[str, bytes | Path] = build_demo_files(version, bundle_targets)
             log_text = f'Che do demo: da dong goi v{version} tu {image_count} anh mau ({", ".join(target_codes)})'
         else:
             bundle_kind = 'production'
@@ -319,6 +325,15 @@ def process_one_job(
                 smoke_tests_data = None
             else:
                 smoke_tests_data = json.loads(smoke_tests_path.read_text(encoding='utf-8'))
+            config_json_path = export_dir / 'config.json'
+            if config_json_path.is_file():
+                cfg = json.loads(config_json_path.read_text(encoding='utf-8'))
+                rec_cfg = cfg.get('recognition') if isinstance(cfg, dict) else None
+                raw_class_names = rec_cfg.get('class_names') if isinstance(rec_cfg, dict) else None
+                if isinstance(raw_class_names, list):
+                    cfg_classes = [str(item).strip() for item in raw_class_names if str(item).strip()]
+                    if cfg_classes:
+                        bundle_targets = cfg_classes
             files = collect_input_files(export_dir)
             log_text = (proc.stdout.strip() or f'Train thanh cong v{version} tu {image_count} anh')[-1500:]
 
@@ -326,7 +341,7 @@ def process_one_job(
             version=version,
             files=files,
             output_path=bundle_path,
-            targets=target_codes,
+            targets=bundle_targets,
             notes=job.get('note') or log_text,
             bundle_kind=bundle_kind,
             evaluation=evaluation_data,
