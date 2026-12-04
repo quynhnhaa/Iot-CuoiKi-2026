@@ -181,8 +181,11 @@ def _extract_preprocess_kwargs(config: dict[str, Any], height: int, width: int) 
     resize_hw: tuple[int, int] | None = None
     if pre.get('resize_size') is not None:
         rh, rw = parse_input_size(pre['resize_size'])
-        if rh >= height and rw >= width:
-            resize_hw = (rh, rw)
+        if rh < height or rw < width:
+            raise ValueError(
+                f'recognition.preprocess.resize_size ({rh}x{rw}) nho hon input_size ({height}x{width}).'
+            )
+        resize_hw = (rh, rw)
 
     mean_raw = pre.get('mean', IMAGENET_MEAN)
     std_raw = pre.get('std', IMAGENET_STD)

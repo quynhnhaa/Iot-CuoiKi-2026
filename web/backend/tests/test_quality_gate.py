@@ -938,3 +938,52 @@ def test_strict_config_contract_no_silent_skips_or_fallbacks(client, tmp_path, m
     entries, stats = gen_mod._resolve_manifest_image_entries(good_manifest, limit=2)
     assert stats['total_rows'] == 2
     assert [(p.name, lbl) for p, lbl in entries] == [('sample_64.jpg', '64'), ('sample_91.jpg', '91')]
+
+    #    (f) Self-review hardening:
+    #        - export_artifacts khong chep evaluation.json/smoke_tests.json/manifest.json cu tu weights_dir
+    #        - export_artifacts khong tu dong lay thu tu targets trong DB lam recognition.class_names
+    #        - export_artifacts tu choi thu muc chi co config.json ma khong co trong so (.onnx/.pt/.pth)
+    #        - _extract_preprocess_kwargs bao loi ngay khi resize_size < input_size
+    stale_weights = tmp_path / 'stale_weights'
+    stale_weights.mkdir()
+    (stale_weights / 'recognition.pt').write_bytes(b'w')
+    (stale_weights / 'evaluation.json').write_text('{"stale": true}', encoding='utf-8')
+    (stale_weights / 'smoke_tests.json').write_text('[]', encoding='utf-8')
+    (stale_weights / 'manifest.json').write_text('{}', encoding='utf-8')
+    stale_out = tmp_path / 'stale_export_out'
+    stale_cfg = bridge_mod.export_artifacts(
+        export_dir=stale_out,
+        version='8.2.0',
+        targets=['64', '91'],
+        image_count=4,
+        weights_dir=stale_weights,
+    )
+    assert not (stale_out / 'evaluation.json').exists()
+    assert not (stale_out / 'smoke_tests.json').exists()
+    assert not (stale_out / 'manifest.json').exists()
+    assert stale_cfg['recognition']['class_names'] == []
+
+    no_weights_dir = tmp_path / 'config_only_weights'
+    no_weights_dir.mkdir()
+    (no_weights_dir / 'config.json').write_text('{}', encoding='utf-8')
+    try:
+        bridge_mod.export_artifacts(
+            export_dir=tmp_path / 'no_weights_out',
+            version='8.2.1',
+            targets=['64'],
+            image_count=2,
+            weights_dir=no_weights_dir,
+        )
+        raise AssertionError('Expected RuntimeError when weights_dir contains no .onnx/.pt/.pth files')
+    except RuntimeError as error:
+        assert '.onnx/.pt/.pth' in str(error)
+
+    try:
+        gen_mod._extract_preprocess_kwargs(
+            {'recognition': {'preprocess': {'resize_size': [200, 200]}}},
+            height=320,
+            width=320,
+        )
+        raise AssertionError('Expected ValueError when resize_size < input_size')
+    except ValueError as error:
+        assert 'resize_size' in str(error)

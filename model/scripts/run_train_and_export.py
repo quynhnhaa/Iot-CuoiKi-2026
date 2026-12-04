@@ -48,6 +48,7 @@ from recognition.preprocess import build_eval_preprocess_config, parse_input_siz
 
 VERSION_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$')
 WEIGHT_EXTENSIONS = {'.onnx', '.pt', '.pth'}
+RESERVED_METADATA_FILES = {'manifest.json', 'evaluation.json', 'smoke_tests.json'}
 
 
 def prepare_dataset_csv(dataset_dir: Path) -> tuple[Path, list[dict], list[str]]:
@@ -159,20 +160,26 @@ def export_artifacts(
         for src in sorted(weights_dir.rglob('*')):
             if src.is_file() and src.suffix.lower() in {'.onnx', '.pt', '.pth', '.npy', '.json'}:
                 rel = src.relative_to(weights_dir)
+                rel_posix = rel.as_posix()
+                if rel_posix in RESERVED_METADATA_FILES:
+                    continue
                 dst = export_dir / rel
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(src, dst)
-                exported_models.append(rel.as_posix())
+                exported_models.append(rel_posix)
     else:
         exported_models = sorted(
             p.relative_to(export_dir).as_posix()
             for p in export_dir.rglob('*')
-            if p.is_file() and p.suffix.lower() in {'.onnx', '.pt', '.pth', '.npy', '.json'}
+            if p.is_file()
+            and p.suffix.lower() in {'.onnx', '.pt', '.pth', '.npy', '.json'}
+            and p.relative_to(export_dir).as_posix() not in RESERVED_METADATA_FILES
         )
 
-    if not exported_models:
+    has_weight_file = any(Path(rel_name).suffix.lower() in WEIGHT_EXTENSIONS for rel_name in exported_models)
+    if not has_weight_file:
         raise RuntimeError(
-            'Chua co tep trong so (.onnx/.pt) trong EXPORT_DIR hoac --weights-dir. '
+            'Chua co tep trong so (.onnx/.pt/.pth) trong EXPORT_DIR hoac --weights-dir. '
             'Truyen --weights-dir <thu-muc-onnx> hoac --trainer-cmd xuat trong so vao EXPORT_DIR.'
         )
 
@@ -208,8 +215,6 @@ def export_artifacts(
         resolved_class_names = list(class_order)
     elif isinstance(existing_rec.get('class_names'), list) and existing_rec['class_names']:
         resolved_class_names = [str(item).strip() for item in existing_rec['class_names'] if str(item).strip()]
-    elif targets:
-        resolved_class_names = list(targets)
 
     resolved_input_size: list[int] | None = None
     if input_size is not None:
