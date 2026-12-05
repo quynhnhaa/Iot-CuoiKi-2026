@@ -13,6 +13,7 @@ const NAV: NavEntry[] = [
   { to: '/batches', label: 'Mẻ đếm', icon: 'batches' },
   { to: '/stats', label: 'Thống kê', icon: 'chart' },
   { to: '/targets', label: 'Mẫu chuẩn', icon: 'targets' },
+  { to: '/model-releases', label: 'Phiên bản AI', icon: 'layers', roles: ['admin'] },
   { to: '/users', label: 'Tài khoản', icon: 'users', roles: ['admin'] },
 ]
 

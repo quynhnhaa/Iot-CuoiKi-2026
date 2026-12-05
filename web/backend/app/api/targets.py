@@ -3,16 +3,15 @@ from pathlib import Path
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.api.deps import require_admin, require_reader
-from app.db import get_session
 from app.config import get_settings
-from app.models import Role, Target, TargetImage, User
+from app.db import get_session
+from app.models import Target, TargetImage
 from app.schemas.target import TargetCreate, TargetRead
-from app.services.training_notifications import TrainingEmailUnavailable, request_retraining
 
 router = APIRouter(prefix='/targets', tags=['targets'])
 
@@ -111,29 +110,6 @@ async def create_target_with_images(
         raise
     session.refresh(target)
     return target
-
-
-@router.post('/train-request', dependencies=[Depends(require_admin)])
-def send_train_request(session: Session = Depends(get_session)) -> dict:
-    """Gui email yeu cau train lai toan bo du lieu, khong tu dong chay model."""
-    target_count = session.scalar(select(func.count(Target.id))) or 0
-    image_count = session.scalar(select(func.count(TargetImage.id))) or 0
-    recipients = list(session.scalars(
-        select(User.email).where(User.role == Role.ADMIN, User.is_active.is_(True), User.email.is_not(None))
-    ))
-    minimum = get_settings().min_target_images
-    if image_count < minimum:
-        raise HTTPException(
-            status.HTTP_409_CONFLICT,
-            f'Can co it nhat {minimum} anh mau truoc khi yeu cau train lai',
-        )
-    try:
-        request_retraining(target_count=target_count, image_count=image_count, recipients=recipients)
-    except TrainingEmailUnavailable as error:
-        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(error)) from error
-    except OSError as error:
-        raise HTTPException(status.HTTP_502_BAD_GATEWAY, f'Khong gui duoc email: {error}') from error
-    return {'message': 'Da gui email yeu cau train lai toan bo du lieu cho nguoi quan ly'}
 
 
 @router.get('/{target_id}', response_model=TargetRead, dependencies=[Depends(require_reader)])
