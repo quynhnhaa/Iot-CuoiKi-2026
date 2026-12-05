@@ -16,3 +16,6 @@ config/*.bad
 robot_state.json
 *.h264
 *.mp4
+
+# Khoá bí mật (API key của web)
+.env

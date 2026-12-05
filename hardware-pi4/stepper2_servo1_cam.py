@@ -56,6 +56,11 @@ HW = config_files.load("hardware")
 CAM = config_files.load("camera")
 PROC = config_files.load("process")
 
+# --- Khoá bí mật (file .env, KHÔNG commit; mẫu ở .env.example) ---
+config_files.load_env()
+WEB_API_KEY = os.environ.get("WEB_API_KEY", "").strip()   # API key web cấp cho tài khoản máy (header X-API-Key)
+WEB_SERVER_URL = os.environ.get("WEB_SERVER_URL", "").strip().rstrip("/")   # vd http://10.45.254.19:8000
+
 # --- Phần cứng (config/hardware.json) ---
 # GPIO18 (pin 12) = PWM PHẦN CỨNG -> servo không rung (cần dtoverlay=pwm,pin=18,func=2, xem docstring
 # HardwarePWMServo). Chân khác (vd 17) dùng PWM phần mềm: xung bị lệch khi CPU bận -> servo rung.
@@ -98,8 +103,10 @@ IMAGE_TUNING = {
     "saturation": (0.0, 2.0, _CD["saturation"]),
 }
 # Các khoá camera chỉnh trên web (lưu lại vào config/camera.json)
+# Cân bằng trắng: gain kênh đỏ / xanh dương (khoá màu khi awb_auto = False)
+WB_GAIN_RANGE = (0.3, 8.0)
 CAM_DEFAULTS = {k: _CD[k] for k in ("mode", "quality", "hflip", "vflip", "zoom", "pan_x", "pan_y",
-                                    *IMAGE_TUNING)}
+                                    *IMAGE_TUNING, "awb_auto", "red_gain", "blue_gain")}
 BITRATE = CAM["record_bitrate"]
 VIEW_WIDTH = CAM["view_width"]
 MAX_ZOOM = CAM["max_zoom"]
@@ -428,6 +435,7 @@ class Camera:
             self.cfg["quality"] = CAM_DEFAULTS["quality"]
         self.base_crop = None
         self.focus, self.focus_peak = None, 0.0
+        self.center_rgb = None        # màu trung bình (R, G, B) vùng giữa khung, để so với ảnh huấn luyện
         self.last_raw = None          # ảnh gốc mới nhất (BGR) cho PillAnalyzer
         self._set_view_size()
         try:
@@ -480,8 +488,74 @@ class Camera:
 
     def _apply_tuning(self):
         c = self.cfg
-        self.picam.set_controls({"Sharpness": float(c["sharpness"]), "ExposureValue": float(c["ev"]),
-                                 "Contrast": float(c["contrast"]), "Saturation": float(c["saturation"])})
+        ctl = {"Sharpness": float(c["sharpness"]), "ExposureValue": float(c["ev"]),
+               "Contrast": float(c["contrast"]), "Saturation": float(c["saturation"])}
+        if c["awb_auto"]:
+            ctl["AwbEnable"] = True
+        else:                          # khoá cân bằng trắng: màu không đổi theo vật trong khay
+            ctl["AwbEnable"] = False
+            ctl["ColourGains"] = (float(c["red_gain"]), float(c["blue_gain"]))
+        self.picam.set_controls(ctl)
+
+    def _center_mean(self, img):
+        """Màu trung bình (R, G, B) của 1/3 giữa khung. img là BGR."""
+        h, w = img.shape[:2]
+        b, g, r = cv2.mean(img[h // 3:2 * h // 3, w // 3:2 * w // 3])[:3]
+        return r, g, b
+
+    def calibrate_wb(self):
+        return self._call(self._calibrate_wb, timeout=45)
+
+    def _wait_gains(self, gains, timeout=4.0):
+        """Đợi camera áp dụng xong ColourGains (cảnh tối -> phơi sáng dài -> mất 1-2 s), rồi bỏ thêm 2 khung."""
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            got = self.picam.capture_metadata().get("ColourGains")
+            if got and abs(got[0] - gains[0]) < 0.02 and abs(got[1] - gains[1]) < 0.02:
+                break
+        for _ in range(2):
+            self.picam.capture_metadata()
+
+    def _calibrate_wb(self):
+        """Đặt tờ giấy trắng giữa khay -> chỉnh gain đỏ / xanh dương cho tới khi vùng giữa có R = G = B, rồi khoá."""
+        if self.picam is None:
+            return False, "Không có camera"
+        p = self.picam
+        lo, hi = WB_GAIN_RANGE
+        p.set_controls({"AwbEnable": True})       # để AWB tự chạy trước, lấy làm điểm xuất phát
+        time.sleep(2.0)
+        r_gain, b_gain = p.capture_metadata().get("ColourGains", (self.cfg["red_gain"], self.cfg["blue_gain"]))
+        r_gain, b_gain = clamp(r_gain, lo, hi), clamp(b_gain, lo, hi)
+        before = None
+        error = None
+        for _ in range(8):
+            p.set_controls({"AwbEnable": False, "ColourGains": (r_gain, b_gain)})
+            self._wait_gains((r_gain, b_gain))
+            r, g, b = self._center_mean(p.capture_array("main"))
+            before = before or (r, g, b)
+            if g < 40:
+                error = "Vùng giữa quá tối (G=%d) - bật đèn / tăng độ sáng (EV) rồi thử lại" % g
+                break
+            if max(r, g, b) > 250:
+                error = "Vùng giữa bị cháy sáng - giảm độ sáng (EV) rồi thử lại"
+                break
+            if abs(r - g) < 2.5 and abs(b - g) < 2.5:
+                break
+            # Chỉnh 1 nửa mỗi lần (căn bậc 2): ma trận màu + độ bão hoà khuếch đại thay đổi,
+            # chỉnh thẳng tỉ lệ g/r thì vượt đích và dao động mãi.
+            r_gain = clamp(r_gain * (g / max(r, 1)) ** 0.5, lo, hi)
+            b_gain = clamp(b_gain * (g / max(b, 1)) ** 0.5, lo, hi)
+        else:
+            error = "Không cân được màu sau 8 lần - vùng giữa có phải giấy trắng không?"
+        if error:
+            self._apply_tuning()                 # trả lại cân bằng trắng như trước khi bấm
+            return False, error
+        self.cfg.update(awb_auto=False, red_gain=round(r_gain, 3), blue_gain=round(b_gain, 3))
+        self._apply_tuning()
+        self._save_cfg()
+        rgb = lambda t: "(%d, %d, %d)" % tuple(round(x) for x in t)
+        return True, f"Đã khoá cân bằng trắng: gain đỏ {r_gain:.2f}, xanh dương {b_gain:.2f}. " \
+                     f"Vùng giữa {rgb(before)} -> {rgb((r, g, b))}"
 
     def _crop_rect(self, reset=False):
         """Vùng cắt trên cảm biến (x, y, w, h) theo zoom + dịch khung, giữ đúng tỉ lệ khung."""
@@ -535,6 +609,12 @@ class Camera:
                 new[k] = clamp(float(d[k]), lo, hi)
             if d.get("reset_tuning"):
                 new[k] = default
+        if d.get("awb_auto") is not None:
+            new["awb_auto"] = bool(d["awb_auto"])
+        for k in ("red_gain", "blue_gain"):
+            if d.get(k) is not None:
+                new[k] = round(clamp(float(d[k]), *WB_GAIN_RANGE), 3)
+                new["awb_auto"] = False           # kéo thanh gain = chỉnh tay -> tắt AWB tự động
         if d.get("reset"):
             new.update(zoom=1.0, pan_x=0.0, pan_y=0.0)
         new["zoom"] = clamp(new["zoom"], 1.0, MAX_ZOOM)
@@ -561,6 +641,7 @@ class Camera:
         self._n += 1
         if self._n % FOCUS_EVERY == 0:
             self._measure_focus(img)
+            self.center_rgb = self._center_mean(img)
         if not self.viewers:          # không ai xem web -> khỏi thu nhỏ (MotionGate/model dùng last_raw)
             return None
         if (img.shape[1], img.shape[0]) == self.view_size:
@@ -628,10 +709,10 @@ class Camera:
                 box.append((False, str(e)))
             done.set()
 
-    def _call(self, fn):
+    def _call(self, fn, timeout=5):
         box, done = [], threading.Event()
         self.cmds.put((fn, box, done))
-        if not done.wait(timeout=5):
+        if not done.wait(timeout=timeout):
             return False, "Camera không phản hồi"
         return box[0]
 
@@ -641,7 +722,8 @@ class Camera:
         return {"ok": self.picam is not None, "recording": rec, "file": self.rec_file,
                 "elapsed": int(time.time() - self.rec_start) if rec else 0,
                 "frame": {**self.cfg, "info": "%dx%d, %d fps" % (*self._mode()[0], self._mode()[2])},
-                "focus": round((self.focus or 0) * 10), "focus_peak": round(self.focus_peak * 10)}
+                "focus": round((self.focus or 0) * 10), "focus_peak": round(self.focus_peak * 10),
+                "center_rgb": [round(x) for x in self.center_rgb] if self.center_rgb else None}
 
     def start_record(self):
         return self._call(self._start_record)
@@ -960,20 +1042,39 @@ class Aborted(Exception):
     pass
 
 
-def send_result(tray, res, jpg=None):
-    """Gửi kết quả 1 khay. Hiện chỉ lưu file JSON (+ ảnh) vào results/ và in log.
+def tray_counts(res):
+    """Kết quả predict -> danh sách {label, count} theo quy ước của web.
 
-    TODO: nối API server (nhánh main) ở đây. Trả về True nếu gửi thành công.
+    Viên model báo DEFECTIVE gộp vào nhãn "broken" (không tính vào nhãn thuốc).
+    Chỉ giữ nhãn có số lượng > 0 (API bắt buộc count > 0).
+    """
+    counts = {}
+    for o in res["objects"]:
+        if o.get("defect", {}).get("status") == "DEFECTIVE":
+            label = "broken"
+        else:
+            label = o.get("recognition", {}).get("label") or "unknown"
+        counts[label] = counts.get(label, 0) + 1
+    return [{"label": k, "count": v} for k, v in sorted(counts.items(), key=lambda kv: -kv[1])]
+
+
+def send_result(tray, res, jpg=None, batch_id=None):
+    """Lưu bản dự phòng kết quả 1 khay vào results/ (JSON + ảnh). Trả về tên file (không đuôi).
+
+    Việc gửi lên web làm riêng (WebClient), chạy nền để chu trình không phải chờ mạng.
     """
     os.makedirs(RESULT_DIR, exist_ok=True)
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     defects = sum(1 for o in res["objects"] if o.get("defect", {}).get("status") == "DEFECTIVE")
     payload = {
         "tray": tray,
+        "batch_id": batch_id,
         "time": datetime.now().isoformat(timespec="seconds"),
         "count": res["count"],
         "class_counts": res.get("class_counts") or {},
         "defective": defects,
+        "counts": tray_counts(res),           # đúng body gửi lên web
+        "web": None,                          # cập nhật sau khi gửi web
         "objects": [{"id": o["object_id"],
                      "label": o.get("recognition", {}).get("label"),
                      "confidence": o.get("recognition", {}).get("confidence"),
@@ -986,8 +1087,121 @@ def send_result(tray, res, jpg=None):
     if jpg:
         with open(os.path.join(RESULT_DIR, name + ".jpg"), "wb") as f:
             f.write(jpg)
-    print(f"[Auto] Gửi kết quả khay {tray}: {payload['count']} viên, lỗi {defects} -> {name}.json")
-    return True, name
+    print(f"[Auto] Khay {tray}: {payload['count']} viên, lỗi {defects} -> results/{name}.json")
+    return name
+
+
+def _note_web_status(name, status):
+    """Ghi trạng thái gửi web vào file dự phòng results/<name>.json."""
+    path = os.path.join(RESULT_DIR, name + ".json")
+    try:
+        with open(path) as f:
+            d = json.load(f)
+        d["web"] = status
+        with open(path, "w") as f:
+            json.dump(d, f, ensure_ascii=False, indent=2)
+    except (OSError, ValueError):
+        pass
+
+
+class WebClient:
+    """Gọi API của web (backend nhóm web). Địa chỉ và key lấy từ .env.
+
+    - Kiểm tra kết nối định kỳ bằng GET /api/health (không cần key) để hiện trên web của Pi.
+    - put_tray(): PUT /api/batches/{batch_id}/tray-results/{tray}. Lỗi mạng / server 5xx -> thử lại;
+      lỗi 4xx (sai key, mẻ không chạy, sai dữ liệu) -> không thử lại. Gửi lại an toàn vì web THAY THẾ kết quả cũ.
+    """
+    HEALTH_EVERY = 30          # giây giữa 2 lần kiểm tra kết nối
+    TIMEOUT = 8                # giây chờ mỗi request
+    RETRY_DELAYS = (2, 5, 10)  # chờ trước mỗi lần thử lại
+
+    def __init__(self, base_url, api_key):
+        self.base_url, self.api_key = base_url, api_key
+        self.online = None          # None = chưa kiểm tra / chưa cấu hình
+        self.health_error = None
+        self.checked_at = None
+        self._running = True
+        if self.base_url:
+            threading.Thread(target=self._health_loop, daemon=True).start()
+
+    def configured(self):
+        return bool(self.base_url and self.api_key)
+
+    def _request(self, method, path, body=None, key=True):
+        """Trả về (mã HTTP, dữ liệu JSON hoặc chuỗi). Mã 0 = không kết nối được."""
+        import urllib.error
+        import urllib.request
+        data = json.dumps(body).encode() if body is not None else None
+        req = urllib.request.Request(self.base_url + path, data=data, method=method)
+        req.add_header("Accept", "application/json")
+        if data is not None:
+            req.add_header("Content-Type", "application/json")
+        if key and self.api_key:
+            req.add_header("X-API-Key", self.api_key)
+        try:
+            with urllib.request.urlopen(req, timeout=self.TIMEOUT) as r:
+                code, raw = r.status, r.read()
+        except urllib.error.HTTPError as e:
+            code, raw = e.code, e.read()
+        except Exception as e:                       # mất mạng, sai địa chỉ, quá thời gian...
+            return 0, f"{type(e).__name__}: {getattr(e, 'reason', e)}"
+        try:
+            return code, json.loads(raw.decode() or "null")
+        except ValueError:
+            return code, raw.decode(errors="replace")[:200]
+
+    def _health_loop(self):
+        while self._running:
+            self.check()
+            time.sleep(self.HEALTH_EVERY)
+
+    def check(self):
+        code, data = self._request("GET", "/api/health", key=False)
+        self.online = code == 200
+        self.health_error = None if self.online else (data if code == 0 else f"HTTP {code}")
+        self.checked_at = datetime.now().strftime("%H:%M:%S")
+        return self.online
+
+    @staticmethod
+    def _detail(data):
+        return data.get("detail") if isinstance(data, dict) else data
+
+    def put_tray(self, batch_id, tray, counts, image_path=None):
+        """Gửi kết quả 1 khay. Trả về (ok, thông báo)."""
+        if not self.configured():
+            return False, "chưa cấu hình WEB_SERVER_URL / WEB_API_KEY trong .env"
+        body = {"counts": counts}
+        if image_path:
+            body["image_path"] = image_path
+        path = f"/api/batches/{int(batch_id)}/tray-results/{int(tray)}"
+        last = ""
+        for attempt in range(len(self.RETRY_DELAYS) + 1):
+            code, data = self._request("PUT", path, body)
+            if code == 200:
+                self.online = True
+                return True, "đã gửi"
+            if code == 401:
+                return False, "sai API key (WEB_API_KEY)"
+            if code == 404:
+                return False, f"web không tìm thấy mẻ {batch_id}"
+            if code == 409:
+                return False, f"mẻ {batch_id} không ở trạng thái đang chạy"
+            if 400 <= code < 500:
+                return False, f"web từ chối (HTTP {code}): {self._detail(data)}"
+            last = f"không kết nối được server ({data})" if code == 0 else f"lỗi server HTTP {code}"
+            if code == 0:
+                self.online = False
+            if attempt < len(self.RETRY_DELAYS):
+                print(f"[Web] Khay {tray}: {last} -> thử lại sau {self.RETRY_DELAYS[attempt]}s")
+                time.sleep(self.RETRY_DELAYS[attempt])
+        return False, last
+
+    def state(self):
+        return {"url": self.base_url, "has_key": bool(self.api_key), "online": self.online,
+                "error": self.health_error, "checked_at": self.checked_at}
+
+    def close(self):
+        self._running = False
 
 
 class AutoCycle:
@@ -1003,8 +1217,8 @@ class AutoCycle:
     Động cơ 2 giữ nguyên vị trí khi xong. DỪNG TẤT CẢ / "Dừng chu trình" huỷ ngay.
     """
 
-    def __init__(self, robot, camera, pill):
-        self.robot, self.camera, self.pill = robot, camera, pill
+    def __init__(self, robot, camera, pill, web):
+        self.robot, self.camera, self.pill, self.web = robot, camera, pill, web
         self.running = False
         self.abort = threading.Event()
         self.step = "Chưa chạy"
@@ -1016,6 +1230,7 @@ class AutoCycle:
         self.need_still = 0.0
         self.temp_count = None
         self.results = []
+        self.batch_id = None          # mẻ trên web (web gửi kèm lệnh start). None = chạy thử, không gửi web
         self._thread = None
 
     # ---------- điều khiển ----------
@@ -1037,13 +1252,15 @@ class AutoCycle:
         self.cfg = {k: d for k, _, _, d, *_ in AUTO_FIELDS}
         config_files.update("process", PROC, self.cfg)
 
-    def start(self, cfg=None):
+    def start(self, cfg=None, batch_id=None):
+        """batch_id: mã mẻ trên web -> gửi kết quả 2 khay lên mẻ đó. None -> chỉ lưu vào results/."""
         if self.running:
             return False, "Chu trình đang chạy"
         if cfg:
             self.set_cfg(cfg)
         self.abort.clear()
         self.error = None
+        self.batch_id = batch_id
         self.results = []
         self.temp_count = None
         self.running = True
@@ -1126,11 +1343,31 @@ class AutoCycle:
             bgr = self._watch(lambda g, now: self.still_s >= c["settle"], count_live=False)
 
     def _send(self, tray, res):
-        self._set_step(f"Khay {tray}: gửi kết quả ({res['count']} viên)")
-        ok, info = send_result(tray, res, self.pill.jpg)
-        defects = sum(1 for o in res["objects"] if o.get("defect", {}).get("status") == "DEFECTIVE")
-        self.results.append({"tray": tray, "count": res["count"], "defective": defects,
-                             "classes": res.get("class_counts") or {}, "sent": ok, "file": info})
+        """Lưu bản dự phòng, rồi gửi lên web ở luồng nền (chu trình chạy tiếp, không chờ mạng)."""
+        self._set_step(f"Khay {tray}: chốt kết quả ({res['count']} viên)")
+        batch_id = self.batch_id
+        name = send_result(tray, res, self.pill.jpg, batch_id)
+        counts = tray_counts(res)
+        defects = sum(c["count"] for c in counts if c["label"] == "broken")
+        item = {"tray": tray, "count": res["count"], "defective": defects,
+                "classes": res.get("class_counts") or {}, "counts": counts, "file": name,
+                "web": "pending", "web_msg": ""}
+        self.results.append(item)
+        if batch_id is None:
+            item.update(web="skip", web_msg="chạy thử - không gửi web (chỉ lưu results/)")
+        elif not counts:
+            item.update(web="skip", web_msg="khay trống - web không nhận kết quả rỗng")
+        else:
+            item["web_msg"] = f"đang gửi lên mẻ {batch_id}..."
+            threading.Thread(target=self._upload, args=(item, batch_id, tray, counts), daemon=True).start()
+            return
+        _note_web_status(name, item["web_msg"])
+
+    def _upload(self, item, batch_id, tray, counts):
+        ok, msg = self.web.put_tray(batch_id, tray, counts)
+        item.update(web="ok" if ok else "error", web_msg=msg)
+        print(f"[Web] Mẻ {batch_id} khay {tray}: {msg}")
+        _note_web_status(item["file"], msg)
 
     # ---------- chu trình ----------
     def _run(self):
@@ -1194,7 +1431,7 @@ class AutoCycle:
 
     def state(self):
         return {"running": self.running, "step": self.step, "error": self.error,
-                "cfg": self.cfg, "tmin": self.cfg["tmin"],
+                "batch_id": self.batch_id, "cfg": self.cfg, "tmin": self.cfg["tmin"],
                 "shake_s": round(self.shake_s), "still_s": round(self.still_s, 1),
                 "need_still": self.need_still, "temp_count": self.temp_count, "results": self.results}
 
@@ -1276,8 +1513,10 @@ robot = Robot()
 camera = Camera()
 pill = PillAnalyzer(camera)
 pill_rec = PillRecorder(camera, pill)
-auto = AutoCycle(robot, camera, pill)
+web = WebClient(WEB_SERVER_URL, WEB_API_KEY)
+auto = AutoCycle(robot, camera, pill, web)
 app = Flask(__name__)
+app.json.ensure_ascii = False      # JSON trả về giữ nguyên tiếng Việt (dễ đọc khi gỡ lỗi)
 
 
 def full_state():
@@ -1291,6 +1530,7 @@ def full_state():
     s["pill"] = pill.state()
     s["pill"]["rec"] = pill_rec.state()
     s["auto"] = auto.state()
+    s["web"] = web.state()
     return s
 
 
@@ -1360,6 +1600,67 @@ def auto_start():
     return jsonify(ok=ok, error=None if ok else msg, state=full_state())
 
 
+# ======================= API CHO WEB (backend nhóm web gọi vào) =======================
+# Tài liệu: API.md. Không cần khoá (mạng ZeroTier riêng, máy mới phải được duyệt).
+def _batch_id(d):
+    """Lấy batch_id số nguyên dương từ body JSON, sai -> None."""
+    v = d.get("batch_id")
+    if isinstance(v, bool):
+        return None
+    try:
+        v = int(v)
+    except (TypeError, ValueError):
+        return None
+    return v if v > 0 and str(d.get("batch_id")).strip().lstrip("+").isdigit() else None
+
+
+def _api_status():
+    a = auto.state()
+    return {"running": a["running"], "batch_id": a["batch_id"], "step": a["step"], "error": a["error"],
+            "results": [{"tray": r["tray"], "count": r["count"], "defective": r["defective"],
+                         "counts": r["counts"], "web": r["web"], "web_msg": r["web_msg"]}
+                        for r in a["results"]],
+            "server": web.state()}
+
+
+@app.route("/api/start", methods=["POST"])
+def api_start():
+    """Web bấm Start mẻ -> Pi chạy chu trình và gửi kết quả 2 khay lên mẻ đó."""
+    d = request.get_json(silent=True) or {}
+    bid = _batch_id(d)
+    if bid is None:
+        return jsonify(ok=False, error="Thiếu hoặc sai batch_id (số nguyên dương)"), 400
+    if auto.running:
+        return jsonify(ok=False, error=f"Máy đang chạy mẻ {auto.batch_id}", status=_api_status()), 409
+    ok, msg = auto.start(batch_id=bid)
+    if not ok:
+        return jsonify(ok=False, error=msg, status=_api_status()), 409
+    print(f"[API] Web yêu cầu chạy mẻ {bid} (từ {request.remote_addr})")
+    return jsonify(ok=True, batch_id=bid, status=_api_status())
+
+
+@app.route("/api/stop", methods=["POST"])
+def api_stop():
+    """Web bấm Pause / Stop / Huỷ mẻ -> Pi dừng chu trình (chỉ khi đúng mẻ đang chạy)."""
+    d = request.get_json(silent=True) or {}
+    bid = _batch_id(d)
+    if bid is None:
+        return jsonify(ok=False, error="Thiếu hoặc sai batch_id (số nguyên dương)"), 400
+    if not auto.running:
+        return jsonify(ok=True, stopped=False, message="Máy không chạy mẻ nào", status=_api_status())
+    if auto.batch_id != bid:
+        return jsonify(ok=False, error=f"Máy đang chạy mẻ {auto.batch_id}, không phải mẻ {bid}",
+                       status=_api_status()), 409
+    auto.stop()
+    print(f"[API] Web yêu cầu dừng mẻ {bid} (từ {request.remote_addr})")
+    return jsonify(ok=True, stopped=True, batch_id=bid, status=_api_status())
+
+
+@app.route("/api/status")
+def api_status():
+    return jsonify(_api_status())
+
+
 @app.route("/auto/config", methods=["POST"])
 def auto_config():
     """Lưu thông số (không chạy). Gửi {"reset": true} để về mặc định trong code."""
@@ -1421,6 +1722,12 @@ def camera_frame():
     return jsonify(ok=ok, error=None if ok else msg, camera=camera.state())
 
 
+@app.route("/camera/wb_calibrate", methods=["POST"])
+def camera_wb_calibrate():
+    ok, msg = camera.calibrate_wb()
+    return jsonify(ok=ok, msg=msg, error=None if ok else msg, camera=camera.state())
+
+
 @app.route("/camera/focus_reset", methods=["POST"])
 def camera_focus_reset():
     camera.reset_focus_peak()
@@ -1459,6 +1766,7 @@ def delete_file(name):
 def shutdown(*_):
     print("\nĐang dừng và giải phóng GPIO / camera...")
     auto.close()
+    web.close()
     pill_rec.close()
     pill.close()
     robot.close()

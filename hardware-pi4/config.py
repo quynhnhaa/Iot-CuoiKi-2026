@@ -49,6 +49,9 @@ DEFAULTS = {
         "ev": -1.5,
         "contrast": 1.1,
         "saturation": 1.1,
+        "awb_auto": True,          # True = camera tự cân bằng trắng. False = dùng red_gain / blue_gain cố định
+        "red_gain": 1.6,
+        "blue_gain": 1.6,
         # chỉ sửa tay
         "view_width": 1080,
         "jpeg_quality": 85,
@@ -79,6 +82,31 @@ DEFAULTS = {
 _OLD_FILES = {"camera": "cam_settings.json", "process": "auto_settings.json"}
 
 _lock = threading.Lock()
+
+
+ENV_FILE = os.path.join(HERE, ".env")
+
+
+def load_env(env_file=ENV_FILE):
+    """Đọc .env (dạng KHOA=gia_tri, dòng bắt đầu bằng # là chú thích) vào os.environ.
+
+    .env chứa khoá bí mật nên KHÔNG commit (đã có trong .gitignore). Mẫu: .env.example.
+    Biến đã có sẵn trong môi trường (vd export trước khi chạy) được ưu tiên, không bị .env ghi đè.
+    """
+    try:
+        with open(env_file, encoding="utf-8") as f:
+            lines = f.read().splitlines()
+    except FileNotFoundError:
+        return
+    for line in lines:
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key, value = key.strip(), value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            value = value[1:-1]
+        os.environ.setdefault(key, value)
 
 
 def path(name):

@@ -45,6 +45,8 @@ Mọi thông số của chương trình nằm trong 3 file JSON ở thư mục n
 | `hflip`, `vflip` | Lật ngang, lật dọc |
 | `zoom`, `pan_x`, `pan_y` | Zoom (1 tới `max_zoom`) và dịch khung (-1 tới 1) |
 | `sharpness`, `ev`, `contrast`, `saturation` | Độ nét, độ sáng (EV), tương phản, độ đậm màu. Mặc định: 1.3, **-1.5**, 1.1, 1.1 |
+| `awb_auto` | `true` = camera tự cân bằng trắng (màu có thể trôi theo vật trong khay). `false` = khoá màu bằng 2 gain dưới. Nút "Khoá bằng giấy trắng" tự đặt `false` |
+| `red_gain`, `blue_gain` | Gain kênh đỏ / xanh dương khi khoá cân bằng trắng (0.3–8). Nút "Khoá bằng giấy trắng" tự tính |
 
 **Chỉ sửa tay:**
 
@@ -80,3 +82,13 @@ Mọi thông số của chương trình nằm trong 3 file JSON ở thư mục n
 |---|---|---|
 | `pill_use_gate` | `true` | Predict chạy tay: `true` = chỉ predict khi khay thay đổi rồi yên (MotionGate). `false` = predict liên tục |
 | `pill_threads` | `2` | Số luồng NCNN. Nhiều hơn thì predict nhanh hơn nhưng động cơ bước dễ giật |
+
+## Khoá bí mật: file `.env`
+
+Khoá không để trong `config/` (thư mục này được commit), mà để trong file `hardware-pi4/.env`. File này **không commit** (có trong `.gitignore`) và chỉ chủ máy đọc được (`chmod 600`). Mẫu xem ở `.env.example`.
+
+| Biến | Ý nghĩa |
+|---|---|
+| `WEB_API_KEY` | API key web cấp cho tài khoản máy (role `machine`). Pi gửi kèm header `X-API-Key` khi gửi kết quả khay lên web |
+
+Sửa `.env` xong phải chạy lại chương trình.

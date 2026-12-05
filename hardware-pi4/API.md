@@ -1,0 +1,131 @@
+# API của máy đếm (Raspberry Pi)
+
+Tài liệu cho backend web (`web/backend/app`): cách ra lệnh cho máy đếm chạy một mẻ, và máy gửi kết quả lên như thế nào.
+
+## Tổng quan
+
+```
+1. Người vận hành tạo mẻ trên web (chọn thuốc đúng), bấm Start  -> mẻ chuyển sang running
+2. Backend gọi Pi:   POST http://<pi>:5000/api/start   {"batch_id": 18}
+3. Pi chạy chu trình (lắc, chốt khay 1, đổi khay, đổ thuốc, chốt khay 2)
+4. Pi gửi kết quả:   PUT  <web>/api/batches/18/tray-results/1
+                     PUT  <web>/api/batches/18/tray-results/2
+5. Pause / Stop / Huỷ mẻ trên web -> backend gọi Pi: POST http://<pi>:5000/api/stop {"batch_id": 18}
+```
+
+- Địa chỉ Pi: `http://10.45.254.195:5000` (IP ZeroTier của Pi; trong cùng Wi-Fi có thể dùng IP LAN).
+- Không cần khoá hay đăng nhập. Các API chỉ dùng được trong mạng ZeroTier riêng (máy mới phải được duyệt).
+- Body và response đều là JSON. Mọi response có `ok` (true/false); lỗi có thêm `error` (tiếng Việt).
+- Mẻ phải đang **running** trên web **trước** khi gọi `/api/start`: Pi gửi kết quả vào mẻ, web từ chối nếu mẻ không chạy.
+
+## POST /api/start — chạy một mẻ
+
+```http
+POST /api/start
+Content-Type: application/json
+
+{ "batch_id": 18 }
+```
+
+| Mã | Khi nào | Body |
+|---|---|---|
+| `200` | Đã bắt đầu | `{"ok": true, "batch_id": 18, "status": {...}}` |
+| `400` | Thiếu `batch_id` hoặc không phải số nguyên dương | `{"ok": false, "error": "..."}` |
+| `409` | Máy đang chạy một mẻ khác (hoặc đang chạy thử) | `{"ok": false, "error": "Máy đang chạy mẻ 17", "status": {...}}` |
+
+`200` chỉ có nghĩa là máy **đã nhận lệnh và bắt đầu chạy**. Một chu trình mất vài phút. Kết quả về web qua API tray-results (bên dưới), không qua response này.
+
+## POST /api/stop — dừng mẻ
+
+```http
+POST /api/stop
+Content-Type: application/json
+
+{ "batch_id": 18 }
+```
+
+| Mã | Khi nào | Body |
+|---|---|---|
+| `200` | Đã dừng | `{"ok": true, "stopped": true, "batch_id": 18, "status": {...}}` |
+| `200` | Máy không chạy mẻ nào (đã xong hoặc chưa chạy). Gọi lại nhiều lần vẫn an toàn | `{"ok": true, "stopped": false, "message": "...", "status": {...}}` |
+| `400` | Thiếu hoặc sai `batch_id` | `{"ok": false, "error": "..."}` |
+| `409` | Máy đang chạy **mẻ khác** -> không dừng (tránh lệnh của mẻ cũ dừng nhầm mẻ mới) | `{"ok": false, "error": "...", "status": {...}}` |
+
+Khi dừng, động cơ lắc dừng ngay. Khay nào đã chốt trước đó thì kết quả đã được gửi; khay chưa chốt thì không gửi.
+
+## GET /api/status — trạng thái máy
+
+```http
+GET /api/status
+```
+
+```json
+{
+  "running": true,
+  "batch_id": 18,
+  "step": "Khay 2: đợi khay yên 5s",
+  "error": null,
+  "results": [
+    { "tray": 1, "count": 12, "defective": 1,
+      "counts": [ {"label": "modom's", "count": 11}, {"label": "broken", "count": 1} ],
+      "web": "ok", "web_msg": "đã gửi" }
+  ],
+  "server": { "url": "http://10.45.254.19:8000", "has_key": true, "online": true,
+              "error": null, "checked_at": "17:57:42" }
+}
+```
+
+| Trường | Ý nghĩa |
+|---|---|
+| `running` | Máy đang chạy chu trình |
+| `batch_id` | Mẻ đang (hoặc vừa) chạy. `null` = chạy thử từ giao diện của Pi, không gửi web |
+| `step` | Bước hiện tại (để hiện cho người vận hành) |
+| `error` | Lỗi làm chu trình dừng, nếu có |
+| `results[].web` | Trạng thái gửi khay đó lên web: `pending` đang gửi, `ok` đã gửi, `error` gửi lỗi (xem `web_msg`), `skip` không gửi (chạy thử hoặc khay trống) |
+| `server` | Pi có kết nối được backend không (Pi tự kiểm tra `/api/health` mỗi 30 giây) |
+
+## Kết quả Pi gửi lên web
+
+Pi gọi API sẵn có của web (xem `web/backend/HUONG_DAN_KET_QUA_KHAY_AI.md`), với `X-API-Key` của tài khoản máy:
+
+```http
+PUT /api/batches/{batch_id}/tray-results/{tray}
+X-API-Key: <machine_api_key>
+
+{ "counts": [ {"label": "0.pracetam800", "count": 12},
+              {"label": "modom's", "count": 1},
+              {"label": "broken", "count": 2} ] }
+```
+
+- Máy có **2 khay**: khay 1 (viên lọt qua khi lắc) và khay 2 (phần thuốc còn lại đổ xuống). Khay 3 không dùng.
+- Mỗi nhãn là tên loại thuốc model nhận diện. `recognition_label` của thuốc mẫu trên web phải **ghi đúng y hệt**:
+  `0.pracetam800`, `1.haxium40`, `2.betahistin24at`, `3.neuropyl800`, `modom's`.
+- Viên model đánh giá là lỗi được gộp vào nhãn **`broken`** (không tính vào nhãn thuốc).
+- Chỉ gửi nhãn có số lượng > 0. Khay không có viên nào thì **không gửi** (API web không nhận danh sách rỗng).
+- Chưa gửi `image_path`: ảnh khay đang lưu trên Pi (`results/`), chưa có chỗ upload lên web.
+- Lỗi mạng hoặc server lỗi 5xx: Pi thử lại 3 lần (sau 2, 5, 10 giây). Gửi lại an toàn vì web thay thế kết quả cũ.
+- Lỗi 401 / 404 / 409 từ web: Pi không thử lại, ghi lỗi vào `results[].web_msg`.
+
+## Ví dụ gọi từ backend (Python, httpx)
+
+```python
+import httpx
+
+PI_URL = "http://10.45.254.195:5000"   # nên để trong web/.env
+
+def start_machine(batch_id: int) -> None:
+    r = httpx.post(f"{PI_URL}/api/start", json={"batch_id": batch_id}, timeout=5)
+    if r.status_code != 200:
+        raise RuntimeError(r.json().get("error", r.text))
+
+def stop_machine(batch_id: int) -> None:
+    httpx.post(f"{PI_URL}/api/stop", json={"batch_id": batch_id}, timeout=5)
+```
+
+Thử bằng curl:
+
+```bash
+curl http://10.45.254.195:5000/api/status
+curl -X POST -H 'Content-Type: application/json' -d '{"batch_id": 18}' http://10.45.254.195:5000/api/start
+curl -X POST -H 'Content-Type: application/json' -d '{"batch_id": 18}' http://10.45.254.195:5000/api/stop
+```

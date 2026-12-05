@@ -11,6 +11,7 @@ Chương trình chạy trên Raspberry Pi 4 để điều khiển máy đếm th
 | File | Nội dung |
 |---|---|
 | [stepper2_servo1_cam.py](stepper2_servo1_cam.py) | Chương trình chính: web điều khiển, camera, predict, chu trình tự động |
+| [API.md](API.md) | API cho backend web gọi Pi (bắt đầu / dừng mẻ, trạng thái) và cách Pi gửi kết quả lên web |
 | [templates/index.html](templates/index.html) | Giao diện web (HTML, CSS, JavaScript) |
 | [config.py](config.py) và [config/](config/) | Đọc / ghi 3 file cấu hình (phần cứng, camera, luồng xử lý) |
 | [HUONG_DAN_LAP_MACH_STEPPER.md](HUONG_DAN_LAP_MACH_STEPPER.md) | Linh kiện, sơ đồ nối dây, xử lý sự cố |
@@ -39,6 +40,9 @@ git sparse-checkout set pill-ai-pi4-ncnn
 GIT_LFS_SKIP_SMUDGE=1 git checkout main
 git lfs pull --include="pill-ai-pi4-ncnn/*"
 cd ..
+
+# 4. Khoá bí mật: điền API key web cấp vào .env (không commit)
+cp .env.example .env && chmod 600 .env
 ```
 
 Lấy bản model mới: `git -C hf-pill pull && git -C hf-pill lfs pull --include="pill-ai-pi4-ncnn/*"`.
@@ -64,4 +68,4 @@ Có thể chỉnh các thông số (thời gian và góc) trên web. Giá trị 
 
 Mọi thông số nằm trong 3 file ở thư mục `config/`: `hardware.json` (chân GPIO, động cơ, servo), `camera.json` (khung hình, chỉnh ảnh, stream) và `process.json` (chu trình tự động, model). Khi chỉnh camera hoặc thông số chu trình trên web, giá trị được ghi lại vào file tương ứng. Ý nghĩa từng khoá xem [config/README.md](config/README.md).
 
-Kết quả gửi đi hiện được lưu trong `results/` (JSON và ảnh). Chỗ nối API server là hàm `send_result()` (đánh dấu `TODO`).
+Web chính ra lệnh chạy mẻ qua `POST /api/start` (kèm `batch_id`); Pi gửi kết quả từng khay lên web (xem [API.md](API.md)). Bấm "Bắt đầu" ngay trên web của Pi là chạy thử: không gửi web. Mọi kết quả đều có bản dự phòng trong `results/` (JSON và ảnh).

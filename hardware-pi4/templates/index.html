@@ -103,6 +103,18 @@
  <input type="range" min="{{tmin[k]}}" max="{{tmax[k]}}" step="0.1" id="{{k}}" oninput="tune()">
  {% endfor %}
  <div class="row"><button onclick="frame({reset_tuning:true}).then(()=>fillFrame(true))">Đặt lại chỉnh ảnh</button></div>
+ <h3 style="margin:14px 0 4px">Cân bằng trắng</h3>
+ <label>Màu trung bình vùng giữa khung (R, G, B) <span class="val" id="crgb">-</span></label>
+ <div class="row"><span id="cswatch" style="display:inline-block;width:40px;height:20px;border:1px solid #555;border-radius:4px"></span></div>
+ <div class="row">
+  <button id="awbAuto" onclick="frame({awb_auto:true}).then(()=>fillFrame(true))">Tự động (AWB)</button>
+  <button id="wbCal" onclick="wbCalibrate()">Khoá bằng giấy trắng</button>
+ </div>
+ <div class="now" id="wbst">Đặt tờ giấy trắng che kín giữa khay, bật đèn như lúc chạy thật, rồi bấm "Khoá bằng giấy trắng".</div>
+ <label>Gain đỏ <span class="val" id="red_gainv">-</span></label>
+ <input type="range" min="0.3" max="8" step="0.01" id="red_gain" oninput="wbTune()">
+ <label>Gain xanh dương <span class="val" id="blue_gainv">-</span></label>
+ <input type="range" min="0.3" max="8" step="0.01" id="blue_gain" oninput="wbTune()">
 </div>
 
 <div class="grid">
@@ -157,18 +169,21 @@ function showCam(c){
  rec=c.recording;$('recBtn').textContent=rec?'■ STOP':'● RECORD';$('recBtn').classList.toggle('on',rec);
  if(rec)$('camst').innerHTML='<span class="red">● ĐANG QUAY '+c.elapsed+'s</span> — '+c.file;
  else if(!c.ok)$('camst').textContent='Không có camera';
+ if(c.center_rgb){$('crgb').textContent=c.center_rgb.join(', ');$('cswatch').style.background='rgb('+c.center_rgb.join(',')+')';}
  if(c.focus!==undefined){$('fv').textContent=c.focus+' (cao nhất '+c.focus_peak+')';
   $('fbar').style.width=(c.focus_peak?Math.min(100,100*c.focus/c.focus_peak):0)+'%';}}
 function toggleRec(){post(rec?'/record/stop':'/record/start',{}).then(r=>{
  $('camst').textContent=r.ok?(rec?'Đã lưu: ':'Đang quay: ')+r.file:r.error;rec=!rec&&r.ok;loadFiles();});}
 let cf={};
 const TUNE=['sharpness','ev','contrast','saturation'];
+const WB=['red_gain','blue_gain'];
 function fillFrame(force){
- if(!force&&document.activeElement&&['zoom','px','py',...TUNE].includes(document.activeElement.id))return;
+ if(!force&&document.activeElement&&['zoom','px','py',...TUNE,...WB].includes(document.activeElement.id))return;
  $('zoom').value=cf.zoom;$('px').value=cf.pan_x;$('py').value=cf.pan_y;
- TUNE.forEach(k=>$(k).value=cf[k]);labels();}
+ TUNE.forEach(k=>$(k).value=cf[k]);WB.forEach(k=>$(k).value=cf[k]);labels();}
 function labels(){$('zv').textContent=(+$('zoom').value).toFixed(1)+'x';
  TUNE.forEach(k=>$(k+'v').textContent=(+$(k).value).toFixed(1));
+ WB.forEach(k=>$(k+'v').textContent=(+$(k).value).toFixed(2)+(cf.awb_auto?' (đang tự động)':''));
  $('pxv').textContent=(+$('px').value).toFixed(2);$('pyv').textContent=(+$('py').value).toFixed(2);}
 function showFrame(f){if(!f)return;const first=!cf.mode;cf=f;
  if(f.mode)document.documentElement.style.setProperty('--ar',f.mode.replace(':','/'));
@@ -176,10 +191,15 @@ function showFrame(f){if(!f)return;const first=!cf.mode;cf=f;
  $('cm11').classList.toggle('act',f.mode==='1:1');
  $('qhq').classList.toggle('act',f.quality==='hq');$('qfast').classList.toggle('act',f.quality==='fast');
  if(f.info)$('qinfo').textContent='Video: '+f.info;
+ $('awbAuto').classList.toggle('act',!!f.awb_auto);$('wbCal').classList.toggle('act',f.awb_auto===false);
  $('chf').classList.toggle('act',f.hflip);$('cvf').classList.toggle('act',f.vflip);if(first)fillFrame(true);}
 function frame(b){return post('/camera/frame',b).then(r=>{if(!r.ok)$('camst').textContent=r.error;
  showFrame(r.camera.frame);return r;});}
 function tune(){labels();const b={};TUNE.forEach(k=>b[k]=+$(k).value);throttle('tune',()=>post('/camera/frame',b));}
+function wbTune(){labels();throttle('wb',()=>post('/camera/frame',{red_gain:+$('red_gain').value,blue_gain:+$('blue_gain').value}));}
+function wbCalibrate(){$('wbst').textContent='Đang chỉnh cân bằng trắng... (vài giây)';
+ post('/camera/wb_calibrate',{}).then(r=>{$('wbst').textContent=r.ok?r.msg:'Lỗi: '+r.error;
+  showFrame(r.camera.frame);fillFrame(true);});}
 function zoomIn(){labels();throttle('zoom',()=>post('/camera/frame',{zoom:+$('zoom').value,pan_x:+$('px').value,pan_y:+$('py').value}));}
 function snap(){post('/snapshot',{}).then(r=>{$('camst').textContent=r.ok?'Đã chụp: '+r.file:r.error;loadFiles();});}
 function delFile(n){if(confirm('Xoá '+n+'?'))fetch('/files/'+encodeURIComponent(n),{method:'DELETE'}).then(loadFiles);}
@@ -196,14 +216,21 @@ function toggleAuto(){if(autoOn){post('/auto/stop',{}).then(show);return;}
  post('/auto/start',autoCfg()).then(r=>{if(!r.ok)alert(r.error);fillAuto(r.state.auto.cfg);show(r.state);});}
 function saveAuto(){post('/auto/config',autoCfg()).then(r=>{if(!r.ok)alert(r.error);else{fillAuto(r.state.auto.cfg);alert('Đã lưu');}});}
 function resetAuto(){if(confirm('Đưa thông số về mặc định trong code?'))post('/auto/config',{reset:true}).then(r=>{if(!r.ok)alert(r.error);else fillAuto(r.state.auto.cfg);});}
-function showAuto(a){
+function webLine(w){if(!w||!w.url)return '<span class="red">Server web: chưa cấu hình WEB_SERVER_URL trong .env</span>';
+ const s=w.online===null?'đang kiểm tra...':(w.online?'<b style="color:#4caf50">đã kết nối</b>':'<span class="red">không kết nối được'+(w.error?' ('+w.error+')':'')+'</span>');
+ return 'Server web '+w.url+': '+s+(w.has_key?'':' — <span class="red">thiếu WEB_API_KEY</span>');}
+const WEBST={ok:'✔',error:'✖',pending:'…',skip:'–'};
+function showAuto(a,w){
  autoOn=a.running;$('autoBtn').textContent=autoOn?'■ DỪNG CHU TRÌNH':'▶ BẮT ĐẦU';
  $('autoBtn').style.background=autoOn?'#c62828':'';
  let t='<b>'+a.step+'</b>';
+ t+='<br>'+(a.batch_id?'Mẻ trên web: <b>'+a.batch_id+'</b>':'Chạy thử (không có mẻ) — kết quả chỉ lưu results/');
  if(autoOn){t+='<br>Đã lắc: '+a.shake_s+'s / tối thiểu '+a.tmin+'s — Khay yên: '+a.still_s+'s / cần '+a.need_still+'s';
   if(a.temp_count!==null)t+='<br>Đếm tạm: <b>'+a.temp_count+'</b> viên';}
  if(a.error)t+='<br><span class="red">'+a.error+'</span>';
- for(const r of a.results)t+='<br>✔ Khay '+r.tray+': '+r.count+' viên, lỗi '+r.defective+(r.sent?' — đã gửi':' — GỬI LỖI');
+ for(const r of a.results)t+='<br>Khay '+r.tray+': '+r.count+' viên, lỗi '+r.defective+
+  ' — '+(WEBST[r.web]||'')+' <span'+(r.web==='error'?' class="red"':'')+'>'+r.web_msg+'</span>';
+ t+='<br><small>'+webLine(w)+'</small>';
  $('autost').innerHTML=t;}
 function togglePillRec(){post(pillRecOn?'/pill/record/stop':'/pill/record/start',{}).then(r=>{
  if(!r.ok)alert(r.error);loadFiles();});}
@@ -225,7 +252,7 @@ function showPill(p){
  if(p.seq!==pillSeq&&p.seq>0){pillSeq=p.seq;$('pillimg').src='/pill/image?'+p.seq;$('pillimg').style.display='block';$('pillph').style.display='none';}}
 function show(s){
  if(s.pill)showPill(s.pill);
- if(s.auto)showAuto(s.auto);
+ if(s.auto)showAuto(s.auto,s.web);
  const modes=['ccw','stop','cw','swing'];
  for(const k in s.stepper){const v=s.stepper[k];
   $('sn'+k).textContent='Góc: '+v.angle+'° — '+v.text+' — '+v.rpm+' vòng/phút';
