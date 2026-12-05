@@ -329,7 +329,7 @@ Các kiểm thử bám vào những ràng buộc dễ bị phá khi sửa về s
 | GET | `/api/stats/export.csv` | đã đăng nhập | cùng bảng đó, tải về dạng CSV |
 | GET | `/api/ai-runs` | đã đăng nhập | các lần chạy trong `model/runs/pipeline/` |
 | GET | `/api/ai-runs/{name}/events` | đã đăng nhập | `events.jsonl` của một lần chạy |
-| GET POST | `/api/training-jobs` | admin | danh sách / gửi yêu cầu train GPU |
+| GET POST | `/api/training-jobs` | admin | danh sách (phân trang `before_id`) / gửi yêu cầu train GPU |
 | POST | `/api/training-jobs/{id}/cancel` | admin | hủy yêu cầu train đang `pending`/`running` |
 | POST | `/api/training-jobs/claim` | trainer | worker GPU nhận yêu cầu train kế tiếp |
 | GET | `/api/training-jobs/{id}/status` | trainer (sở hữu job) | kiểm tra trạng thái job (dừng tiến trình GPU khi bị hủy) |

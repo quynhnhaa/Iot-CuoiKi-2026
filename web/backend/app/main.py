@@ -18,12 +18,25 @@ from app.models import Base
 settings = get_settings()
 
 
+def ensure_schema_upgrades(target_engine) -> None:
+    """Bo sung cot moi an toan cho CSDL SQLite/PostgreSQL da tao tu phien ban truoc."""
+    from sqlalchemy import inspect, text
+
+    inspector = inspect(target_engine)
+    if inspector.has_table('training_jobs'):
+        existing_cols = {col['name'] for col in inspector.get_columns('training_jobs')}
+        if 'last_seen_at' not in existing_cols:
+            with target_engine.begin() as conn:
+                conn.execute(text('ALTER TABLE training_jobs ADD COLUMN last_seen_at TIMESTAMP'))
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     # Ban demo tao bang truc tiep. Khi schema on dinh thi chuyen sang Alembic.
     from app import db
 
     Base.metadata.create_all(db.engine)
+    ensure_schema_upgrades(db.engine)
     yield
 
 

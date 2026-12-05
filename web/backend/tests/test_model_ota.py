@@ -540,11 +540,18 @@ def test_device_ota_relative_models_dir_first_install_recovery_and_self_test_pyt
     assert stub_client.reports[-1]['state'] == 'applied'
     assert mod.read_current_version(fresh_models) == '1.0.0'
 
-    # (2b) Dang chay v1.0.0 on dinh, nang cap len v2.0.0 bi loi khoi dong -> rollback ve v1.0.0
+    # (2b) Dang chay v1.0.0 on dinh, nang cap len v2.0.0 bi loi khoi dong -> rollback ve v1.0.0 (ban cu khoi dong OK)
     #      va chu ky 2 phut tiep theo TUYET DOI KHONG restart lai dich vu dang chay tot!
     stub_client.set_release('2.0.0', bad_v2_sha, bad_v2_bytes)
-    monkeypatch.setattr(mod, 'restart_and_check_service', _fail_restart)
-    monkeypatch.setattr(mod.subprocess, 'run', lambda *_a, **_kw: type('_P', (), {'returncode': 0, 'stdout': '', 'stderr': ''})())
+
+    def _fail_v2_ok_v1(_svc: str, _wait: float) -> tuple[bool, str]:
+        nonlocal restart_calls
+        restart_calls += 1
+        if mod.read_current_version(fresh_models) == '2.0.0':
+            return False, 'pill-ai.service failed on v2.0.0'
+        return True, ''
+
+    monkeypatch.setattr(mod, 'restart_and_check_service', _fail_v2_ok_v1)
     rc2_fail = mod.run_once(
         client=stub_client,
         models_dir=fresh_models,
@@ -555,7 +562,7 @@ def test_device_ota_relative_models_dir_first_install_recovery_and_self_test_pyt
         keep_releases=3,
     )
     assert rc2_fail == 1
-    assert restart_calls == 3
+    assert restart_calls == 4
     assert stub_client.downloads == 3
     assert stub_client.reports[-1]['state'] == 'rolled_back'
     assert mod.read_current_version(fresh_models) == '1.0.0'
@@ -573,7 +580,7 @@ def test_device_ota_relative_models_dir_first_install_recovery_and_self_test_pyt
         keep_releases=3,
     )
     assert rc2_repeat == 0
-    assert restart_calls == 3
+    assert restart_calls == 4
     assert stub_client.downloads == 3
     assert len(stub_client.reports) == reports_count_before
     assert mod.read_current_version(fresh_models) == '1.0.0'
@@ -591,7 +598,7 @@ def test_device_ota_relative_models_dir_first_install_recovery_and_self_test_pyt
         keep_releases=3,
     )
     assert rc2_fixed == 0
-    assert restart_calls == 4
+    assert restart_calls == 5
     assert stub_client.reports[-1]['state'] == 'applied'
     assert mod.read_current_version(fresh_models) == '2.0.1'
     assert not (fresh_models / 'staging').exists()
@@ -632,3 +639,175 @@ def test_device_ota_relative_models_dir_first_install_recovery_and_self_test_pyt
     ok_svc, err_svc = mod.restart_and_check_service('pill-ai.service', 0.0)
     assert ok_svc is False
     assert 'timeout' in err_svc.lower() or 'qua thoi gian' in err_svc.lower()
+
+
+def test_review7_ota_verify_quarantine_broken_rollback_and_stale_batch_lock(tmp_path, monkeypatch):
+    import importlib.util
+    import os
+    import time
+    import urllib.error
+    from pathlib import Path
+
+    updater_path = Path(__file__).resolve().parents[3] / 'device' / 'ota_updater.py'
+    spec = importlib.util.spec_from_file_location('ota_updater_r7_mod', updater_path)
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    def _bundle(ver: str, body: bytes) -> tuple[bytes, str]:
+        mf = json.dumps(
+            {'schema_version': 1, 'version': ver, 'files': {'model.stub': hashlib.sha256(body).hexdigest()}}
+        ).encode('utf-8')
+        raw = _build_custom_tar([('manifest.json', mf), ('model.stub', body)])
+        return raw, hashlib.sha256(raw).hexdigest()
+
+    v1_bytes, v1_sha = _bundle('1.0.0', b'v1-good')
+    v2_bad_bytes, v2_bad_sha = _bundle('2.0.0', b'v2-self-test-fail')
+    v2_good_bytes, v2_good_sha = _bundle('2.0.0', b'v2-self-test-pass')
+
+    class _Client:
+        def __init__(self, version: str, sha: str, data: bytes) -> None:
+            self.version = version
+            self.sha = sha
+            self.data = data
+            self.downloads = 0
+            self.fail_network_once = False
+            self.reports: list[dict] = []
+
+        def get_latest(self):
+            return {
+                'version': self.version,
+                'sha256': self.sha,
+                'download_url': f'/api/device/model/{self.version}/download',
+            }
+
+        def download_bundle(self, _url: str, destination: Path) -> None:
+            self.downloads += 1
+            if self.fail_network_once:
+                self.fail_network_once = False
+                raise urllib.error.URLError('Temporary Wi-Fi drop')
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_bytes(self.data)
+
+        def report(self, *, state: str, current_version=None, target_version=None, last_error=None) -> None:
+            self.reports.append(
+                {
+                    'state': state,
+                    'current_version': current_version,
+                    'target_version': target_version,
+                    'last_error': last_error,
+                }
+            )
+
+    models_dir = tmp_path / 'models-r7'
+
+    # 1. Loi mang tam thoi (URLError) KHONG duoc ghi .failed de chu ky sau tai lai duoc;
+    #    nhung loi xac dinh (self-test do / sai SHA) PHAI ghi .failed de chu ky 2 khong tai lai!
+    client = _Client('1.0.0', v1_sha, v1_bytes)
+    client.fail_network_once = True
+    monkeypatch.setattr(mod, '_run_self_test', lambda _d, **_kw: None)
+    assert (
+        mod.run_once(
+            client=client,
+            models_dir=models_dir,
+            batch_lock_file=None,
+            service_name='pill-ai.service',
+            use_systemd=False,
+            health_wait_seconds=0.0,
+            keep_releases=3,
+        )
+        == 1
+    )
+    assert not (models_dir / 'staging' / 'v1.0.0.failed').exists()
+    # Mang co lai -> tai va ap dung thanh cong v1.0.0
+    assert (
+        mod.run_once(
+            client=client,
+            models_dir=models_dir,
+            batch_lock_file=None,
+            service_name='pill-ai.service',
+            use_systemd=False,
+            health_wait_seconds=0.0,
+            keep_releases=3,
+        )
+        == 0
+    )
+    assert mod.read_current_version(models_dir) == '1.0.0'
+
+    # Bay gio server xuat ban v2.0.0 bi loi self-test -> chu ky 1 fail & ghi .failed; chu ky 2 BO QUA khong tai lai!
+    client.version, client.sha, client.data = '2.0.0', v2_bad_sha, v2_bad_bytes
+    downloads_before = client.downloads
+    self_test_calls = 0
+
+    def _failing_self_test(_d: Path, **_kw) -> None:
+        nonlocal self_test_calls
+        self_test_calls += 1
+        raise RuntimeError('Self-test ONNX output mismatch')
+
+    monkeypatch.setattr(mod, '_run_self_test', _failing_self_test)
+    rc_st1 = mod.run_once(
+        client=client,
+        models_dir=models_dir,
+        batch_lock_file=None,
+        service_name='pill-ai.service',
+        use_systemd=False,
+        health_wait_seconds=0.0,
+        keep_releases=3,
+    )
+    assert rc_st1 == 1
+    assert client.downloads == downloads_before + 1
+    assert self_test_calls == 1
+    assert (models_dir / 'staging' / 'v2.0.0.failed').is_file()
+
+    rc_st2 = mod.run_once(
+        client=client,
+        models_dir=models_dir,
+        batch_lock_file=None,
+        service_name='pill-ai.service',
+        use_systemd=False,
+        health_wait_seconds=0.0,
+        keep_releases=3,
+    )
+    assert rc_st2 == 0
+    assert client.downloads == downloads_before + 1, 'Chu ky 2 khong duoc tai lai goi da truot self-test'
+    assert self_test_calls == 1
+
+    # 2. Rollback ma ban cu v1.0.0 CUNG khong khoi dong lai duoc -> trang thai bao phai la 'failed' (khong phai 'rolled_back')
+    client.version, client.sha, client.data = '2.0.0', v2_good_sha, v2_good_bytes
+    monkeypatch.setattr(mod, '_run_self_test', lambda _d, **_kw: None)
+    monkeypatch.setattr(
+        mod,
+        'restart_and_check_service',
+        lambda _svc, _wait: (False, 'systemd unit crashed on both new and old'),
+    )
+    rc_rb_dead = mod.run_once(
+        client=client,
+        models_dir=models_dir,
+        batch_lock_file=None,
+        service_name='pill-ai.service',
+        use_systemd=True,
+        health_wait_seconds=0.0,
+        keep_releases=3,
+    )
+    assert rc_rb_dead == 1
+    assert client.reports[-1]['state'] == 'failed'
+    assert 'rollback' in (client.reports[-1]['last_error'] or '').lower()
+
+    # 3. Idle gate batch_lock_file:
+    #    - PID dang song -> hoan ('idle')
+    #    - PID da chet -> coi la mo coi, xoa file khoa va cho phep OTA
+    #    - File rong qua han max_age_seconds -> coi la mo coi va xoa file khoa
+    lock_file = tmp_path / 'batch.running'
+    lock_file.write_text(str(os.getpid()), encoding='utf-8')
+    assert mod._is_batch_running(lock_file, max_age_seconds=3600) is True
+    assert lock_file.exists()
+
+    lock_file.write_text('99999999', encoding='utf-8')
+    assert mod._is_batch_running(lock_file, max_age_seconds=3600) is False
+    assert not lock_file.exists(), 'Tep khoa cua PID da chet phai duoc don sach'
+
+    lock_file.write_text('', encoding='utf-8')
+    old_ts = time.time() - 7200
+    os.utime(lock_file, (old_ts, old_ts))
+    assert mod._is_batch_running(lock_file, max_age_seconds=3600) is False
+    assert not lock_file.exists(), 'Tep khoa qua han max_age_seconds phai duoc don sach'

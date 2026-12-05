@@ -1002,7 +1002,7 @@ def test_strict_config_contract_no_silent_skips_or_fallbacks(client, tmp_path, m
 
     class _CaptureClient:
         def __init__(self) -> None:
-            self.uploaded_bundle: Path | None = None
+            self.uploaded_bundle_bytes: bytes | None = None
             self.failed_log: str | None = None
 
         def claim_next(self):
@@ -1022,7 +1022,7 @@ def test_strict_config_contract_no_silent_skips_or_fallbacks(client, tmp_path, m
                 zf.writestr('dataset_manifest.json', json.dumps({'images': []}))
 
         def complete_job(self, _url: str, bundle_path: Path, _log: str):
-            self.uploaded_bundle = bundle_path
+            self.uploaded_bundle_bytes = bundle_path.read_bytes()
             return {}
 
         def fail_job(self, _url: str, log: str) -> None:
@@ -1048,8 +1048,8 @@ def test_strict_config_contract_no_silent_skips_or_fallbacks(client, tmp_path, m
         train_cmd=f'"{sys.executable}" "{fake_export}"',
     )
     assert cap_client.failed_log is None
-    assert cap_client.uploaded_bundle is not None
-    with tarfile.open(cap_client.uploaded_bundle, 'r:gz') as arc:
+    assert cap_client.uploaded_bundle_bytes is not None
+    with tarfile.open(fileobj=io.BytesIO(cap_client.uploaded_bundle_bytes), mode='r:gz') as arc:
         manifest_member = arc.extractfile('manifest.json')
         assert manifest_member is not None
         packaged_manifest = json.loads(manifest_member.read().decode('utf-8'))
@@ -1642,3 +1642,183 @@ def test_train_worker_stops_process_tree_on_server_cancel_and_preserves_chunked_
     assert alive_after_cancel is False, f'Tien trinh chau (PID={spawned_pid}) van con song sau khi huy!'
     assert cancel_client.completed_log is None
     assert cancel_client.failed_log is None
+
+
+def test_review7_worker_done_status_log_tail_file_streaming_and_cleanup(tmp_path, capsys):
+    import sys
+    import time
+    import zipfile
+
+    repo_root = Path(__file__).resolve().parents[3]
+    worker_spec = importlib.util.spec_from_file_location(
+        'train_worker_r7_mod', repo_root / 'model' / 'scripts' / 'train_worker.py'
+    )
+    assert worker_spec and worker_spec.loader
+    worker_mod = importlib.util.module_from_spec(worker_spec)
+    worker_spec.loader.exec_module(worker_mod)
+
+    # 1. fail_job phai giu phan DUOI log[-3900:] (noi chua dong traceback cuoi cung), khong cat dau log[:3900]
+    sent_bodies: list[bytes] = []
+
+    class _DummyResp:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+    class _DummyOpener:
+        def open(self, req, timeout=None):  # noqa: ARG002
+            sent_bodies.append(req.data)
+            return _DummyResp()
+
+    real_client = worker_mod.TrainingWorkerClient('http://127.0.0.1:8000', 'key-123')
+    real_client._opener = _DummyOpener()
+    long_traceback = ('Header line\n' * 500) + 'ValueError: FINAL_ROOT_CAUSE_LINE'
+    real_client.fail_job('/api/training-jobs/1/fail', long_traceback)
+    sent_payload = json.loads(sent_bodies[0].decode('utf-8'))
+    assert len(sent_payload['log']) <= 3900
+    assert sent_payload['log'].endswith('ValueError: FINAL_ROOT_CAUSE_LINE')
+
+    # 2. Khi complete_job thanh cong tren server (status='done') nhung phan hoi mang bi dut:
+    #    worker KHONG duoc coi la 'cancelled', KHONG goi fail_job, va phai don sach job_dir!
+    class _DoneAfterNetBlipClient:
+        def __init__(self) -> None:
+            self.status_value = 'running'
+            self.failed_log: str | None = None
+
+        def claim_next(self):
+            return {
+                'id': 201,
+                'target_version': '12.0.0',
+                'note': 'network blip on complete',
+                'dataset_url': '/api/training-jobs/201/dataset.zip',
+                'status_url': '/api/training-jobs/201/status',
+                'complete_url': '/api/training-jobs/201/complete',
+                'fail_url': '/api/training-jobs/201/fail',
+                'targets': [{'code': 'MC-064', 'recognition_label': '64'}],
+            }
+
+        def get_job_status(self, _url: str) -> str | None:
+            return self.status_value
+
+        def download_dataset(self, _url: str, dest_zip: Path) -> None:
+            dest_zip.parent.mkdir(parents=True, exist_ok=True)
+            with zipfile.ZipFile(dest_zip, 'w') as zf:
+                zf.writestr('dataset_manifest.json', json.dumps({'images': []}))
+
+        def complete_job(self, _url: str, _bundle_path: Path, _log: str):
+            # Server da commit DONE nhung ket noi bi reset truoc khi worker doc duoc HTTP 200
+            self.status_value = 'done'
+            raise TimeoutError('Connection reset after server committed DONE')
+
+        def fail_job(self, _url: str, log: str) -> None:
+            self.failed_log = log
+
+    blip_client = _DoneAfterNetBlipClient()
+    work_done = tmp_path / 'work_done_blip'
+    capsys.readouterr()
+    worker_mod.process_one_job(
+        client=blip_client,
+        work_root=work_done,
+        demo=True,
+        train_cmd=None,
+    )
+    out = capsys.readouterr().out
+    assert blip_client.failed_log is None
+    assert 'da bi huy' not in out.lower()
+    assert 'done' in out.lower() or 'hoan tat' in out.lower()
+    assert not (work_done / 'job_201_v12.0.0').exists(), 'Job da DONE phai duoc don sach job_dir'
+
+    # 3. _run_train_command ghi stdout/stderr ra tep tren dia (khong tich luy toan bo vao RAM) va doc phan duoi,
+    #    dong thoi job thanh cong xoa job_dir va job loi chi giu toi da keep_failed_jobs thu muc gan nhat!
+    heavy_log_script = tmp_path / 'heavy_stdout.py'
+    heavy_log_script.write_text(
+        'import json, os, pathlib, sys\n'
+        'for i in range(2000):\n'
+        '    sys.stdout.write(f"progress-line-{i:04d}-" + ("x" * 40) + "\\n")\n'
+        'sys.stdout.write("TAIL_MARKER_SUCCESS\\n")\n'
+        'sys.stdout.flush()\n'
+        'exp = pathlib.Path(os.environ["EXPORT_DIR"])\n'
+        '(exp / "recognition.onnx").write_bytes(b"rec")\n'
+        '(exp / "smoke").mkdir(exist_ok=True)\n'
+        '(exp / "smoke" / "s0.npy").write_bytes(b"npy")\n'
+        '(exp / "config.json").write_text(json.dumps({"recognition": {"file": "recognition.onnx", "class_names": ["64"]}}), encoding="utf-8")\n'
+        '(exp / "evaluation.json").write_text(json.dumps({"recognition": {"accuracy": 0.99, "macro_f1": 0.99, "per_class_f1": {"64": 0.99}}}), encoding="utf-8")\n'
+        '(exp / "smoke_tests.json").write_text(json.dumps([{"model": "recognition.onnx", "input": "smoke/s0.npy", "expected_shape": [1, 1], "expected_class_index": 0}]), encoding="utf-8")\n',
+        encoding='utf-8',
+    )
+
+    class _SeqClient:
+        def __init__(self, jobs: list[dict]) -> None:
+            self._jobs = list(jobs)
+            self.completed_logs: list[str] = []
+            self.failed_logs: list[str] = []
+
+        def claim_next(self):
+            return self._jobs.pop(0) if self._jobs else None
+
+        def download_dataset(self, _url: str, dest_zip: Path) -> None:
+            dest_zip.parent.mkdir(parents=True, exist_ok=True)
+            with zipfile.ZipFile(dest_zip, 'w') as zf:
+                zf.writestr('dataset_manifest.json', json.dumps({'images': []}))
+
+        def complete_job(self, _url: str, _bundle_path: Path, log: str):
+            self.completed_logs.append(log)
+            return {}
+
+        def fail_job(self, _url: str, log: str) -> None:
+            self.failed_logs.append(log)
+
+    work_cleanup = tmp_path / 'work_cleanup'
+    seq_client = _SeqClient(
+        [
+            {
+                'id': 300,
+                'target_version': '13.0.0',
+                'note': 'ok',
+                'dataset_url': '/api/training-jobs/300/dataset.zip',
+                'complete_url': '/api/training-jobs/300/complete',
+                'fail_url': '/api/training-jobs/300/fail',
+                'targets': [{'code': 'MC-064', 'recognition_label': '64'}],
+            },
+            *[
+                {
+                    'id': 301 + idx,
+                    'target_version': f'13.0.{idx + 1}',
+                    'note': 'fail',
+                    'dataset_url': f'/api/training-jobs/{301 + idx}/dataset.zip',
+                    'complete_url': f'/api/training-jobs/{301 + idx}/complete',
+                    'fail_url': f'/api/training-jobs/{301 + idx}/fail',
+                    'targets': [{'code': 'MC-064', 'recognition_label': '64'}],
+                }
+                for idx in range(4)
+            ],
+        ]
+    )
+    # Job #300 thanh cong -> giu duoc TAIL_MARKER_SUCCESS va xoa luon thu muc job_300_v13.0.0
+    worker_mod.process_one_job(
+        client=seq_client,
+        work_root=work_cleanup,
+        demo=False,
+        train_cmd=f'"{sys.executable}" "{heavy_log_script}"',
+        keep_failed_jobs=2,
+    )
+    assert len(seq_client.completed_logs) == 1
+    assert 'TAIL_MARKER_SUCCESS' in seq_client.completed_logs[0]
+    assert not (work_cleanup / 'job_300_v13.0.0').exists()
+
+    # 4 job that bai lien tiep voi keep_failed_jobs=2 -> chi giu dung 2 thu muc loi moi nhat (303 va 304)
+    fail_script = tmp_path / 'fail_tail.py'
+    fail_script.write_text('import sys; sys.stderr.write("ERR_FAIL\\n"); raise SystemExit(1)\n', encoding='utf-8')
+    for _ in range(4):
+        worker_mod.process_one_job(
+            client=seq_client,
+            work_root=work_cleanup,
+            demo=False,
+            train_cmd=f'"{sys.executable}" "{fail_script}"',
+            keep_failed_jobs=2,
+        )
+        time.sleep(0.02)
+    remaining_dirs = sorted(p.name for p in work_cleanup.iterdir() if p.is_dir())
+    assert remaining_dirs == ['job_303_v13.0.3', 'job_304_v13.0.4']

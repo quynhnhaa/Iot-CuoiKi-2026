@@ -15,23 +15,39 @@ const JOB_STATUS_BADGE: Record<TrainingJobStatus, { status: Status; label: strin
   cancelled: { status: 'neutral', label: 'Đã hủy' },
 }
 
+function parseUtcDate(iso: string): Date {
+  const normalized = /[zZ]|[+-]\d{2}:?\d{2}$/.test(iso) ? iso : `${iso}Z`
+  return new Date(normalized)
+}
+
 function formatTime(iso: string | null): string {
   if (!iso) return '—'
-  return new Date(iso).toLocaleString('vi-VN')
+  return parseUtcDate(iso).toLocaleString('vi-VN')
 }
 
 const STALE_PENDING_MINUTES = 5
+const STALE_RUNNING_MINUTES = 3
+const JOB_PAGE_SIZE = 50
 
 function isStalePending(job: TrainingJob): boolean {
   if (job.status !== 'pending') return false
-  const ageMs = Date.now() - new Date(job.created_at).getTime()
+  const ageMs = Date.now() - parseUtcDate(job.created_at).getTime()
   return ageMs > STALE_PENDING_MINUTES * 60 * 1000
+}
+
+function isStaleRunning(job: TrainingJob): boolean {
+  if (job.status !== 'running') return false
+  const refIso = job.last_seen_at ?? job.started_at ?? job.created_at
+  const ageMs = Date.now() - parseUtcDate(refIso).getTime()
+  return ageMs > STALE_RUNNING_MINUTES * 60 * 1000
 }
 
 export function TargetsPage() {
   const { can } = useAuth()
   const [targets, setTargets] = useState<Target[]>([])
   const [jobs, setJobs] = useState<TrainingJob[]>([])
+  const [hasMoreJobs, setHasMoreJobs] = useState(false)
+  const [loadingMoreJobs, setLoadingMoreJobs] = useState(false)
   const [form, setForm] = useState(EMPTY_FORM)
   const [images, setImages] = useState<File[]>([])
   const [trainVersion, setTrainVersion] = useState('')
@@ -43,12 +59,33 @@ export function TargetsPage() {
   const imageInputRef = useRef<HTMLInputElement | null>(null)
 
   async function reload() {
+    const isAdmin = can('admin')
     const [targetList, jobList] = await Promise.all([
       api.listTargets(),
-      can('admin') ? api.listTrainingJobs() : Promise.resolve([]),
+      isAdmin ? api.listTrainingJobs({ limit: JOB_PAGE_SIZE }) : Promise.resolve([]),
     ])
     setTargets(targetList)
     setJobs(jobList)
+    setHasMoreJobs(isAdmin && jobList.length === JOB_PAGE_SIZE)
+  }
+
+  async function loadMoreJobs() {
+    const oldestId = jobs.length > 0 ? jobs[jobs.length - 1].id : undefined
+    if (oldestId === undefined) return
+    setLoadingMoreJobs(true)
+    setError(null)
+    try {
+      const nextPage = await api.listTrainingJobs({ limit: JOB_PAGE_SIZE, before_id: oldestId })
+      setJobs((prev) => {
+        const seen = new Set(prev.map((item) => item.id))
+        return [...prev, ...nextPage.filter((item) => !seen.has(item.id))]
+      })
+      setHasMoreJobs(nextPage.length === JOB_PAGE_SIZE)
+    } catch (err) {
+      setError((err as Error).message)
+    } finally {
+      setLoadingMoreJobs(false)
+    }
   }
 
   useEffect(() => {
@@ -291,6 +328,15 @@ export function TargetsPage() {
               </p>
             </Alert>
           )}
+          {jobs.some(isStaleRunning) && (
+            <Alert variant="caution">
+              <p>
+                Có yêu cầu đang ở trạng thái <strong>Đang train</strong> nhưng không nhận được tín hiệu
+                sống từ máy GPU hơn {STALE_RUNNING_MINUTES} phút — nếu máy GPU bị tắt hoặc mất kết nối,
+                bạn có thể bấm <strong>Hủy</strong> để giải phóng phiên bản.
+              </p>
+            </Alert>
+          )}
           {jobs.length === 0 ? (
             <EmptyState icon="layers" title="Chưa có yêu cầu train nào">
               Sau khi tải ít nhất 2 ảnh mẫu, bấm "Gửi lệnh Train" để máy GPU tự động lấy ảnh về huấn luyện.
@@ -317,7 +363,9 @@ export function TargetsPage() {
                         <td className="nums">#{job.id}</td>
                         <td className="cell-strong">v{job.target_version}</td>
                         <td>
-                          <Badge status={look.status}>{look.label}</Badge>
+                          <Badge status={isStaleRunning(job) ? 'serious' : look.status}>
+                            {isStaleRunning(job) ? 'Mất tín hiệu GPU' : look.label}
+                          </Badge>
                         </td>
                         <td className="cell-reason">{job.log ?? job.note ?? '—'}</td>
                         <td className="nums">{formatTime(job.created_at)}</td>
@@ -345,6 +393,17 @@ export function TargetsPage() {
                   })}
                 </tbody>
               </table>
+              {hasMoreJobs && (
+                <div className="table-footer">
+                  <button
+                    className="btn secondary sm"
+                    onClick={() => void loadMoreJobs()}
+                    disabled={loadingMoreJobs || busy}
+                  >
+                    {loadingMoreJobs ? 'Đang tải thêm…' : 'Xem thêm yêu cầu cũ'}
+                  </button>
+                </div>
+              )}
             </div>
           )}
         </section>

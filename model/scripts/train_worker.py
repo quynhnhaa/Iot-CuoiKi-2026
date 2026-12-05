@@ -51,6 +51,9 @@ MAX_EXTRACTED_DATASET_BYTES = 4 * 1024 * 1024 * 1024
 # Co the doi qua --train-timeout hoac TRAIN_TIMEOUT_SECONDS (0 = khong gioi han).
 DEFAULT_TRAIN_TIMEOUT_SECONDS = 12 * 3600
 DEFAULT_CANCEL_POLL_SECONDS = 5.0
+DEFAULT_KILL_GRACE_SECONDS = 3.0
+DEFAULT_KEEP_FAILED_JOBS = 3
+LOG_TAIL_MAX_BYTES = 64 * 1024
 
 
 class _JobCancelledError(Exception):
@@ -251,7 +254,7 @@ class TrainingWorkerClient:
 
     def fail_job(self, fail_url: str, log: str) -> None:
         url = _resolve_same_origin_url(self.server_url, fail_url)
-        payload = json.dumps({'log': log[:3900]}).encode('utf-8')
+        payload = json.dumps({'log': log[-3900:]}).encode('utf-8')
         req = urllib.request.Request(
             url,
             data=payload,
@@ -359,9 +362,29 @@ def _kill_windows_descendants_snapshot(root_pid: int) -> None:
                 kernel32.CloseHandle(ctypes.c_void_p(handle))
 
 
-def _kill_process_tree(proc: subprocess.Popen[str], job_handle: int | None = None) -> None:
-    """Ket thuc ca cay tien trinh con/chau sinh ra tu shell=True tren Linux va Windows."""
+def _kill_process_tree(
+    proc: subprocess.Popen,
+    job_handle: int | None = None,
+    *,
+    grace_seconds: float = DEFAULT_KILL_GRACE_SECONDS,
+) -> None:
+    """Gui tin hieu dung mem (SIGTERM/CTRL_BREAK) truoc, sau do ep diet ca cay tien trinh (SIGKILL/JobObject)."""
     if os.name != 'nt':
+        if grace_seconds > 0:
+            try:
+                os.killpg(proc.pid, signal.SIGTERM)
+                grace_deadline = time.monotonic() + grace_seconds
+                while time.monotonic() < grace_deadline:
+                    proc.poll()
+                    try:
+                        os.killpg(proc.pid, 0)
+                    except ProcessLookupError:
+                        return
+                    time.sleep(0.05)
+            except ProcessLookupError:
+                return
+            except OSError:
+                pass
         try:
             os.killpg(proc.pid, signal.SIGKILL)
             return
@@ -370,6 +393,14 @@ def _kill_process_tree(proc: subprocess.Popen[str], job_handle: int | None = Non
         except OSError:
             pass
     else:
+        if grace_seconds > 0 and proc.poll() is None:
+            try:
+                ctrl_break = getattr(signal, 'CTRL_BREAK_EVENT', None)
+                if ctrl_break is not None:
+                    proc.send_signal(ctrl_break)
+                    proc.wait(timeout=min(grace_seconds, 0.5))
+            except Exception:  # noqa: BLE001
+                pass
         if job_handle:
             try:
                 import ctypes
@@ -396,44 +427,56 @@ def _kill_process_tree(proc: subprocess.Popen[str], job_handle: int | None = Non
         pass
 
 
-def _drain_and_close_after_kill(proc: subprocess.Popen[str]) -> None:
+def _wait_after_kill(proc: subprocess.Popen) -> None:
     try:
-        proc.communicate(timeout=5)
+        proc.wait(timeout=5)
     except Exception:  # noqa: BLE001
-        for stream in (proc.stdout, proc.stderr):
-            if stream is not None:
-                try:
-                    stream.close()
-                except OSError:
-                    pass
-        try:
-            proc.wait(timeout=2)
-        except Exception:  # noqa: BLE001
-            pass
+        pass
+
+
+def _read_log_tail(path: Path, max_bytes: int = LOG_TAIL_MAX_BYTES) -> str:
+    """Chi doc phan duoi tep log UTF-8 tren dia de tranh tich luy hang tram MB stdout/stderr vao RAM."""
+    if not path.is_file():
+        return ''
+    try:
+        size = path.stat().st_size
+        with path.open('rb') as handle:
+            if size > max_bytes:
+                handle.seek(size - max_bytes)
+            raw = handle.read(max_bytes)
+        decoded = raw.decode('utf-8', errors='replace')
+        return decoded.lstrip('\ufffd') if size > max_bytes else decoded
+    except OSError:
+        return ''
+
+
+def prune_failed_job_dirs(work_root: Path, keep_failed: int) -> None:
+    """Chi giu lai toi da `keep_failed` thu muc job loi gan nhat de khong lam day o cung may GPU."""
+    if not work_root.is_dir():
+        return
+    limit = max(int(keep_failed), 0)
+    dirs = sorted(
+        [p for p in work_root.iterdir() if p.is_dir() and p.name.startswith('job_')],
+        key=lambda p: p.stat().st_mtime,
+        reverse=True,
+    )
+    for stale_dir in dirs[limit:]:
+        shutil.rmtree(stale_dir, ignore_errors=True)
 
 
 def _run_train_command(
     train_cmd: str,
     *,
     env: dict[str, str],
+    log_dir: Path,
     timeout: float | None,
     should_cancel: Callable[[], bool] | None = None,
     cancel_poll_seconds: float = DEFAULT_CANCEL_POLL_SECONDS,
 ) -> tuple[int, str, str]:
-    """Chay lenh train trong nhom tien trinh rieng; diet ca cay tien trinh khi timeout hoac khi bi admin huy."""
-    popen_kwargs: dict = {
-        'shell': True,
-        'env': env,
-        'stdout': subprocess.PIPE,
-        'stderr': subprocess.PIPE,
-        'text': True,
-        'encoding': 'utf-8',
-        'errors': 'replace',
-    }
-    if os.name != 'nt':
-        popen_kwargs['start_new_session'] = True
-    else:
-        popen_kwargs['creationflags'] = getattr(subprocess, 'CREATE_NEW_PROCESS_GROUP', 0)
+    """Chay lenh train ghi thang stdout/stderr ra tep tren dia; diet ca cay tien trinh khi timeout hoac bi huy."""
+    log_dir.mkdir(parents=True, exist_ok=True)
+    stdout_path = log_dir / 'train.stdout.log'
+    stderr_path = log_dir / 'train.stderr.log'
 
     timeout_str = (
         f'{timeout:.0f}s' if timeout is not None and timeout >= 1 else f'{timeout or 0:.2f}s'
@@ -446,42 +489,54 @@ def _run_train_command(
         else None
     )
 
-    proc = subprocess.Popen(train_cmd, **popen_kwargs)
-    job_handle = _create_windows_job_for_process(proc)
-    try:
-        while True:
-            if deadline is not None:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    _kill_process_tree(proc, job_handle)
-                    _drain_and_close_after_kill(proc)
-                    raise RuntimeError(f'Lenh train qua thoi gian cho phep ({timeout_str})')
-                wait_slice: float | None = min(remaining, poll_step) if poll_step is not None else remaining
-            else:
-                wait_slice = poll_step
+    with stdout_path.open('wb') as stdout_file, stderr_path.open('wb') as stderr_file:
+        popen_kwargs: dict = {
+            'shell': True,
+            'env': env,
+            'stdout': stdout_file,
+            'stderr': stderr_file,
+        }
+        if os.name != 'nt':
+            popen_kwargs['start_new_session'] = True
+        else:
+            popen_kwargs['creationflags'] = getattr(subprocess, 'CREATE_NEW_PROCESS_GROUP', 0)
 
-            try:
-                stdout, stderr = proc.communicate(timeout=wait_slice)
-                break
-            except subprocess.TimeoutExpired as error:
-                if deadline is not None and time.monotonic() >= deadline:
-                    _kill_process_tree(proc, job_handle)
-                    _drain_and_close_after_kill(proc)
-                    raise RuntimeError(f'Lenh train qua thoi gian cho phep ({timeout_str})') from error
-                if should_cancel is not None and should_cancel():
-                    _kill_process_tree(proc, job_handle)
-                    _drain_and_close_after_kill(proc)
-                    raise _JobCancelledError('Quan tri vien da huy yeu cau train tren Web') from None
-    except (_JobCancelledError, RuntimeError):
-        raise
-    except BaseException:
-        _kill_process_tree(proc, job_handle)
-        _drain_and_close_after_kill(proc)
-        raise
-    finally:
-        _close_windows_job(job_handle)
+        proc = subprocess.Popen(train_cmd, **popen_kwargs)
+        job_handle = _create_windows_job_for_process(proc)
+        try:
+            while True:
+                if deadline is not None:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        _kill_process_tree(proc, job_handle)
+                        _wait_after_kill(proc)
+                        raise RuntimeError(f'Lenh train qua thoi gian cho phep ({timeout_str})')
+                    wait_slice: float | None = min(remaining, poll_step) if poll_step is not None else remaining
+                else:
+                    wait_slice = poll_step
 
-    return proc.returncode, stdout or '', stderr or ''
+                try:
+                    proc.wait(timeout=wait_slice)
+                    break
+                except subprocess.TimeoutExpired as error:
+                    if deadline is not None and time.monotonic() >= deadline:
+                        _kill_process_tree(proc, job_handle)
+                        _wait_after_kill(proc)
+                        raise RuntimeError(f'Lenh train qua thoi gian cho phep ({timeout_str})') from error
+                    if should_cancel is not None and should_cancel():
+                        _kill_process_tree(proc, job_handle)
+                        _wait_after_kill(proc)
+                        raise _JobCancelledError('Quan tri vien da huy yeu cau train tren Web') from None
+        except (_JobCancelledError, RuntimeError):
+            raise
+        except BaseException:
+            _kill_process_tree(proc, job_handle)
+            _wait_after_kill(proc)
+            raise
+        finally:
+            _close_windows_job(job_handle)
+
+    return proc.returncode, _read_log_tail(stdout_path), _read_log_tail(stderr_path)
 
 
 def process_one_job(
@@ -493,6 +548,7 @@ def process_one_job(
     allow_missing_smoke_tests: bool = False,
     train_timeout_seconds: float | None = DEFAULT_TRAIN_TIMEOUT_SECONDS,
     cancel_poll_seconds: float = DEFAULT_CANCEL_POLL_SECONDS,
+    keep_failed_jobs: int = DEFAULT_KEEP_FAILED_JOBS,
 ) -> bool:
     job = client.claim_next()
     if job is None:
@@ -528,11 +584,13 @@ def process_one_job(
     status_url = str(job.get('status_url') or '').strip()
     get_status_fn = getattr(client, 'get_job_status', None)
 
-    def _is_cancelled_on_server() -> bool:
+    def _server_job_status() -> str | None:
         if not status_url or not callable(get_status_fn):
-            return False
-        current_status = get_status_fn(status_url)
-        return current_status is not None and current_status != 'running'
+            return None
+        return get_status_fn(status_url)
+
+    def _is_cancelled_on_server() -> bool:
+        return _server_job_status() == 'cancelled'
 
     try:
         client.download_dataset(str(job['dataset_url']), dataset_zip)
@@ -570,12 +628,14 @@ def process_one_job(
             returncode, stdout_text, stderr_text = _run_train_command(
                 train_cmd,
                 env=env,
+                log_dir=job_dir,
                 timeout=effective_timeout,
                 should_cancel=_is_cancelled_on_server if (status_url and callable(get_status_fn)) else None,
                 cancel_poll_seconds=cancel_poll_seconds,
             )
             if returncode != 0:
-                raise RuntimeError(stderr_text.strip() or stdout_text.strip() or f'Lenh train loi ({returncode})')
+                err_tail = (stderr_text.strip() or stdout_text.strip() or f'Lenh train loi ({returncode})')[-3900:]
+                raise RuntimeError(err_tail)
             eval_json_path = export_dir / 'evaluation.json'
             if not eval_json_path.is_file():
                 raise RuntimeError(
@@ -634,6 +694,7 @@ def process_one_job(
         )
         print(f'[WORKER] Da dong goi {bundle_path} ({info["size_bytes"]} bytes, sha256={info["sha256"][:12]}...)')
         client.complete_job(str(job['complete_url']), bundle_path, log_text)
+        shutil.rmtree(job_dir, ignore_errors=True)
         print(f'[WORKER] Da gui goi v{version} ve Web Server thanh cong!')
         return True
     except _JobCancelledError as error:
@@ -641,12 +702,22 @@ def process_one_job(
         print(f'[WORKER] Job #{job_id} da bi huy tren server; da dung tien trinh train ({error}).')
         return True
     except Exception as error:  # noqa: BLE001
-        if _is_cancelled_on_server():
+        srv_status = _server_job_status()
+        if srv_status == 'done':
+            shutil.rmtree(job_dir, ignore_errors=True)
+            print(f'[WORKER] Job #{job_id} da duoc ghi nhan DONE tren server du mat phan hoi mang; khong bao loi.')
+            return True
+        if srv_status == 'cancelled':
             shutil.rmtree(job_dir, ignore_errors=True)
             print(f'[WORKER] Job #{job_id} da bi huy tren server trong luc xu ly; bo qua bao loi.')
             return True
+        if srv_status == 'failed':
+            prune_failed_job_dirs(work_root, keep_failed_jobs)
+            print(f'[WORKER] Job #{job_id} da o trang thai FAILED tren server.', file=sys.stderr)
+            return True
         print(f'[WORKER] Job #{job_id} that bai: {error}', file=sys.stderr)
         client.fail_job(str(job['fail_url']), str(error))
+        prune_failed_job_dirs(work_root, keep_failed_jobs)
         return True
 
 
@@ -682,6 +753,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=float(os.environ.get('TRAIN_CANCEL_POLL_SECONDS', str(DEFAULT_CANCEL_POLL_SECONDS))),
         help='Chu ky (giay) kiem tra lenh huy tu Web Server khi dang train (mac dinh 5s)',
     )
+    parser.add_argument(
+        '--keep-failed-jobs',
+        type=int,
+        default=int(os.environ.get('TRAIN_KEEP_FAILED_JOBS', str(DEFAULT_KEEP_FAILED_JOBS))),
+        help='So thu muc job loi gan nhat giu lai de debug (mac dinh 3; job thanh cong/huy duoc xoa ngay)',
+    )
     parser.add_argument('--poll-seconds', type=int, default=10)
     parser.add_argument('--once', action='store_true', help='Chi kiem tra 1 lan roi thoat')
     return parser.parse_args(argv)
@@ -703,6 +780,7 @@ def main(argv: list[str] | None = None) -> int:
             allow_missing_smoke_tests=args.allow_missing_smoke_tests,
             train_timeout_seconds=args.train_timeout,
             cancel_poll_seconds=args.cancel_poll_seconds,
+            keep_failed_jobs=args.keep_failed_jobs,
         )
         return 0
 
@@ -717,6 +795,7 @@ def main(argv: list[str] | None = None) -> int:
                 allow_missing_smoke_tests=args.allow_missing_smoke_tests,
                 train_timeout_seconds=args.train_timeout,
                 cancel_poll_seconds=args.cancel_poll_seconds,
+                keep_failed_jobs=args.keep_failed_jobs,
             )
             if worked:
                 continue

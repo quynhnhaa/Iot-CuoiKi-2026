@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 from contextlib import contextmanager
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -43,6 +44,22 @@ MAX_EXTRACTED_BYTES = 2 * 1024 * 1024 * 1024
 SELF_TEST_TIMEOUT_SECONDS = 120.0
 SYSTEMCTL_RESTART_TIMEOUT_SECONDS = 60.0
 SYSTEMCTL_STATUS_TIMEOUT_SECONDS = 15.0
+DEFAULT_BATCH_LOCK_MAX_AGE_SECONDS = 4 * 3600.0
+
+
+def _is_transient_download_error(error: BaseException) -> bool:
+    """Phan biet loi mang/server tam thoi (thu lai chu ky sau) voi loi goi model xac dinh (ghi .failed)."""
+    if isinstance(error, urllib.error.HTTPError):
+        return error.code in {408, 429} or 500 <= error.code < 600
+    return isinstance(
+        error,
+        (
+            urllib.error.URLError,
+            TimeoutError,
+            ConnectionError,
+            http.client.HTTPException,
+        ),
+    )
 
 
 def sha256_file(path: Path) -> str:
@@ -343,12 +360,111 @@ def _acquire_updater_lock(models_dir: Path):
         handle.close()
 
 
-def _is_batch_running(batch_lock_file: Path | None) -> bool:
-    if batch_lock_file is None:
+def _is_pid_alive(pid: int) -> bool:
+    if pid <= 0:
         return False
-    if batch_lock_file.exists():
+    if os.name != 'nt':
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
+        stat_file = Path(f'/proc/{pid}/stat')
+        if stat_file.is_file():
+            parts = stat_file.read_text(encoding='utf-8', errors='replace').rsplit(')', 1)
+            if len(parts) == 2 and parts[1].strip().startswith('Z'):
+                return False
         return True
-    return False
+    try:
+        import ctypes
+
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        STILL_ACTIVE = 259
+        kernel32 = ctypes.windll.kernel32
+        kernel32.OpenProcess.restype = ctypes.c_void_p
+        handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+        if not handle:
+            return False
+        try:
+            exit_code = ctypes.c_ulong()
+            if not kernel32.GetExitCodeProcess(ctypes.c_void_p(handle), ctypes.byref(exit_code)):
+                return False
+            return int(exit_code.value) == STILL_ACTIVE
+        finally:
+            kernel32.CloseHandle(ctypes.c_void_p(handle))
+    except Exception:  # noqa: BLE001
+        return True
+
+
+def _parse_lock_metadata(raw_text: str) -> tuple[int | None, float | None]:
+    cleaned = raw_text.strip()
+    if not cleaned:
+        return None, None
+    if cleaned.startswith('{'):
+        try:
+            obj = json.loads(cleaned)
+            if isinstance(obj, dict):
+                raw_pid = obj.get('pid')
+                raw_ts = obj.get('started_at') or obj.get('timestamp')
+                pid_val = int(raw_pid) if raw_pid is not None and not isinstance(raw_pid, bool) else None
+                ts_val = float(raw_ts) if raw_ts is not None and not isinstance(raw_ts, bool) else None
+                return pid_val, ts_val
+        except (ValueError, TypeError, json.JSONDecodeError):
+            return None, None
+
+    tokens = cleaned.replace(',', ' ').split()
+    pid_out: int | None = None
+    ts_out: float | None = None
+    for tok in tokens[:2]:
+        key_val = tok.split('=', 1)
+        if len(key_val) == 2 and key_val[0].lower() == 'pid':
+            try:
+                pid_out = int(key_val[1])
+            except ValueError:
+                pass
+        elif pid_out is None:
+            try:
+                pid_out = int(tok)
+                continue
+            except ValueError:
+                pass
+        if ts_out is None and len(key_val) == 1 and pid_out is not None:
+            try:
+                ts_out = float(tok)
+            except ValueError:
+                pass
+    return pid_out, ts_out
+
+
+def _is_batch_running(
+    batch_lock_file: Path | None,
+    *,
+    max_age_seconds: float = DEFAULT_BATCH_LOCK_MAX_AGE_SECONDS,
+) -> bool:
+    if batch_lock_file is None or not batch_lock_file.exists():
+        return False
+    try:
+        stat = batch_lock_file.stat()
+        raw_text = batch_lock_file.read_text(encoding='utf-8', errors='replace')
+    except OSError:
+        return False
+
+    pid, started_ts = _parse_lock_metadata(raw_text)
+    if pid is not None and not _is_pid_alive(pid):
+        print(f'[OTA] Phat hien tep khoa me dem mo coi (PID={pid} da ket thuc); tu dong xoa {batch_lock_file}.')
+        batch_lock_file.unlink(missing_ok=True)
+        return False
+
+    ref_ts = started_ts if started_ts is not None else stat.st_mtime
+    if max_age_seconds > 0 and (time.time() - ref_ts) > max_age_seconds:
+        print(
+            f'[OTA] Tep khoa me dem qua han (> {max_age_seconds:.0f}s); coi la mo coi va xoa {batch_lock_file}.'
+        )
+        batch_lock_file.unlink(missing_ok=True)
+        return False
+
+    return True
 
 
 def read_current_version(models_dir: Path) -> str | None:
@@ -535,6 +651,7 @@ def run_once(
     health_wait_seconds: float,
     keep_releases: int,
     self_test_python: str | Path | None = None,
+    batch_lock_max_age_seconds: float = DEFAULT_BATCH_LOCK_MAX_AGE_SECONDS,
 ) -> int:
     resolved_models = models_dir.resolve()
     resolved_models.mkdir(parents=True, exist_ok=True)
@@ -551,6 +668,7 @@ def run_once(
             health_wait_seconds=health_wait_seconds,
             keep_releases=keep_releases,
             self_test_python=self_test_python,
+            batch_lock_max_age_seconds=batch_lock_max_age_seconds,
         )
 
 
@@ -564,6 +682,7 @@ def _run_once_locked(
     health_wait_seconds: float,
     keep_releases: int,
     self_test_python: str | Path | None = None,
+    batch_lock_max_age_seconds: float = DEFAULT_BATCH_LOCK_MAX_AGE_SECONDS,
 ) -> int:
     models_dir = models_dir.resolve()
     staging_dir = models_dir / 'staging'
@@ -630,6 +749,9 @@ def _run_once_locked(
             shutil.rmtree(new_release_dir, ignore_errors=True)
             bundle_path.unlink(missing_ok=True)
             verified_marker.unlink(missing_ok=True)
+            if expected_sha and not _is_transient_download_error(error):
+                staging_dir.mkdir(parents=True, exist_ok=True)
+                _atomic_write_text(failed_marker, expected_sha)
             print(f'[OTA] Loi tai/kiem tra v{target_version}: {error}', file=sys.stderr)
             client.report(
                 state='failed',
@@ -640,7 +762,7 @@ def _run_once_locked(
             return 1
 
     # Idle gate: khong doi model giua luc me dem dang chay.
-    if _is_batch_running(batch_lock_file):
+    if _is_batch_running(batch_lock_file, max_age_seconds=batch_lock_max_age_seconds):
         print(f'[OTA] May dang chay me ({batch_lock_file} ton tai). Hoan chuyen ban v{target_version}.')
         client.report(state='idle', current_version=current_version, target_version=target_version)
         return 0
@@ -657,7 +779,7 @@ def _run_once_locked(
                 print(f'[OTA] May dang giu khoa me dem. Hoan chuyen ban v{target_version}.')
                 client.report(state='idle', current_version=current_version, target_version=target_version)
                 return 0
-            if _is_batch_running(batch_lock_file):
+            if _is_batch_running(batch_lock_file, max_age_seconds=batch_lock_max_age_seconds):
                 print(f'[OTA] May vua bat dau me dem. Hoan chuyen ban v{target_version}.')
                 client.report(state='idle', current_version=current_version, target_version=target_version)
                 return 0
@@ -669,23 +791,22 @@ def _run_once_locked(
                 print(f'[OTA] Service loi sau khi doi sang v{target_version}: {err_msg}', file=sys.stderr)
                 if old_target is not None and old_target.is_dir():
                     rollback_release(models_dir, old_target)
-                    try:
-                        subprocess.run(
-                            ['systemctl', 'restart', service_name],
-                            capture_output=True,
-                            text=True,
-                            encoding='utf-8',
-                            errors='replace',
-                            timeout=SYSTEMCTL_RESTART_TIMEOUT_SECONDS,
-                            check=False,
+                    rb_ok, rb_err = restart_and_check_service(service_name, health_wait_seconds)
+                    if rb_ok:
+                        report_state = 'rolled_back'
+                        report_error = err_msg
+                    else:
+                        old_ver = current_version or old_target.name.removeprefix('v')
+                        report_state = 'failed'
+                        report_error = (
+                            f'Ban moi v{target_version} loi ({err_msg}); '
+                            f'rollback ve v{old_ver} cung that bai ({rb_err})'
                         )
-                    except subprocess.TimeoutExpired:
-                        pass
-                    report_state = 'rolled_back'
                 else:
                     # Ban cai dat dau tien chua co old_target: xoa con tro current va cach ly SHA loi.
                     _clear_current_release(models_dir)
                     report_state = 'failed'
+                    report_error = err_msg
 
                 verified_marker.unlink(missing_ok=True)
                 if old_target is None or old_target.resolve() != new_release_dir.resolve():
@@ -695,9 +816,9 @@ def _run_once_locked(
                     _atomic_write_text(failed_marker, expected_sha)
                 client.report(
                     state=report_state,
-                    current_version=current_version,
+                    current_version=current_version if report_state == 'rolled_back' else None,
                     target_version=target_version,
-                    last_error=err_msg,
+                    last_error=report_error,
                 )
                 return 1
     finally:
@@ -738,6 +859,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=os.environ.get('OTA_SELF_TEST_PYTHON', ''),
         help='Duong dan python dung cho self_test.py (mac dinh dung sys.executable hoac venv co onnxruntime)',
     )
+    parser.add_argument(
+        '--batch-lock-max-age',
+        type=float,
+        default=float(os.environ.get('OTA_BATCH_LOCK_MAX_AGE_SECONDS', str(DEFAULT_BATCH_LOCK_MAX_AGE_SECONDS))),
+        help='Thoi gian toi da (giay) giu tep khoa me dem truoc khi coi la mo coi (mac dinh 14400s = 4 gio)',
+    )
     parser.add_argument('--no-systemd', action='store_true', help='Bo qua systemctl (dung khi test tren PC)')
     parser.add_argument('--health-wait', type=float, default=10.0)
     parser.add_argument('--keep-releases', type=int, default=3)
@@ -764,6 +891,7 @@ def main(argv: list[str] | None = None) -> int:
             health_wait_seconds=args.health_wait,
             keep_releases=args.keep_releases,
             self_test_python=self_test_python,
+            batch_lock_max_age_seconds=args.batch_lock_max_age,
         )
 
     while True:
@@ -777,6 +905,7 @@ def main(argv: list[str] | None = None) -> int:
                 health_wait_seconds=args.health_wait,
                 keep_releases=args.keep_releases,
                 self_test_python=self_test_python,
+                batch_lock_max_age_seconds=args.batch_lock_max_age,
             )
         except Exception as error:  # noqa: BLE001
             print(f'[OTA] Loi chu ky kiem tra: {error}', file=sys.stderr)

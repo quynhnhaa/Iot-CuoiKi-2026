@@ -214,7 +214,7 @@ Hai nhánh **AI + OTA** và **Phần cứng** tách biệt hoàn toàn — bên 
 
 1. **Đường dẫn đọc model cố định:** Dịch vụ chạy chính trên Pi đặt tên là `pill-ai.service` (`systemd`) và luôn nạp model từ `/opt/pill-counter/models/current/`. Khi có bản mới, `ota_updater.py` tự đổi symlink và `systemctl restart pill-ai.service`.
 2. **Tệp khóa chống ngắt ngang mẻ đếm:**
-   - Khi bắt đầu chạy mẻ (bật động cơ): tạo tệp rỗng `/run/pill-counter/batch.running`.
+   - Khi bắt đầu chạy mẻ (bật động cơ): ghi PID tiến trình phần cứng vào `/run/pill-counter/batch.running` (ví dụ `Path('/run/pill-counter/batch.running').write_text(str(os.getpid()))` hoặc `echo $$ > /run/pill-counter/batch.running`). Nếu tiến trình phần cứng bị crash đột ngột giữa mẻ, `ota_updater.py` sẽ phát hiện PID đã chết (hoặc tệp quá hạn `OTA_BATCH_LOCK_MAX_AGE_SECONDS`, mặc định 4 giờ) và tự dọn tệp mồ côi để không chặn OTA vĩnh viễn.
    - Khi tạm dừng hoặc kết thúc mẻ: xóa tệp `/run/pill-counter/batch.running`.
 3. **Bảng hành động theo 5 nhãn AI & báo cáo về Web (`X-API-Key`):**
 

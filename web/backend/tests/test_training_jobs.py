@@ -200,6 +200,8 @@ def test_training_job_prevents_duplicate_active_version_and_supports_admin_cance
     st_running = client.get(status_url, headers=worker_hdrs)
     assert st_running.status_code == 200
     assert st_running.json() == {'id': job1_id, 'status': 'running'}
+    jobs_while_running = client.get('/api/training-jobs', headers=admin_hdrs).json()
+    assert jobs_while_running[0]['last_seen_at'] is not None
 
     dup_running = client.post('/api/training-jobs', headers=admin_hdrs, json={'target_version': '2.1.0'})
     assert dup_running.status_code == 409
@@ -238,3 +240,33 @@ def test_training_job_prevents_duplicate_active_version_and_supports_admin_cance
     # Sau khi job cu da cancelled, admin co the tao lai job moi cho cung phien ban 2.1.0
     job2 = client.post('/api/training-jobs', headers=admin_hdrs, json={'target_version': '2.1.0'})
     assert job2.status_code == 201
+    job2_id = job2.json()['id']
+
+    # Phan trang danh sach training-jobs (limit / offset / before_id) giong model-releases
+    page1 = client.get('/api/training-jobs?limit=1&offset=0', headers=admin_hdrs).json()
+    page2 = client.get('/api/training-jobs?limit=1&offset=1', headers=admin_hdrs).json()
+    cursor_page2 = client.get(f'/api/training-jobs?limit=1&before_id={job2_id}', headers=admin_hdrs).json()
+    assert [j['id'] for j in page1] == [job2_id]
+    assert [j['id'] for j in page2] == [job1_id]
+    assert [j['id'] for j in cursor_page2] == [job1_id]
+
+    # Dam bao CSDL SQLite cu chua co cot last_seen_at duoc tu dong ALTER TABLE an toan khi khoi dong
+    from sqlalchemy import create_engine, inspect, text
+
+    from app.main import ensure_schema_upgrades
+
+    legacy_db_path = tmp_path / 'legacy.db'
+    legacy_engine = create_engine(f'sqlite:///{legacy_db_path}')
+    try:
+        with legacy_engine.begin() as conn:
+            conn.execute(
+                text(
+                    'CREATE TABLE training_jobs (id INTEGER PRIMARY KEY, target_version VARCHAR(64), status VARCHAR(16))'
+                )
+            )
+        ensure_schema_upgrades(legacy_engine)
+        ensure_schema_upgrades(legacy_engine)  # Idempotent khi chay nhieu lan
+        upgraded_cols = {c['name'] for c in inspect(legacy_engine).get_columns('training_jobs')}
+        assert 'last_seen_at' in upgraded_cols
+    finally:
+        legacy_engine.dispose()

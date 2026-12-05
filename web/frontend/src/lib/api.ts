@@ -303,6 +303,7 @@ export type TrainingJob = {
   log: string | null
   created_at: string
   started_at: string | null
+  last_seen_at: string | null
   finished_at: string | null
 }
 
@@ -424,7 +425,14 @@ export const api = {
     return requestForm<Target>('/targets/with-images', form)
   },
 
-  listTrainingJobs: () => request<TrainingJob[]>('/training-jobs'),
+  listTrainingJobs: (params?: { limit?: number; offset?: number; before_id?: number }) => {
+    const query = new URLSearchParams()
+    if (params?.limit !== undefined) query.set('limit', String(params.limit))
+    if (params?.before_id !== undefined) query.set('before_id', String(params.before_id))
+    else if (params?.offset !== undefined) query.set('offset', String(params.offset))
+    const suffix = query.toString()
+    return request<TrainingJob[]>(`/training-jobs${suffix ? `?${suffix}` : ''}`)
+  },
   createTrainingJob: (payload: { target_version: string; note?: string | null }) =>
     request<TrainingJob>('/training-jobs', { method: 'POST', body: JSON.stringify(payload) }),
   cancelTrainingJob: (id: number) =>

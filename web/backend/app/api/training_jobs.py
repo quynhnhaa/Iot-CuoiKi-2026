@@ -1,6 +1,7 @@
 """API hang doi train model AI giua Web Server (admin) va May GPU Worker (role trainer)."""
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import json
 import os
 import re
@@ -9,7 +10,7 @@ import zipfile
 from pathlib import Path
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile, status
 from fastapi.responses import FileResponse
 from sqlalchemy import case, func, select, update
 from sqlalchemy.exc import IntegrityError
@@ -42,7 +43,15 @@ from app.schemas.training_job import (
 router = APIRouter(prefix='/training-jobs', tags=['training-jobs'])
 
 
+def _as_utc(value: datetime | None) -> datetime | None:
+    if value is None:
+        return None
+    return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value
+
+
 def _to_job_read(job: TrainingJob) -> TrainingJobRead:
+    created = _as_utc(job.created_at)
+    assert created is not None
     return TrainingJobRead(
         id=job.id,
         target_version=job.target_version,
@@ -50,9 +59,10 @@ def _to_job_read(job: TrainingJob) -> TrainingJobRead:
         note=job.note,
         release_id=job.release_id,
         log=job.log,
-        created_at=job.created_at,
-        started_at=job.started_at,
-        finished_at=job.finished_at,
+        created_at=created,
+        started_at=_as_utc(job.started_at),
+        last_seen_at=_as_utc(job.last_seen_at),
+        finished_at=_as_utc(job.finished_at),
     )
 
 
@@ -88,8 +98,19 @@ def _required_job_target_labels(session: Session, job: TrainingJob) -> list[str]
 
 
 @router.get('', response_model=list[TrainingJobRead], dependencies=[Depends(require_admin)])
-def list_training_jobs(session: Session = Depends(get_session)) -> list[TrainingJobRead]:
-    rows = session.scalars(select(TrainingJob).order_by(TrainingJob.id.desc())).all()
+def list_training_jobs(
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    before_id: int | None = Query(default=None, ge=1),
+    session: Session = Depends(get_session),
+) -> list[TrainingJobRead]:
+    stmt = select(TrainingJob)
+    if before_id is not None:
+        stmt = stmt.where(TrainingJob.id < before_id)
+    stmt = stmt.order_by(TrainingJob.id.desc())
+    if before_id is None and offset:
+        stmt = stmt.offset(offset)
+    rows = session.scalars(stmt.limit(limit)).all()
     return [_to_job_read(row) for row in rows]
 
 
@@ -201,6 +222,7 @@ def claim_next_training_job(
     ).all()
 
     for candidate_id in candidate_ids:
+        now = utcnow()
         result = session.execute(
             update(TrainingJob)
             .where(
@@ -210,7 +232,8 @@ def claim_next_training_job(
             .values(
                 status=TrainingJobStatus.RUNNING,
                 worker_user_id=trainer.id,
-                started_at=utcnow(),
+                started_at=now,
+                last_seen_at=now,
             )
         )
         session.commit()
@@ -256,7 +279,7 @@ def get_training_job_status(
     trainer: User = Depends(require_trainer),
     session: Session = Depends(get_session),
 ) -> TrainingJobStatusRead:
-    """Cho phep worker da claim kiem tra trang thai job de dung ngay tien trinh GPU khi admin bam Huy."""
+    """Cho phep worker da claim kiem tra trang thai job va cap nhat nhip tim last_seen_at."""
     job = session.get(TrainingJob, job_id)
     if job is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, 'Không tìm thấy yêu cầu train')
@@ -265,7 +288,11 @@ def get_training_job_status(
             status.HTTP_403_FORBIDDEN,
             'Yêu cầu train này không thuộc về máy GPU hiện tại',
         )
-    return TrainingJobStatusRead(id=job.id, status=TrainingJobStatus(job.status))
+    current_status = TrainingJobStatus(job.status)
+    if current_status is TrainingJobStatus.RUNNING:
+        job.last_seen_at = utcnow()
+        session.commit()
+    return TrainingJobStatusRead(id=job.id, status=current_status)
 
 
 @router.get('/{job_id}/dataset.zip')
@@ -275,6 +302,8 @@ def download_training_dataset(
     session: Session = Depends(get_session),
 ) -> FileResponse:
     job = _require_owned_running_job(session, job_id, trainer)
+    job.last_seen_at = utcnow()
+    session.commit()
 
     settings = get_settings()
     targets = {target.id: target for target in session.scalars(select(Target)).all()}
