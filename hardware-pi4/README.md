@@ -11,6 +11,7 @@ Chương trình chạy trên Raspberry Pi 4 để điều khiển máy đếm th
 | File | Nội dung |
 |---|---|
 | [stepper2_servo1_cam.py](stepper2_servo1_cam.py) | Chương trình chính: web điều khiển, camera, predict, chu trình tự động |
+| [config.py](config.py) và [config/](config/) | Đọc / ghi 3 file cấu hình (phần cứng, camera, luồng xử lý) |
 | [HUONG_DAN_LAP_MACH_STEPPER.md](HUONG_DAN_LAP_MACH_STEPPER.md) | Linh kiện, sơ đồ nối dây, xử lý sự cố |
 | [test_stepper_pins.py](test_stepper_pins.py) | Kiểm tra dây IN1–IN4 của từng động cơ bước |
 | [test_camera_record.py](test_camera_record.py) | Kiểm tra camera và quay video |
@@ -56,6 +57,10 @@ Mở trình duyệt tới `http://<ip-pi>:5000`. Nếu Python hệ thống khôn
 3. Động cơ 2 quay thêm một góc để đổi khay, nghỉ một lúc, rồi servo nghiêng để đổ thuốc còn lại.
 4. Khi khay 2 yên ≥ **Khay 2 yên** (mặc định 5 s), predict, gửi kết quả khay 2, rồi servo về góc bình thường.
 
-Có thể chỉnh các thông số (thời gian và góc) trên web. Giá trị được lưu trong `auto_settings.json`. Mặc định nằm ở các hằng `AUTO_...` trong code.
+Có thể chỉnh các thông số (thời gian và góc) trên web. Giá trị được lưu vào `config/process.json`.
+
+## Cấu hình
+
+Mọi thông số nằm trong 3 file ở thư mục `config/`: `hardware.json` (chân GPIO, động cơ, servo), `camera.json` (khung hình, chỉnh ảnh, stream) và `process.json` (chu trình tự động, model). Khi chỉnh camera hoặc thông số chu trình trên web, giá trị được ghi lại vào file tương ứng. Ý nghĩa từng khoá xem [config/README.md](config/README.md).
 
 Kết quả gửi đi hiện được lưu trong `results/` (JSON và ảnh). Chỗ nối API server là hàm `send_result()` (đánh dấu `TODO`).

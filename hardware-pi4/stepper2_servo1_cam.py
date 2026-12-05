@@ -48,97 +48,86 @@ from flask import (Flask, Response, abort, jsonify, render_template_string, requ
                    send_from_directory)
 
 # ======================= CẤU HÌNH =======================
-STEPPER_PINS = {
-    "1": (5, 6, 13, 19),      # IN1, IN2, IN3, IN4
-    "2": (16, 20, 21, 26),
-}
+# Giá trị nằm trong 3 file config/hardware.json, config/camera.json, config/process.json
+# (ý nghĩa từng khoá: config/README.md). Ở đây chỉ đọc ra thành hằng số để code dùng.
+import config as config_files
+
+HW = config_files.load("hardware")
+CAM = config_files.load("camera")
+PROC = config_files.load("process")
+
+# --- Phần cứng (config/hardware.json) ---
 # GPIO18 (pin 12) = PWM PHẦN CỨNG -> servo không rung (cần dtoverlay=pwm,pin=18,func=2, xem docstring
 # HardwarePWMServo). Chân khác (vd 17) dùng PWM phần mềm: xung bị lệch khi CPU bận -> servo rung.
-SERVO_PIN = 18
+STEPPER_PINS = {k: tuple(v) for k, v in HW["stepper_pins"].items()}
+SERVO_PIN = HW["servo_pin"]
+STEPS_PER_REV = HW["steps_per_rev"]
+MIN_STEP_DELAY = HW["min_step_delay"]
+DEFAULT_RPM = HW["default_rpm"]
+MAX_RPM = HW["max_rpm"]
+DEFAULT_SWING = HW["default_swing"]
+STEPPER_HOLD = HW["stepper_hold"]
+SERVO_MIN_PULSE = HW["servo_min_pulse"]
+SERVO_MAX_PULSE = HW["servo_max_pulse"]
+SERVO_START_ANGLE = HW["servo_start_angle"]
+SERVO_DEFAULT_SPEED = HW["servo_speed"]
+SERVO_RELEASE_AFTER = HW["servo_release_after"]
+WATCHDOG_TIMEOUT = HW["watchdog_timeout"]
+LOOP_DT = HW["loop_dt"]
+PORT = HW["port"]
 
-# --- Động cơ bước 28BYJ-48 ---
-STEPS_PER_REV = 4096          # half-step
-MIN_STEP_DELAY = 0.0008       # giây, bước nhanh nhất (~18 vòng/phút). Nhỏ hơn dễ trượt bước
-DEFAULT_RPM = 12              # vòng/phút
-MAX_RPM = 15
-DEFAULT_SWING = 180           # biên độ lắc mặc định (độ)
-STEPPER_HOLD = False          # True = giữ điện cuộn dây khi đứng yên (giữ lực nhưng nóng)
-
-# --- Servo ---
-# Độ rộng xung (giây) ứng với 0° và 180°. Servo kêu rè ở biên -> thu hẹp (vd 0.0006 .. 0.0024).
-SERVO_MIN_PULSE = 0.0005
-SERVO_MAX_PULSE = 0.0025
-SERVO_START_ANGLE = 45        # góc khi khởi động
-SERVO_DEFAULT_SPEED = 120     # độ/giây
-SERVO_RELEASE_AFTER = 1.0     # giây đứng yên rồi ngắt xung (chống rung). None = luôn giữ lực
-
-# --- Camera ---
-# Khung hình (chọn trên web, mục "Khung camera"):
-#   "16:9": cảm biến ov5647 cắt giữa -> góc nhìn HẸP (như zoom sẵn)
+# --- Camera (config/camera.json) ---
+# Bảng chế độ gắn với cảm biến ov5647 nên để trong code:
+#   "16:9": cảm biến cắt giữa -> góc nhìn HẸP (như zoom sẵn)
 #   "4:3" : dùng toàn bộ cảm biến -> góc nhìn RỘNG nhất
 #   "1:1" : khung VUÔNG, cắt giữa toàn bộ cảm biến (giữ hết chiều cao)
-# Chất lượng:
-#   "hq"  : NÉT - đọc cảm biến đầy đủ 2592x1944 (không gộp điểm ảnh), video 1080p. 4:3 và 1:1 còn 15 fps.
-#   "fast": MƯỢT - 4:3 / 1:1 đọc cảm biến kiểu gộp 2x2 (1296x972) nên mờ hơn, nhưng 30 fps.
+#   "hq"  : NÉT - đọc cảm biến đầy đủ 2592x1944, video 1080p. 4:3 và 1:1 còn 15 fps.
+#   "fast": MƯỢT - 4:3 / 1:1 đọc cảm biến gộp 2x2 (1296x972) nên mờ hơn, nhưng 30 fps.
 # Mỗi mục: (kích thước video, chế độ cảm biến (None = để picamera2 tự chọn), fps)
 CAM_MODES = {
     "16:9": {"hq": ((1920, 1080), None, 30), "fast": ((1280, 720), None, 30)},
     "4:3": {"hq": ((1440, 1080), (2592, 1944), 15), "fast": ((1280, 960), (1296, 972), 30)},
     "1:1": {"hq": ((1080, 1080), (2592, 1944), 15), "fast": ((960, 960), (1296, 972), 30)},
 }
-BITRATE = {"hq": 12_000_000, "fast": 6_000_000}
-# Chỉnh ảnh (thanh trượt trên web): (min, max, mặc định)
+# Giới hạn thanh trượt chỉnh ảnh: (min, max, mặc định)
+_CD = config_files.DEFAULTS["camera"]
 IMAGE_TUNING = {
-    "sharpness": (0.0, 4.0, 1.3),     # độ nét (1 = mặc định libcamera; cao quá sẽ lộ hạt nhiễu)
-    "ev": (-2.0, 2.0, 0.0),           # độ sáng (bù phơi sáng, đơn vị EV)
-    "contrast": (0.5, 2.0, 1.1),      # tương phản
-    "saturation": (0.0, 2.0, 1.1),    # độ đậm màu
+    "sharpness": (0.0, 4.0, _CD["sharpness"]),
+    "ev": (-2.0, 2.0, _CD["ev"]),
+    "contrast": (0.5, 2.0, _CD["contrast"]),
+    "saturation": (0.0, 2.0, _CD["saturation"]),
 }
-VIEW_WIDTH = 1080             # chiều ngang tối đa ảnh xem trên web. Nhỏ hơn (vd 640) đỡ tốn CPU nhưng nhìn mờ hơn
-MAX_ZOOM = 4.0
-CAM_SETTINGS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cam_settings.json")
-CAM_DEFAULTS = {"mode": "16:9", "quality": "hq", "hflip": False, "vflip": False,
-                "zoom": 1.0, "pan_x": 0.0, "pan_y": 0.0,
-                **{k: v[2] for k, v in IMAGE_TUNING.items()}}
-JPEG_QUALITY = 85            # chất lượng ảnh xem trên web (không ảnh hưởng video quay)
+# Các khoá camera chỉnh trên web (lưu lại vào config/camera.json)
+CAM_DEFAULTS = {k: _CD[k] for k in ("mode", "quality", "hflip", "vflip", "zoom", "pan_x", "pan_y",
+                                    *IMAGE_TUNING)}
+BITRATE = CAM["record_bitrate"]
+VIEW_WIDTH = CAM["view_width"]
+MAX_ZOOM = CAM["max_zoom"]
+JPEG_QUALITY = CAM["jpeg_quality"]
+FOCUS_EVERY = max(1, int(CAM["focus_every"]))
+PILL_REC_BITRATE = str(CAM["predict_record_bitrate"])
 VIDEO_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "videos")
 
+# --- Luồng xử lý: chu trình tự động + model (config/process.json) ---
 PILL_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "hf-pill", "pill-ai-pi4-ncnn")
-PILL_USE_GATE = True          # True = chỉ predict khi cảnh thay đổi rồi đứng yên (MotionGate). False = predict liên tục
-# --- Chu trình tự động (nút "Bắt đầu") ---
-AUTO_SWING = 480              # động cơ bước 1: lắc thuận 480° ⇄ ngược 480°
-AUTO_TMIN = 60                # giây lắc tối thiểu
-AUTO_T = 20                   # giây khay 1 phải yên (không có viên rớt) thì coi là xong
-AUTO_T2 = 5                   # giây khay 2 phải yên sau khi servo đổ thuốc rồi mới predict
-AUTO_SETTLE = 3               # giây khay phải yên sau khi dừng động cơ 1 / sau khi phát hiện thay đổi, rồi mới predict
-AUTO_MAX_REPREDICT = 3        # khay cứ đổi trong lúc predict: predict lại tối đa N lần rồi gửi luôn (không kẹt mãi)
-AUTO_TRAY_PAUSE = 1           # giây nghỉ sau khi động cơ 2 quay xong rồi servo mới đổ (chỉnh được trên web)
-AUTO_TRAY_MOVE = 185          # động cơ bước 2: quay thêm bao nhiêu độ để đổi sang khay 2
-AUTO_SERVO_HOME = 45          # góc servo bình thường
-AUTO_SERVO_DUMP = 155         # góc servo để đổ thuốc còn lại xuống khay 2
+PILL_USE_GATE = PROC["pill_use_gate"]
+PILL_THREADS = PROC["pill_threads"]
 RESULT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "results")
-AUTO_SETTINGS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "auto_settings.json")
-# Các thông số chỉnh được trên web: (khoá, nhãn, đơn vị, mặc định, min, max, bước, nhóm).
-# Giá trị trên là MẶC ĐỊNH; người dùng chỉnh trên web sẽ lưu vào auto_settings.json và dùng cho các lần sau.
+# Ô nhập trên web: (khoá, nhãn, đơn vị, mặc định, min, max, bước, nhóm). Mặc định lấy từ config.py,
+# giá trị đang dùng nằm trong config/process.json (web ghi lại khi bấm "Lưu thông số").
+_PD = config_files.DEFAULTS["process"]
 AUTO_FIELDS = [
-    ("tmin", "Lắc tối thiểu", "s", AUTO_TMIN, 0, 3600, 1, "Thời gian"),
-    ("t", "Khay 1 yên", "s", AUTO_T, 1, 600, 1, "Thời gian"),
-    ("t2", "Khay 2 yên", "s", AUTO_T2, 1, 600, 1, "Thời gian"),
-    ("settle", "Yên sau khi dừng ĐC1", "s", AUTO_SETTLE, 0, 60, 0.5, "Thời gian"),
-    ("pause", "Nghỉ trước khi đổ", "s", AUTO_TRAY_PAUSE, 0, 60, 0.5, "Thời gian"),
-    ("max_repredict", "Predict lại tối đa", "lần", AUTO_MAX_REPREDICT, 0, 10, 1, "Thời gian"),
-    ("swing", "ĐC1 lắc biên độ", "°", AUTO_SWING, 5, 3600, 1, "Góc"),
-    ("tray_move", "ĐC2 quay thêm", "°", AUTO_TRAY_MOVE, -3600, 3600, 1, "Góc"),
-    ("servo_home", "Servo bình thường", "°", AUTO_SERVO_HOME, 0, 180, 1, "Góc"),
-    ("servo_dump", "Servo đổ", "°", AUTO_SERVO_DUMP, 0, 180, 1, "Góc"),
+    ("tmin", "Lắc tối thiểu", "s", _PD["tmin"], 0, 3600, 1, "Thời gian"),
+    ("t", "Khay 1 yên", "s", _PD["t"], 1, 600, 1, "Thời gian"),
+    ("t2", "Khay 2 yên", "s", _PD["t2"], 1, 600, 1, "Thời gian"),
+    ("settle", "Yên sau khi dừng ĐC1", "s", _PD["settle"], 0, 60, 0.5, "Thời gian"),
+    ("pause", "Nghỉ trước khi đổ", "s", _PD["pause"], 0, 60, 0.5, "Thời gian"),
+    ("max_repredict", "Predict lại tối đa", "lần", _PD["max_repredict"], 0, 10, 1, "Thời gian"),
+    ("swing", "ĐC1 lắc biên độ", "°", _PD["swing"], 5, 3600, 1, "Góc"),
+    ("tray_move", "ĐC2 quay thêm", "°", _PD["tray_move"], -3600, 3600, 1, "Góc"),
+    ("servo_home", "Servo bình thường", "°", _PD["servo_home"], 0, 180, 1, "Góc"),
+    ("servo_dump", "Servo đổ", "°", _PD["servo_dump"], 0, 180, 1, "Góc"),
 ]
-
-PILL_REC_BITRATE = "10M"      # bitrate video quay bên predict (độ phân giải gốc camera)
-PILL_THREADS = 2              # luồng NCNN. Nhiều hơn thì nhanh hơn nhưng giật động cơ bước / stream
-
-WATCHDOG_TIMEOUT = None       # giây mất kết nối web -> dừng động cơ bước. None = chạy tiếp
-LOOP_DT = 0.02                # chu kỳ cập nhật servo (50 Hz)
-PORT = 5000
 
 HALF_STEP = (
     (1, 0, 0, 0),
@@ -422,6 +411,8 @@ class Camera:
         os.makedirs(VIDEO_DIR, exist_ok=True)
         self.frame = None
         self.cond = threading.Condition()
+        self.viewers = 0              # số trình duyệt đang xem /video. 0 -> không nén JPEG cho web
+        self._n = 0                   # đếm khung, để đo độ nét mỗi FOCUS_EVERY khung
         self.picam = None
         self.encoder = None
         self.rec_file = None
@@ -430,16 +421,11 @@ class Camera:
         # Lệnh quay/dừng phải chạy trên luồng camera (sống suốt chương trình): FfmpegOutput
         # gắn ffmpeg với luồng đã tạo nó, luồng request của Flask kết thúc là ffmpeg bị kill.
         self.cmds = queue.Queue()
-        self.cfg = dict(CAM_DEFAULTS)
-        try:
-            with open(CAM_SETTINGS_FILE) as f:
-                self.cfg.update({k: v for k, v in json.load(f).items() if k in CAM_DEFAULTS})
-            if self.cfg["mode"] not in CAM_MODES:
-                self.cfg["mode"] = CAM_DEFAULTS["mode"]
-            if self.cfg["quality"] not in ("hq", "fast"):
-                self.cfg["quality"] = CAM_DEFAULTS["quality"]
-        except (OSError, ValueError):
-            pass
+        self.cfg = {k: CAM.get(k, d) for k, d in CAM_DEFAULTS.items()}   # từ config/camera.json
+        if self.cfg["mode"] not in CAM_MODES:
+            self.cfg["mode"] = CAM_DEFAULTS["mode"]
+        if self.cfg["quality"] not in ("hq", "fast"):
+            self.cfg["quality"] = CAM_DEFAULTS["quality"]
         self.base_crop = None
         self.focus, self.focus_peak = None, 0.0
         self.last_raw = None          # ảnh gốc mới nhất (BGR) cho PillAnalyzer
@@ -521,9 +507,9 @@ class Camera:
         self.picam.set_controls({"ScalerCrop": self._crop_rect()})
 
     def _save_cfg(self):
+        """Ghi các giá trị chỉnh trên web vào config/camera.json (giữ nguyên các khoá sửa tay)."""
         try:
-            with open(CAM_SETTINGS_FILE, "w") as f:
-                json.dump(self.cfg, f, indent=1)
+            config_files.update("camera", CAM, self.cfg)
         except OSError as e:
             print(f"[Camera] Không lưu được cài đặt ({e})")
 
@@ -572,7 +558,11 @@ class Camera:
         # (Không dùng luồng lores YUV420: chuyển màu bị đảo đỏ/xanh dương.)
         img = self.picam.capture_array("main")
         self.last_raw = img
-        self._measure_focus(img)
+        self._n += 1
+        if self._n % FOCUS_EVERY == 0:
+            self._measure_focus(img)
+        if not self.viewers:          # không ai xem web -> khỏi thu nhỏ (MotionGate/model dùng last_raw)
+            return None
         if (img.shape[1], img.shape[0]) == self.view_size:
             return img
         return cv2.resize(img, self.view_size, interpolation=cv2.INTER_AREA)
@@ -583,7 +573,7 @@ class Camera:
         c = cv2.cvtColor(img[h // 3:2 * h // 3, w // 3:2 * w // 3], cv2.COLOR_BGR2GRAY)
         c = cv2.GaussianBlur(c, (3, 3), 0)            # bớt hạt nhiễu để điểm không bị ảo
         v = float(cv2.Laplacian(c, cv2.CV_64F).var())
-        self.focus = v if self.focus is None else 0.8 * self.focus + 0.2 * v
+        self.focus = v if self.focus is None else 0.5 * self.focus + 0.5 * v
         self.focus_peak = max(self.focus_peak, self.focus)
 
     def reset_focus_peak(self):
@@ -600,6 +590,8 @@ class Camera:
                 time.sleep(0.5)
             else:
                 img = self._grab_view()
+                if img is None:
+                    continue
             if self.encoder is not None:
                 secs = int(time.time() - self.rec_start)   # chỉ vẽ lên ảnh xem, không vào video
                 cv2.circle(img, (22, 22), 9, (0, 0, 255), -1)
@@ -612,12 +604,19 @@ class Camera:
                     self.cond.notify_all()
 
     def frames(self):
-        while True:
+        """Luồng MJPEG cho 1 trình duyệt. Đóng tab -> lần gửi sau lỗi -> finally giảm số người xem."""
+        with self.cond:
+            self.viewers += 1
+        try:
+            while True:
+                with self.cond:
+                    self.cond.wait(timeout=2)
+                    frame = self.frame
+                if frame:
+                    yield b"--frame\r\nContent-Type: image/jpeg\r\n\r\n" + frame + b"\r\n"
+        finally:
             with self.cond:
-                self.cond.wait(timeout=2)
-                frame = self.frame
-            if frame:
-                yield b"--frame\r\nContent-Type: image/jpeg\r\n\r\n" + frame + b"\r\n"
+                self.viewers -= 1
 
     # ---------- chạy lệnh trên luồng camera ----------
     def _run_cmds(self):
@@ -985,12 +984,13 @@ def send_result(tray, res, jpg=None):
 class AutoCycle:
     """Bấm "Bắt đầu" -> chạy hết chu trình 2 khay, không cần bấm gì thêm.
 
-    1. Servo 45°. Động cơ 1 lắc thuận/ngược AUTO_SWING° -> viên nhỏ lọt xuống khay 1.
+    Thông số (tên khoá trong config/process.json, chỉnh trên web mục "Chu trình tự động"):
+    1. Servo về servo_home. Động cơ 1 lắc thuận/ngược `swing`° -> viên nhỏ lọt xuống khay 1.
        Trong lúc lắc chỉ đếm nhanh (YOLO) mỗi khi khay thay đổi rồi yên.
-    2. Đã lắc >= Tmin VÀ khay yên >= T -> dừng động cơ 1 -> khay yên AUTO_SETTLE s
+    2. Đã lắc >= tmin VÀ khay yên >= t -> dừng động cơ 1 -> khay yên `settle` s
        -> predict đủ 3 model -> nếu khay đổi trong lúc predict thì đợi yên rồi predict lại -> gửi khay 1.
-    3. Động cơ 2 quay thêm AUTO_TRAY_MOVE° (khay 2). Servo 155° đổ phần còn lại.
-       Khay yên >= T2 -> predict đủ (cùng cách kiểm tra) -> gửi khay 2 -> servo về 45°.
+    3. Động cơ 2 quay thêm `tray_move`° (khay 2), nghỉ `pause` s, servo tới servo_dump đổ phần còn lại.
+       Khay yên >= t2 -> predict đủ (cùng cách kiểm tra) -> gửi khay 2 -> servo về 45°.
     Động cơ 2 giữ nguyên vị trí khi xong. DỪNG TẤT CẢ / "Dừng chu trình" huỷ ngay.
     """
 
@@ -1001,11 +1001,7 @@ class AutoCycle:
         self.step = "Chưa chạy"
         self.error = None
         self.cfg = {k: d for k, _, _, d, *_ in AUTO_FIELDS}
-        try:
-            with open(AUTO_SETTINGS_FILE) as f:
-                self.set_cfg(json.load(f), save=False)
-        except (OSError, ValueError):
-            pass
+        self.set_cfg(PROC, save=False)      # giá trị đang dùng từ config/process.json
         self.shake_s = 0.0
         self.still_s = 0.0
         self.need_still = 0.0
@@ -1015,7 +1011,7 @@ class AutoCycle:
 
     # ---------- điều khiển ----------
     def set_cfg(self, d, save=True):
-        """Cập nhật thông số (giới hạn min/max) và lưu ra auto_settings.json."""
+        """Cập nhật thông số (giới hạn min/max) và ghi vào config/process.json."""
         for k, _, _, _, lo, hi, step, _ in AUTO_FIELDS:
             if d.get(k) is None:
                 continue
@@ -1025,13 +1021,12 @@ class AutoCycle:
                 continue
             self.cfg[k] = int(round(v)) if float(step).is_integer() else v
         if save:
-            with open(AUTO_SETTINGS_FILE, "w") as f:
-                json.dump(self.cfg, f, indent=2)
+            config_files.update("process", PROC, self.cfg)
 
     def reset_cfg(self):
+        """Nút "Về mặc định": ghi giá trị mặc định (trong config.py) vào config/process.json."""
         self.cfg = {k: d for k, _, _, d, *_ in AUTO_FIELDS}
-        if os.path.exists(AUTO_SETTINGS_FILE):
-            os.remove(AUTO_SETTINGS_FILE)
+        config_files.update("process", PROC, self.cfg)
 
     def start(self, cfg=None):
         if self.running:

@@ -157,22 +157,17 @@ Mở trình duyệt trên máy cùng mạng: `http://<ip-của-pi>:5000` (xem IP
 
 Không được chạy cùng lúc với `stepper_servo_cam.py` hoặc `test_camera_record.py`, vì các chương trình này dùng chung camera, GPIO và cổng 5000.
 
-## 7. Tinh chỉnh trong code (phần CẤU HÌNH)
+## 7. Tinh chỉnh cấu hình
 
-| Biến | Ý nghĩa |
-|---|---|
-| `STEPPER_PINS`, `SERVO_PIN` | Đổi chân GPIO nếu nối khác |
-| `MAX_RPM`, `MIN_STEP_DELAY` | Tốc độ tối đa động cơ bước. Động cơ rung mà không quay thì giảm `MAX_RPM` |
-| `STEPPER_HOLD` | `True` = giữ điện cuộn dây khi dừng (giữ lực, nhưng động cơ và ULN2003 nóng) |
-| `DEFAULT_SWING` | Biên độ lắc mặc định |
-| `SERVO_MIN_PULSE`, `SERVO_MAX_PULSE` | Độ rộng xung ứng với 0° và 180°. Servo kêu rè ở biên thì thu hẹp lại |
-| `SERVO_RELEASE_AFTER` | Ngắt xung sau khi servo đứng yên (chống rung). Đặt `None` nếu servo cần giữ lực |
-| `CAM_MODES`, `BITRATE` | Độ phân giải, fps, bitrate của từng khung (16:9 / 4:3 / 1:1) ở 2 mức chất lượng "Nét cao" và "Mượt" |
-| `IMAGE_TUNING` | Giới hạn và giá trị mặc định của độ nét, độ sáng, tương phản, độ đậm màu |
-| `VIEW_WIDTH` | Chiều ngang ảnh xem trên web. Để nhỏ giúp động cơ bước chạy mượt hơn |
-| `MAX_ZOOM` | Mức zoom lớn nhất trên thanh trượt |
-| `cam_settings.json` | Tự tạo khi chỉnh khung trên web. Xoá file này để về mặc định |
-| `WATCHDOG_TIMEOUT` | Số giây mất kết nối web thì tự dừng động cơ bước (`None` = không dừng) |
+Các thông số nằm trong 3 file JSON ở thư mục `config/`. Ý nghĩa từng khoá xem [config/README.md](config/README.md).
+
+| File | Nội dung | Ai ghi |
+|---|---|---|
+| `config/hardware.json` | Chân GPIO (`stepper_pins`, `servo_pin`), tốc độ động cơ bước, xung servo, watchdog, cổng web | Chỉ sửa tay |
+| `config/camera.json` | Khung hình, lật, zoom, chỉnh ảnh, chất lượng stream và video | Web ghi lại khi chỉnh camera |
+| `config/process.json` | Thông số chu trình tự động, cài đặt model predict | Web ghi lại khi bấm "Lưu thông số" |
+
+Sửa tay xong phải chạy lại chương trình.
 
 ## 8. Xử lý sự cố
 

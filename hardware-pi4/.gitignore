@@ -8,8 +8,11 @@ __pycache__/
 # File sinh ra khi chạy
 videos/
 results/
+# file cấu hình cũ (đã chuyển sang config/)
 cam_settings.json
 auto_settings.json
+config/*.tmp
+config/*.bad
 robot_state.json
 *.h264
 *.mp4

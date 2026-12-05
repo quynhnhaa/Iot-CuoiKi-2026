@@ -1,0 +1,31 @@
+{
+  "stepper_pins": {
+    "1": [
+      5,
+      6,
+      13,
+      19
+    ],
+    "2": [
+      16,
+      20,
+      21,
+      26
+    ]
+  },
+  "steps_per_rev": 4096,
+  "min_step_delay": 0.0008,
+  "default_rpm": 12,
+  "max_rpm": 15,
+  "default_swing": 180,
+  "stepper_hold": false,
+  "servo_pin": 18,
+  "servo_min_pulse": 0.0005,
+  "servo_max_pulse": 0.0025,
+  "servo_start_angle": 45,
+  "servo_speed": 120,
+  "servo_release_after": 1.0,
+  "loop_dt": 0.02,
+  "watchdog_timeout": null,
+  "port": 5000
+}
