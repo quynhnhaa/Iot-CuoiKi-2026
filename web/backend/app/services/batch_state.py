@@ -41,6 +41,11 @@ def apply_status(batch: Batch, target: BatchStatus, session: Session) -> Batch:
         )
     changed = target != current
 
+    # May dem chua tam dung giua chu trinh duoc: bam Bat dau lai se chay lai tu dau
+    # va ghi de ket qua khay. Co may thi chi cho Ket thuc hoac Huy.
+    if changed and target is BatchStatus.PAUSED and machine.is_enabled():
+        raise InvalidTransition('Máy đếm chưa hỗ trợ tạm dừng; dùng Kết thúc hoặc Huỷ mẻ')
+
     # Bat dau: may phai nhan lenh truoc, khong thi giu nguyen trang thai
     # (machine.start raise MachineError, chua ghi gi vao DB).
     if changed and target is BatchStatus.RUNNING:

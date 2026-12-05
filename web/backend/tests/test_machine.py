@@ -1,7 +1,7 @@
 """Kiểm thử gọi máy đếm (Pi) khi mẻ đổi trạng thái. Không cần Pi thật."""
 import httpx
 import pytest
-from conftest import auth_headers
+from conftest import auth_headers, make_user
 
 from app.config import get_settings
 from app.models import Role
@@ -25,6 +25,14 @@ class FakePi:
         if url.endswith('/api/start'):
             return self.start_reply
         return 200, {'ok': True, 'stopped': True}
+
+    def get(self, url, timeout):  # noqa: ARG002
+        self.calls.append((url, None))
+        if self.down:
+            raise httpx.ConnectError('Pi tat')
+        return 200, {'running': True, 'batch_id': 7, 'phase': 'tray1', 'step': 'Khay 1: lắc',
+                     'error': None, 'finish': None, 'finish_msg': '', 'results': [],
+                     'progress': {'shake_s': 12, 'tmin': 60}, 'server': {'url': 'bi mat'}}
 
 
 @pytest.fixture
@@ -97,7 +105,7 @@ def test_pi_busy_keeps_batch_pending(client, operator, pi):
     assert client.get(f'/api/batches/{batch["id"]}', headers=operator).json()['status'] == 'pending'
 
 
-@pytest.mark.parametrize('end', ['paused', 'done', 'aborted'])
+@pytest.mark.parametrize('end', ['done', 'aborted'])
 def test_stop_tells_pi(client, operator, pi, end):
     batch = new_batch(client, operator)
     set_status(client, operator, batch['id'], 'running')
@@ -128,3 +136,65 @@ def test_same_status_again_does_not_restart_pi(client, operator, pi):
     set_status(client, operator, batch['id'], 'running')
     set_status(client, operator, batch['id'], 'running')
     assert len(pi.calls) == 1
+
+
+def test_pause_rejected_when_machine_connected(client, operator, pi):
+    batch = new_batch(client, operator)
+    set_status(client, operator, batch['id'], 'running')
+    response = set_status(client, operator, batch['id'], 'paused')
+    assert response.status_code == 409
+    assert 'tạm dừng' in response.json()['detail']
+    assert client.get(f'/api/batches/{batch["id"]}', headers=operator).json()['status'] == 'running'
+
+
+def test_pause_still_allowed_without_machine(client, operator):
+    batch = new_batch(client, operator)
+    set_status(client, operator, batch['id'], 'running')
+    assert set_status(client, operator, batch['id'], 'paused').status_code == 200
+
+
+def machine_headers(client):
+    _, key = make_user(client, 'may-dem', Role.MACHINE)
+    return {'X-API-Key': key}
+
+
+def test_machine_finishes_running_batch(client, operator, pi):
+    batch = new_batch(client, operator)
+    set_status(client, operator, batch['id'], 'running')
+    response = client.post(f'/api/batches/{batch["id"]}/finish', headers=machine_headers(client))
+    assert response.status_code == 200
+    assert response.json()['status'] == 'done'
+    assert response.json()['finished_at'] is not None
+
+
+def test_finish_keeps_operator_decision(client, operator, pi):
+    batch = new_batch(client, operator)
+    set_status(client, operator, batch['id'], 'running')
+    set_status(client, operator, batch['id'], 'aborted')
+    response = client.post(f'/api/batches/{batch["id"]}/finish', headers=machine_headers(client))
+    assert response.status_code == 409
+    assert client.get(f'/api/batches/{batch["id"]}', headers=operator).json()['status'] == 'aborted'
+
+
+def test_finish_needs_machine_key(client, operator, pi):
+    batch = new_batch(client, operator)
+    set_status(client, operator, batch['id'], 'running')
+    assert client.post(f'/api/batches/{batch["id"]}/finish').status_code == 401
+
+
+def test_status_without_machine(client, operator):
+    assert client.get('/api/machine', headers=operator).json() == {'enabled': False, 'online': False}
+
+
+def test_status_passes_pi_fields_but_not_server_info(client, operator, pi):
+    body = client.get('/api/machine', headers=operator).json()
+    assert body['enabled'] and body['online']
+    assert body['phase'] == 'tray1' and body['batch_id'] == 7
+    assert body['progress']['tmin'] == 60
+    assert 'server' not in body
+
+
+def test_status_when_pi_down(client, operator, pi):
+    pi.down = True
+    body = client.get('/api/machine', headers=operator).json()
+    assert body['enabled'] and not body['online']

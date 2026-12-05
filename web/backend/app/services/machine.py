@@ -38,15 +38,25 @@ class Transport(Protocol):
 
     def post(self, url: str, payload: dict[str, Any], timeout: float) -> tuple[int, dict[str, Any]]: ...
 
+    def get(self, url: str, timeout: float) -> tuple[int, dict[str, Any]]: ...
+
+
+def _json(response: httpx.Response) -> dict[str, Any]:
+    try:
+        body = response.json()
+    except ValueError:
+        return {}
+    return body if isinstance(body, dict) else {}
+
 
 class HttpTransport:
     def post(self, url: str, payload: dict[str, Any], timeout: float) -> tuple[int, dict[str, Any]]:
         response = httpx.post(url, json=payload, timeout=timeout)
-        try:
-            body = response.json()
-        except ValueError:
-            body = {}
-        return response.status_code, body if isinstance(body, dict) else {}
+        return response.status_code, _json(response)
+
+    def get(self, url: str, timeout: float) -> tuple[int, dict[str, Any]]:
+        response = httpx.get(url, timeout=timeout)
+        return response.status_code, _json(response)
 
 
 _transport: Transport = HttpTransport()
@@ -101,3 +111,23 @@ def stop(batch_id: int) -> None:
         return
     if code != 200:
         logger.warning('May dem tu choi stop me %s: %s %s', batch_id, code, body.get('error'))
+
+
+# Trường lấy từ GET <pi>/api/status, đưa nguyên cho trình duyệt.
+STATUS_FIELDS = ('running', 'batch_id', 'phase', 'step', 'error', 'finish', 'finish_msg', 'progress', 'results')
+# Hỏi trạng thái phải nhanh: trang mẻ hỏi vài giây một lần, Pi chậm thì coi như mất kết nối.
+STATUS_TIMEOUT = 2.0
+
+
+def status() -> dict[str, Any]:
+    """Trạng thái máy cho trang mẻ. Không bao giờ raise."""
+    if not is_enabled():
+        return {'enabled': False, 'online': False}
+    try:
+        code, body = _transport.get(_url('/api/status'), min(STATUS_TIMEOUT, get_settings().machine_timeout_seconds))
+    except httpx.HTTPError as error:
+        logger.info('Khong hoi duoc trang thai may dem: %s', error)
+        return {'enabled': True, 'online': False, 'message': 'Không kết nối được máy đếm'}
+    if code != 200:
+        return {'enabled': True, 'online': False, 'message': f'Máy đếm trả lỗi {code}'}
+    return {'enabled': True, 'online': True, **{key: body.get(key) for key in STATUS_FIELDS}}

@@ -5,6 +5,7 @@ from app.api import (
     auth,
     batches,
     health,
+    machine,
     pill_events,
     stats,
     targets,
@@ -24,5 +25,6 @@ api_router.include_router(tray_results.router)
 api_router.include_router(stats.router)
 api_router.include_router(ai_runs.router)
 api_router.include_router(thingsboard.router)
+api_router.include_router(machine.router)
 
 __all__ = ['api_router']

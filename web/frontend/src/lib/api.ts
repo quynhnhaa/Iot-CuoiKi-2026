@@ -192,6 +192,38 @@ export type TrayResult = {
   updated_at: string
 }
 
+/** Giai đoạn chu trình của máy đếm (Pi), xem hardware-pi4/API.md. */
+export type MachinePhase = 'idle' | 'prepare' | 'tray1' | 'move' | 'tray2' | 'finishing' | 'done' | 'aborted' | 'error'
+
+/** Gửi một khay lên web: pending đang gửi, ok đã gửi, error lỗi, skip không gửi. */
+export type MachineUpload = 'pending' | 'ok' | 'error' | 'skip'
+
+export type MachineTray = {
+  tray: number
+  count: number
+  defective: number
+  counts: TrayCount[]
+  web: MachineUpload
+  web_msg: string
+}
+
+export type MachineStatus = {
+  /** false = web không nối máy (WEB_MACHINE_URL trống). */
+  enabled: boolean
+  online: boolean
+  message?: string
+  running?: boolean
+  batch_id?: number | null
+  phase?: MachinePhase
+  step?: string
+  error?: string | null
+  /** Máy báo web kết thúc mẻ: null chưa tới bước này. */
+  finish?: 'pending' | 'ok' | 'error' | 'skip' | null
+  finish_msg?: string
+  progress?: { shake_s: number; tmin: number; still_s: number; need_still: number; temp_count: number | null }
+  results?: MachineTray[]
+}
+
 export type User = {
   id: number
   username: string
@@ -317,6 +349,8 @@ export const api = {
       method: 'PATCH',
       body: JSON.stringify({ status }),
     }),
+
+  getMachine: () => request<MachineStatus>('/machine'),
 
   listEvents: (batchId: number) => request<PillEvent[]>(`/batches/${batchId}/events`),
   listTrayResults: (batchId: number) => request<TrayResult[]>(`/batches/${batchId}/tray-results`),

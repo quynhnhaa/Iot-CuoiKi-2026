@@ -1079,3 +1079,203 @@ tfoot td {
   font-size: var(--text-xs);
   color: var(--ink-muted);
 }
+
+/* --- Máy đếm (trang mẻ) -------------------------------------------------
+   Thanh 5 bước: chấm tròn nối bằng một đường; bước xong tô màu nhấn, bước
+   đang làm có vòng sáng, bước hỏng dùng màu critical. Màu luôn đi cùng icon
+   hoặc số thứ tự, không đứng một mình. */
+
+.machine-steps {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.machine-step {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-2);
+  text-align: center;
+}
+
+/* Đường nối tới bước trước */
+.machine-step + .machine-step::before {
+  content: '';
+  position: absolute;
+  top: 15px;
+  right: calc(50% + 20px);
+  left: calc(-50% + 20px - var(--space-2));
+  height: 2px;
+  border-radius: var(--radius-pill);
+  background: var(--hairline);
+}
+
+.machine-step.done::before,
+.machine-step.current::before,
+.machine-step.failed::before {
+  background: var(--accent);
+}
+
+.machine-step-dot {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border: 2px solid var(--hairline);
+  border-radius: 50%;
+  background: var(--surface-raised);
+  color: var(--ink-muted);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  transition: background var(--transition), border-color var(--transition);
+}
+
+.machine-step.done .machine-step-dot {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--ink-on-accent);
+}
+
+.machine-step.current .machine-step-dot {
+  border-color: var(--accent);
+  color: var(--accent-ink);
+  box-shadow: var(--ring);
+}
+
+.machine-step.failed .machine-step-dot {
+  border-color: var(--critical);
+  background: var(--critical-wash);
+  color: var(--critical-ink);
+}
+
+.machine-step-text {
+  display: grid;
+  gap: 2px;
+}
+
+.machine-step-text strong {
+  font-size: var(--text-sm);
+  color: var(--ink-secondary);
+}
+
+.machine-step.current .machine-step-text strong { color: var(--ink); }
+.machine-step.todo .machine-step-text strong { color: var(--ink-muted); font-weight: 500; }
+
+.machine-step-text span {
+  font-size: var(--text-xs);
+  color: var(--ink-muted);
+  line-height: 1.35;
+}
+
+/* Dòng "đang làm gì" */
+.machine-now {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius);
+  background: var(--accent-wash);
+  color: var(--ink);
+  font-weight: 500;
+}
+
+.machine-now.failed {
+  background: var(--critical-wash);
+  color: var(--critical-ink);
+}
+
+.machine-pulse {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--good);
+  box-shadow: 0 0 0 0 var(--good-wash);
+  animation: machine-pulse 1.6s ease-out infinite;
+}
+
+@keyframes machine-pulse {
+  0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--good) 45%, transparent); }
+  100% { box-shadow: 0 0 0 10px transparent; }
+}
+
+/* Đồng hồ lắc / chờ yên + số đếm tạm */
+.machine-live {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  align-items: end;
+  gap: var(--space-4);
+}
+
+.machine-temp {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  justify-self: start;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius);
+}
+
+.machine-temp strong {
+  font-size: var(--text-xl);
+  line-height: 1;
+}
+
+/* Hai khay */
+.machine-trays {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-3);
+}
+
+.machine-tray {
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--hairline);
+  border-left-width: 3px;
+  border-radius: var(--radius);
+  background: var(--surface-raised);
+}
+
+.machine-tray p { margin: 0; }
+.machine-tray.good { border-left-color: var(--good); }
+.machine-tray.critical { border-left-color: var(--critical); }
+.machine-tray.todo { border-style: dashed; border-left-width: 1px; background: transparent; }
+
+.machine-tray-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.machine-tray-count strong {
+  font-size: var(--text-2xl);
+  line-height: 1;
+}
+
+.machine-idle {
+  margin: 0;
+  color: var(--ink-secondary);
+}
+
+@media (max-width: 700px) {
+  /* Màn hẹp: bước dọc, chữ bên phải chấm */
+  .machine-steps { grid-template-columns: 1fr; gap: var(--space-3); }
+  .machine-step { flex-direction: row; text-align: left; }
+  .machine-step + .machine-step::before {
+    top: calc(-1 * var(--space-3));
+    left: 15px;
+    right: auto;
+    width: 2px;
+    height: var(--space-3);
+  }
+  .machine-trays { grid-template-columns: 1fr; }
+}
