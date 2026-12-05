@@ -24,6 +24,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -242,6 +243,194 @@ class TrainingWorkerClient:
             print(f'[WORKER] Khong gui duoc bao cao loi len server: {error}', file=sys.stderr)
 
 
+def _create_windows_job_for_process(proc: subprocess.Popen[str]) -> int | None:
+    """Gan tien trinh con vao Windows Job Object de kernel quan ly toan bo cay tien trinh chau."""
+    if os.name != 'nt':
+        return None
+    try:
+        import ctypes
+
+        kernel32 = ctypes.windll.kernel32
+        kernel32.CreateJobObjectW.restype = ctypes.c_void_p
+        job = kernel32.CreateJobObjectW(None, None)
+        if not job:
+            return None
+        proc_handle = int(getattr(proc, '_handle', 0))
+        if proc_handle and kernel32.AssignProcessToJobObject(ctypes.c_void_p(job), ctypes.c_void_p(proc_handle)):
+            return int(job)
+        kernel32.CloseHandle(ctypes.c_void_p(job))
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
+def _close_windows_job(job_handle: int | None) -> None:
+    if os.name == 'nt' and job_handle:
+        try:
+            import ctypes
+
+            ctypes.windll.kernel32.CloseHandle(ctypes.c_void_p(job_handle))
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _kill_windows_descendants_snapshot(root_pid: int) -> None:
+    """Duyet bang tien trinh Win32 (Toolhelp32) de diet toan bo con/chau cua root_pid ma khong phu thuoc taskkill."""
+    import ctypes
+    from ctypes import wintypes
+
+    TH32CS_SNAPPROCESS = 0x00000002
+    PROCESS_TERMINATE = 0x0001
+    INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
+
+    class PROCESSENTRY32W(ctypes.Structure):
+        _fields_ = [
+            ('dwSize', wintypes.DWORD),
+            ('cntUsage', wintypes.DWORD),
+            ('th32ProcessID', wintypes.DWORD),
+            ('th32DefaultHeapID', ctypes.c_size_t),
+            ('th32ModuleID', wintypes.DWORD),
+            ('cntThreads', wintypes.DWORD),
+            ('th32ParentProcessID', wintypes.DWORD),
+            ('pcPriClassBase', ctypes.c_long),
+            ('dwFlags', wintypes.DWORD),
+            ('szExeFile', wintypes.WCHAR * 260),
+        ]
+
+    kernel32 = ctypes.windll.kernel32
+    kernel32.CreateToolhelp32Snapshot.restype = ctypes.c_void_p
+    kernel32.OpenProcess.restype = ctypes.c_void_p
+    snap = kernel32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
+    if not snap or snap == INVALID_HANDLE_VALUE:
+        return
+
+    children_map: dict[int, list[int]] = {}
+    try:
+        entry = PROCESSENTRY32W()
+        entry.dwSize = ctypes.sizeof(PROCESSENTRY32W)
+        if kernel32.Process32FirstW(ctypes.c_void_p(snap), ctypes.byref(entry)):
+            while True:
+                children_map.setdefault(int(entry.th32ParentProcessID), []).append(int(entry.th32ProcessID))
+                if not kernel32.Process32NextW(ctypes.c_void_p(snap), ctypes.byref(entry)):
+                    break
+    finally:
+        kernel32.CloseHandle(ctypes.c_void_p(snap))
+
+    to_kill: list[int] = []
+    stack = [root_pid]
+    seen: set[int] = set()
+    while stack:
+        pid = stack.pop()
+        if pid in seen:
+            continue
+        seen.add(pid)
+        to_kill.append(pid)
+        stack.extend(children_map.get(pid, ()))
+
+    # Diet tu tien trinh la (chau) nguoc len cha de khong kip sinh them tien trinh con
+    for pid in reversed(to_kill):
+        handle = kernel32.OpenProcess(PROCESS_TERMINATE, False, pid)
+        if handle:
+            try:
+                kernel32.TerminateProcess(ctypes.c_void_p(handle), 1)
+            finally:
+                kernel32.CloseHandle(ctypes.c_void_p(handle))
+
+
+def _kill_process_tree(proc: subprocess.Popen[str], job_handle: int | None = None) -> None:
+    """Ket thuc ca cay tien trinh con/chau sinh ra tu shell=True tren Linux va Windows."""
+    if os.name != 'nt':
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+            return
+        except ProcessLookupError:
+            return
+        except OSError:
+            pass
+    else:
+        if job_handle:
+            try:
+                import ctypes
+
+                ctypes.windll.kernel32.TerminateJobObject(ctypes.c_void_p(job_handle), 1)
+            except Exception:  # noqa: BLE001
+                pass
+        try:
+            _kill_windows_descendants_snapshot(proc.pid)
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            subprocess.run(
+                ['taskkill', '/F', '/T', '/PID', str(proc.pid)],
+                capture_output=True,
+                timeout=10,
+                check=False,
+            )
+        except Exception:  # noqa: BLE001
+            pass
+    try:
+        proc.kill()
+    except OSError:
+        pass
+
+
+def _run_train_command(
+    train_cmd: str,
+    *,
+    env: dict[str, str],
+    timeout: float | None,
+) -> tuple[int, str, str]:
+    """Chay lenh train trong nhom tien trinh rieng de khi timeout diet ca cay tien trinh va khong treo pipe."""
+    popen_kwargs: dict = {
+        'shell': True,
+        'env': env,
+        'stdout': subprocess.PIPE,
+        'stderr': subprocess.PIPE,
+        'text': True,
+        'encoding': 'utf-8',
+        'errors': 'replace',
+    }
+    if os.name != 'nt':
+        popen_kwargs['start_new_session'] = True
+    else:
+        popen_kwargs['creationflags'] = getattr(subprocess, 'CREATE_NEW_PROCESS_GROUP', 0)
+
+    proc = subprocess.Popen(train_cmd, **popen_kwargs)
+    job_handle = _create_windows_job_for_process(proc)
+    try:
+        stdout, stderr = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired as error:
+        _kill_process_tree(proc, job_handle)
+        try:
+            proc.communicate(timeout=5)
+        except Exception:  # noqa: BLE001
+            for stream in (proc.stdout, proc.stderr):
+                if stream is not None:
+                    try:
+                        stream.close()
+                    except OSError:
+                        pass
+            try:
+                proc.wait(timeout=2)
+            except Exception:  # noqa: BLE001
+                pass
+        timeout_str = (
+            f'{timeout:.0f}s' if timeout is not None and timeout >= 1 else f'{timeout or 0:.2f}s'
+        )
+        raise RuntimeError(f'Lenh train qua thoi gian cho phep ({timeout_str})') from error
+    except BaseException:
+        _kill_process_tree(proc, job_handle)
+        try:
+            proc.wait(timeout=5)
+        except Exception:  # noqa: BLE001
+            pass
+        raise
+    finally:
+        _close_windows_job(job_handle)
+
+    return proc.returncode, stdout or '', stderr or ''
+
+
 def process_one_job(
     *,
     client: TrainingWorkerClient,
@@ -312,24 +501,13 @@ def process_one_job(
                 if train_timeout_seconds is not None and float(train_timeout_seconds) > 0
                 else None
             )
-            try:
-                proc = subprocess.run(
-                    train_cmd,
-                    shell=True,
-                    env=env,
-                    capture_output=True,
-                    text=True,
-                    encoding='utf-8',
-                    errors='replace',
-                    timeout=effective_timeout,
-                    check=False,
-                )
-            except subprocess.TimeoutExpired as error:
-                raise RuntimeError(
-                    f'Lenh train qua thoi gian cho phep ({effective_timeout:.0f}s)'
-                ) from error
-            if proc.returncode != 0:
-                raise RuntimeError(proc.stderr.strip() or proc.stdout.strip() or f'Lenh train loi ({proc.returncode})')
+            returncode, stdout_text, stderr_text = _run_train_command(
+                train_cmd,
+                env=env,
+                timeout=effective_timeout,
+            )
+            if returncode != 0:
+                raise RuntimeError(stderr_text.strip() or stdout_text.strip() or f'Lenh train loi ({returncode})')
             eval_json_path = export_dir / 'evaluation.json'
             if not eval_json_path.is_file():
                 raise RuntimeError(
@@ -371,7 +549,7 @@ def process_one_job(
                 )
             bundle_targets = cfg_classes
             files = collect_input_files(export_dir)
-            log_text = (proc.stdout.strip() or f'Train thanh cong v{version} tu {image_count} anh')[-1500:]
+            log_text = (stdout_text.strip() or f'Train thanh cong v{version} tu {image_count} anh')[-1500:]
 
         info = package_bundle(
             version=version,

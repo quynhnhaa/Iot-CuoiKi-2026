@@ -356,6 +356,9 @@ def read_current_version(models_dir: Path) -> str | None:
     manifest = current_link / 'manifest.json'
     if manifest.is_file():
         return str(json.loads(manifest.read_text(encoding='utf-8')).get('version', '')).strip() or None
+    if current_link.is_symlink():
+        # Symlink current ton tai nhung bi dut hoac thieu manifest.json -> khong roi ve current.txt
+        return None
     pointer_file = models_dir / 'current.txt'
     if pointer_file.is_file():
         return pointer_file.read_text(encoding='utf-8').strip() or None
@@ -363,8 +366,8 @@ def read_current_version(models_dir: Path) -> str | None:
 
 
 def _resolve_symlink_target(link_path: Path, target_dir: Path) -> Path:
-    """Tinh dich symlink an toan ngay ca khi truyen duong dan tuong doi (vd: ./tmp-pi-models)."""
-    resolved_parent = link_path.resolve().parent
+    """Tinh dich symlink an toan ngay ca khi truyen duong dan tuong doi hoac link_path da la symlink cu."""
+    resolved_parent = link_path.parent.resolve()
     resolved_target = target_dir.resolve()
     try:
         return Path(os.path.relpath(resolved_target, resolved_parent))
@@ -582,6 +585,18 @@ def _run_once_locked(
     new_release_dir = (releases_dir / f'v{target_version}').resolve()
     _ensure_within(releases_dir, new_release_dir, 'thu muc release')
     verified_marker = staging_dir / f'v{target_version}.verified'
+    failed_marker = staging_dir / f'v{target_version}.failed'
+    _ensure_within(staging_dir, verified_marker, 'tep danh dau verified')
+    _ensure_within(staging_dir, failed_marker, 'tep danh dau failed')
+
+    if expected_sha and failed_marker.is_file():
+        failed_sha = failed_marker.read_text(encoding='utf-8').strip().lower()
+        if failed_sha == expected_sha:
+            print(
+                f'[OTA] Bo qua ban v{target_version} (sha256={expected_sha[:12]}...) '
+                'vi da that bai khi khoi dong service o chu ky truoc.'
+            )
+            return 0
 
     already_verified = False
     if new_release_dir.is_dir() and verified_marker.is_file():
@@ -613,7 +628,8 @@ def _run_once_locked(
             _atomic_write_text(verified_marker, expected_sha)
         except Exception as error:  # noqa: BLE001
             shutil.rmtree(new_release_dir, ignore_errors=True)
-            shutil.rmtree(staging_dir, ignore_errors=True)
+            bundle_path.unlink(missing_ok=True)
+            verified_marker.unlink(missing_ok=True)
             print(f'[OTA] Loi tai/kiem tra v{target_version}: {error}', file=sys.stderr)
             client.report(
                 state='failed',
@@ -665,21 +681,24 @@ def _run_once_locked(
                         )
                     except subprocess.TimeoutExpired:
                         pass
-                    client.report(
-                        state='rolled_back',
-                        current_version=current_version,
-                        target_version=target_version,
-                        last_error=err_msg,
-                    )
+                    report_state = 'rolled_back'
                 else:
-                    # Ban cai dat dau tien chua co old_target: xoa con tro current de chu ky sau thu lai duoc.
+                    # Ban cai dat dau tien chua co old_target: xoa con tro current va cach ly SHA loi.
                     _clear_current_release(models_dir)
-                    client.report(
-                        state='failed',
-                        current_version=current_version,
-                        target_version=target_version,
-                        last_error=err_msg,
-                    )
+                    report_state = 'failed'
+
+                verified_marker.unlink(missing_ok=True)
+                if old_target is None or old_target.resolve() != new_release_dir.resolve():
+                    shutil.rmtree(new_release_dir, ignore_errors=True)
+                if expected_sha:
+                    staging_dir.mkdir(parents=True, exist_ok=True)
+                    _atomic_write_text(failed_marker, expected_sha)
+                client.report(
+                    state=report_state,
+                    current_version=current_version,
+                    target_version=target_version,
+                    last_error=err_msg,
+                )
                 return 1
     finally:
         if gate_handle is not None:

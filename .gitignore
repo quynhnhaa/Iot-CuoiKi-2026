@@ -1,5 +1,5 @@
-# AI Agent Skills
-/.agents/skills/
+# AI Agent Skills & Rules
+/.agents/
 /skills-lock.json
 
 # Local Python environment and caches

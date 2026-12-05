@@ -339,12 +339,16 @@ def test_device_ota_relative_models_dir_first_install_recovery_and_self_test_pyt
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
 
-    # 1. BUG-04: Duong dan tuong doi ./tmp-pi-models KHONG duoc tao symlink bi nhan doi thu muc
+    # 1. BUG-04 + Review #6 Comment 1: Duong dan tuong doi ./tmp-pi-models va chuyen 3 phien ban lien tiep
+    #    (v1.0.0 -> v2.0.0 -> v3.0.0) KHONG duoc lam hong symlink current tu lan cap nhat thu 2 tro di.
     monkeypatch.chdir(tmp_path)
     rel_models = Path('./tmp-pi-models')
     rel_v1 = rel_models / 'releases' / 'v1.0.0'
-    rel_v1.mkdir(parents=True)
-    (rel_v1 / 'manifest.json').write_text(json.dumps({'version': '1.0.0'}), encoding='utf-8')
+    rel_v2 = rel_models / 'releases' / 'v2.0.0'
+    rel_v3 = rel_models / 'releases' / 'v3.0.0'
+    for ver_str, rel_dir in (('1.0.0', rel_v1), ('2.0.0', rel_v2), ('3.0.0', rel_v3)):
+        rel_dir.mkdir(parents=True)
+        (rel_dir / 'manifest.json').write_text(json.dumps({'version': ver_str}), encoding='utf-8')
 
     captured_targets: list[tuple[Path, Path | str]] = []
     orig_symlink_to = Path.symlink_to
@@ -354,42 +358,106 @@ def test_device_ota_relative_models_dir_first_install_recovery_and_self_test_pyt
         return orig_symlink_to(self, target, target_is_directory=target_is_directory)
 
     monkeypatch.setattr(Path, 'symlink_to', _spy_symlink_to)
-    mod.switch_release(rel_models, rel_v1)
+    for expected_cur, expected_prev, rel_dir in (
+        ('1.0.0', None, rel_v1),
+        ('2.0.0', '1.0.0', rel_v2),
+        ('3.0.0', '2.0.0', rel_v3),
+    ):
+        mod.switch_release(rel_models, rel_dir)
+        assert mod.read_current_version(rel_models) == expected_cur
+        if (rel_models / 'current').is_symlink():
+            assert (rel_models / 'current' / 'manifest.json').is_file()
+            assert (rel_models / 'current').resolve() == rel_dir.resolve()
+            if expected_prev is not None:
+                assert (rel_models / 'previous' / 'manifest.json').is_file()
+                prev_manifest = json.loads((rel_models / 'previous' / 'manifest.json').read_text(encoding='utf-8'))
+                assert prev_manifest['version'] == expected_prev
 
-    if (rel_models / 'current').is_symlink():
-        assert (rel_models / 'current' / 'manifest.json').is_file()
-        assert (rel_models / 'current').resolve() == rel_v1.resolve()
     assert captured_targets, 'Expected symlink_to to be attempted'
-    _link_arg, target_arg = captured_targets[0]
-    # Dich symlink phai la duong dan tuong doi tinh tu thu muc cha (releases/v1.0.0) hoac duong dan tuyet doi,
-    # tuyet doi khong duoc bat dau bang "tmp-pi-models" gay dangling symlink.
-    assert not str(target_arg).replace('\\', '/').startswith('tmp-pi-models/')
+    for _link_arg, target_arg in captured_targets:
+        norm_target = str(target_arg).replace('\\', '/')
+        assert not norm_target.startswith('tmp-pi-models/')
+        assert norm_target in ('releases/v1.0.0', 'releases/v2.0.0', 'releases/v3.0.0') or Path(target_arg).is_absolute()
 
-    # 2. BUG-05: Lan OTA dau tien (old_target is None) loi restart service -> PHAI xoa current de chu ky sau thu lai duoc
-    fresh_models = Path('./fresh-models')
-    payload = b'weights-v1'
-    manifest = json.dumps(
-        {'schema_version': 1, 'version': '1.0.0', 'files': {'model.stub': hashlib.sha256(payload).hexdigest()}}
-    ).encode('utf-8')
-    bundle_bytes = _build_custom_tar([('manifest.json', manifest), ('model.stub', payload)])
-    bundle_sha = hashlib.sha256(bundle_bytes).hexdigest()
+    # Kiem chung truc tiep hanh vi POSIX symlink da ton tai ke ca khi chay tren Windows khong co quyen symlink:
+    # khi link_path da tro toi releases/v1.0.0, link_path.resolve() di xuyen qua symlink cu!
+    posix_models = Path('./tmp-posix-sim')
+    p_dirs: dict[str, Path] = {}
+    for ver_str in ('1.0.0', '2.0.0', '3.0.0'):
+        d = posix_models / 'releases' / f'v{ver_str}'
+        d.mkdir(parents=True)
+        (d / 'manifest.json').write_text(json.dumps({'version': ver_str}), encoding='utf-8')
+        p_dirs[ver_str] = d
 
-    class _StubOtaClient:
-        def __init__(self) -> None:
+    fake_symlinks: dict[str, Path] = {}
+    orig_resolve = Path.resolve
+
+    def _posix_like_resolve(self: Path, strict: bool = False) -> Path:
+        lexical_abs = os.path.abspath(os.fspath(self))
+        if lexical_abs in fake_symlinks:
+            rel_dest = fake_symlinks[lexical_abs]
+            return orig_resolve(Path(os.path.dirname(lexical_abs)) / rel_dest, strict=strict)
+        return orig_resolve(self, strict=strict)
+
+    monkeypatch.setattr(Path, 'resolve', _posix_like_resolve)
+    try:
+        sim_current = Path(os.path.abspath(os.fspath(posix_models / 'current')))
+        for ver_str, d in p_dirs.items():
+            rel_target = mod._resolve_symlink_target(posix_models / 'current', d)
+            fake_symlinks[os.fspath(sim_current)] = rel_target
+            deref_dir = (posix_models / 'current').resolve()
+            assert (deref_dir / 'manifest.json').is_file(), (
+                f'Symlink current hong o phien ban v{ver_str}: target={rel_target!r}, deref={deref_dir}'
+            )
+            assert json.loads((deref_dir / 'manifest.json').read_text(encoding='utf-8'))['version'] == ver_str
+    finally:
+        monkeypatch.setattr(Path, 'resolve', orig_resolve)
+    monkeypatch.setattr(Path, 'symlink_to', orig_symlink_to)
+
+    # 2. BUG-05 + Review #6 Comment 2:
+    #    Khi service loi luc khoi dong (ca lan cai dau tien old_target=None lan khi rollback tu ban cu),
+    #    OTA PHAI ghi dau SHA loi (staging/v<ver>.failed) va BO QUA o chu ky ke tiep cho den khi co SHA moi,
+    #    tranh vong lap restart dich vu moi 2 phut!
+    def _make_simple_bundle(ver: str, weights_bytes: bytes) -> tuple[bytes, str]:
+        mf = json.dumps(
+            {
+                'schema_version': 1,
+                'version': ver,
+                'files': {'model.stub': hashlib.sha256(weights_bytes).hexdigest()},
+            }
+        ).encode('utf-8')
+        raw = _build_custom_tar([('manifest.json', mf), ('model.stub', weights_bytes)])
+        return raw, hashlib.sha256(raw).hexdigest()
+
+    bad_v1_bytes, bad_v1_sha = _make_simple_bundle('1.0.0', b'broken-weights-v1')
+    good_v1_bytes, good_v1_sha = _make_simple_bundle('1.0.0', b'fixed-weights-v1')
+    bad_v2_bytes, bad_v2_sha = _make_simple_bundle('2.0.0', b'broken-weights-v2')
+    good_v201_bytes, good_v201_sha = _make_simple_bundle('2.0.1', b'fixed-weights-v201')
+
+    class _ConfigurableOtaClient:
+        def __init__(self, version: str, sha: str, payload_bytes: bytes) -> None:
+            self.version = version
+            self.sha = sha
+            self.payload_bytes = payload_bytes
             self.reports: list[dict] = []
             self.downloads = 0
 
+        def set_release(self, version: str, sha: str, payload_bytes: bytes) -> None:
+            self.version = version
+            self.sha = sha
+            self.payload_bytes = payload_bytes
+
         def get_latest(self):
             return {
-                'version': '1.0.0',
-                'sha256': bundle_sha,
-                'download_url': '/api/device/model/1.0.0/download',
+                'version': self.version,
+                'sha256': self.sha,
+                'download_url': f'/api/device/model/{self.version}/download',
             }
 
         def download_bundle(self, _url: str, destination: Path) -> None:
             self.downloads += 1
             destination.parent.mkdir(parents=True, exist_ok=True)
-            destination.write_bytes(bundle_bytes)
+            destination.write_bytes(self.payload_bytes)
 
         def report(self, *, state: str, current_version=None, target_version=None, last_error=None) -> None:
             self.reports.append(
@@ -401,12 +469,26 @@ def test_device_ota_relative_models_dir_first_install_recovery_and_self_test_pyt
                 }
             )
 
-    stub_client = _StubOtaClient()
+    fresh_models = Path('./fresh-models')
+    stub_client = _ConfigurableOtaClient('1.0.0', bad_v1_sha, bad_v1_bytes)
     orig_run_self_test = mod._run_self_test
     orig_restart_and_check_service = mod.restart_and_check_service
     monkeypatch.setattr(mod, '_run_self_test', lambda _release_dir, **_kwargs: None)
-    monkeypatch.setattr(mod, 'restart_and_check_service', lambda _svc, _wait: (False, 'pill-ai.service failed'))
 
+    restart_calls = 0
+
+    def _fail_restart(_svc: str, _wait: float) -> tuple[bool, str]:
+        nonlocal restart_calls
+        restart_calls += 1
+        return False, 'pill-ai.service failed'
+
+    def _ok_restart(_svc: str, _wait: float) -> tuple[bool, str]:
+        nonlocal restart_calls
+        restart_calls += 1
+        return True, ''
+
+    # (2a) Lan cai dau tien that bai -> xoa current, ghi v1.0.0.failed
+    monkeypatch.setattr(mod, 'restart_and_check_service', _fail_restart)
     rc1 = mod.run_once(
         client=stub_client,
         models_dir=fresh_models,
@@ -417,15 +499,16 @@ def test_device_ota_relative_models_dir_first_install_recovery_and_self_test_pyt
         keep_releases=3,
     )
     assert rc1 == 1
+    assert restart_calls == 1
     assert stub_client.downloads == 1
     assert stub_client.reports[-1]['state'] == 'failed'
     assert mod.read_current_version(fresh_models) is None
     assert not (fresh_models / 'current').is_symlink()
     assert not (fresh_models / 'current.txt').exists()
+    assert (fresh_models / 'staging' / 'v1.0.0.failed').is_file()
 
-    # Chu ky 2: service da san sang -> tai su dung ban da verify (khong download lai) va applied thanh cong
-    monkeypatch.setattr(mod, 'restart_and_check_service', lambda _svc, _wait: (True, ''))
-    rc2 = mod.run_once(
+    # Chu ky timer ke tiep voi CUNG bad_v1_sha -> PHAI bo qua ngay (khong tai lai, khong restart, khong doi state)
+    rc1_repeat = mod.run_once(
         client=stub_client,
         models_dir=fresh_models,
         batch_lock_file=None,
@@ -434,10 +517,84 @@ def test_device_ota_relative_models_dir_first_install_recovery_and_self_test_pyt
         health_wait_seconds=0.0,
         keep_releases=3,
     )
-    assert rc2 == 0
+    assert rc1_repeat == 0
+    assert restart_calls == 1
     assert stub_client.downloads == 1
+    assert stub_client.reports[-1]['state'] == 'failed'
+
+    # Khi server cap nhat goi moi (SHA khac: good_v1_sha) -> cho phep tai va ap dung thanh cong
+    stub_client.set_release('1.0.0', good_v1_sha, good_v1_bytes)
+    monkeypatch.setattr(mod, 'restart_and_check_service', _ok_restart)
+    rc1_fixed = mod.run_once(
+        client=stub_client,
+        models_dir=fresh_models,
+        batch_lock_file=None,
+        service_name='pill-ai.service',
+        use_systemd=True,
+        health_wait_seconds=0.0,
+        keep_releases=3,
+    )
+    assert rc1_fixed == 0
+    assert restart_calls == 2
+    assert stub_client.downloads == 2
     assert stub_client.reports[-1]['state'] == 'applied'
     assert mod.read_current_version(fresh_models) == '1.0.0'
+
+    # (2b) Dang chay v1.0.0 on dinh, nang cap len v2.0.0 bi loi khoi dong -> rollback ve v1.0.0
+    #      va chu ky 2 phut tiep theo TUYET DOI KHONG restart lai dich vu dang chay tot!
+    stub_client.set_release('2.0.0', bad_v2_sha, bad_v2_bytes)
+    monkeypatch.setattr(mod, 'restart_and_check_service', _fail_restart)
+    monkeypatch.setattr(mod.subprocess, 'run', lambda *_a, **_kw: type('_P', (), {'returncode': 0, 'stdout': '', 'stderr': ''})())
+    rc2_fail = mod.run_once(
+        client=stub_client,
+        models_dir=fresh_models,
+        batch_lock_file=None,
+        service_name='pill-ai.service',
+        use_systemd=True,
+        health_wait_seconds=0.0,
+        keep_releases=3,
+    )
+    assert rc2_fail == 1
+    assert restart_calls == 3
+    assert stub_client.downloads == 3
+    assert stub_client.reports[-1]['state'] == 'rolled_back'
+    assert mod.read_current_version(fresh_models) == '1.0.0'
+    assert (fresh_models / 'staging' / 'v2.0.0.failed').is_file()
+
+    # Chu ky timer tiep theo voi cung bad_v2_sha -> bo qua ngay, giu nguyen rolled_back va khong dung toi service
+    reports_count_before = len(stub_client.reports)
+    rc2_repeat = mod.run_once(
+        client=stub_client,
+        models_dir=fresh_models,
+        batch_lock_file=None,
+        service_name='pill-ai.service',
+        use_systemd=True,
+        health_wait_seconds=0.0,
+        keep_releases=3,
+    )
+    assert rc2_repeat == 0
+    assert restart_calls == 3
+    assert stub_client.downloads == 3
+    assert len(stub_client.reports) == reports_count_before
+    assert mod.read_current_version(fresh_models) == '1.0.0'
+
+    # Admin phat hanh ban sua loi v2.0.1 -> cap nhat thanh cong va don sach staging
+    stub_client.set_release('2.0.1', good_v201_sha, good_v201_bytes)
+    monkeypatch.setattr(mod, 'restart_and_check_service', _ok_restart)
+    rc2_fixed = mod.run_once(
+        client=stub_client,
+        models_dir=fresh_models,
+        batch_lock_file=None,
+        service_name='pill-ai.service',
+        use_systemd=True,
+        health_wait_seconds=0.0,
+        keep_releases=3,
+    )
+    assert rc2_fixed == 0
+    assert restart_calls == 4
+    assert stub_client.reports[-1]['state'] == 'applied'
+    assert mod.read_current_version(fresh_models) == '2.0.1'
+    assert not (fresh_models / 'staging').exists()
 
     # 3. RISK-01 & RISK-04: OTA_SELF_TEST_PYTHON va timeout + encoding='utf-8' cho subprocess
     monkeypatch.setattr(mod, '_run_self_test', orig_run_self_test)

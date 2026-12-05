@@ -1124,20 +1124,95 @@ def test_risk04_train_worker_utf8_and_multi_hour_timeout(tmp_path):
     assert stub_utf8.completed_log is not None
     assert 'Đã hoàn tất huấn luyện mô hình đếm thuốc' in stub_utf8.completed_log
 
-    # 2. Khi dat --train-timeout nho va lenh train bi treo -> fail_job ro rang thay vi treo RUNNING mai mai
-    hang_script = tmp_path / 'hang_train.py'
-    hang_script.write_text('import time; time.sleep(5)\n', encoding='utf-8')
-    stub_hang = _StubClient()
-    worker_mod.process_one_job(
-        client=stub_hang,
-        work_root=tmp_path / 'worker_hang',
-        demo=False,
-        train_cmd=f'"{sys.executable}" "{hang_script}"',
-        train_timeout_seconds=0.3,
+    # 2. Review #6 Comment 3: Khi dat --train-timeout nho va lenh train sinh cay tien trinh con/chau
+    #    (train_worker -> shell=True -> bridge -> shell=True -> grandchild giu pipe stdout),
+    #    khi het gio PHAI diet ca tien trinh chau (khong treo communicate() va khong de ro ri GPU)
+    import os
+    import subprocess
+    import time
+
+    def _is_pid_alive(pid: int) -> bool:
+        if pid <= 0:
+            return False
+        if os.name != 'nt':
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                return False
+            except PermissionError:
+                return True
+            # Tren Linux, tien trinh zombie (Z) van tra ve 0 voi os.kill(pid, 0)
+            stat_file = Path(f'/proc/{pid}/stat')
+            if stat_file.is_file():
+                parts = stat_file.read_text(encoding='utf-8', errors='replace').rsplit(')', 1)
+                if len(parts) == 2 and parts[1].strip().startswith('Z'):
+                    return False
+            return True
+        import ctypes
+
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        STILL_ACTIVE = 259
+        handle = ctypes.windll.kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+        if not handle:
+            return False
+        try:
+            exit_code = ctypes.c_ulong()
+            if not ctypes.windll.kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
+                return False
+            return int(exit_code.value) == STILL_ACTIVE
+        finally:
+            ctypes.windll.kernel32.CloseHandle(handle)
+
+    grandchild_pid_file = tmp_path / 'grandchild.pid'
+    grandchild_script = tmp_path / 'grandchild_gpu.py'
+    grandchild_script.write_text(
+        'import os, pathlib, sys, time\n'
+        f'pathlib.Path({str(grandchild_pid_file)!r}).write_text(str(os.getpid()), encoding="utf-8")\n'
+        'sys.stdout.write("holding-gpu-and-pipe\\n")\n'
+        'sys.stdout.flush()\n'
+        'time.sleep(8)\n',
+        encoding='utf-8',
     )
+    hang_script = tmp_path / 'hang_train_bridge.py'
+    nested_shell_cmd = f'"{sys.executable}" "{grandchild_script}"'
+    hang_script.write_text(
+        'import subprocess\n'
+        f'subprocess.run({nested_shell_cmd!r}, shell=True, check=False)\n',
+        encoding='utf-8',
+    )
+    stub_hang = _StubClient()
+    t0 = time.monotonic()
+    alive_after_timeout = False
+    spawned_pid = 0
+    try:
+        worker_mod.process_one_job(
+            client=stub_hang,
+            work_root=tmp_path / 'worker_hang',
+            demo=False,
+            train_cmd=f'"{sys.executable}" "{hang_script}"',
+            train_timeout_seconds=0.8,
+        )
+        elapsed = time.monotonic() - t0
+        assert grandchild_pid_file.is_file(), 'Grandchild process should have started before timeout'
+        spawned_pid = int(grandchild_pid_file.read_text(encoding='utf-8').strip())
+        # Cho ngan 0.15s de he dieu hanh thu hoi bang tien trinh sau taskkill/killpg
+        time.sleep(0.15)
+        alive_after_timeout = _is_pid_alive(spawned_pid)
+    finally:
+        if spawned_pid > 0 and _is_pid_alive(spawned_pid):
+            if os.name == 'nt':
+                subprocess.run(['taskkill', '/F', '/T', '/PID', str(spawned_pid)], capture_output=True, check=False)
+            else:
+                try:
+                    os.kill(spawned_pid, 9)
+                except OSError:
+                    pass
+
     assert stub_hang.completed_log is None
     assert stub_hang.failed_log is not None
     assert 'qua thoi gian' in stub_hang.failed_log or 'timeout' in stub_hang.failed_log.lower()
+    assert elapsed < 5.0, f'communicate() bi treo cho tien trinh chau dong pipe ({elapsed:.2f}s)'
+    assert alive_after_timeout is False, f'Tien trinh chau (PID={spawned_pid}) van con song sau khi timeout!'
 
 
 def test_risk05_smoke_test_recognition_match_and_eval_manifest_consistency(client, tmp_path, monkeypatch):
