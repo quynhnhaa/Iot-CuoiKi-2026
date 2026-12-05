@@ -332,6 +332,7 @@ Các kiểm thử bám vào những ràng buộc dễ bị phá khi sửa về s
 | GET POST | `/api/training-jobs` | admin | danh sách / gửi yêu cầu train GPU |
 | POST | `/api/training-jobs/{id}/cancel` | admin | hủy yêu cầu train đang `pending`/`running` |
 | POST | `/api/training-jobs/claim` | trainer | worker GPU nhận yêu cầu train kế tiếp |
+| GET | `/api/training-jobs/{id}/status` | trainer (sở hữu job) | kiểm tra trạng thái job (dừng tiến trình GPU khi bị hủy) |
 | GET | `/api/training-jobs/{id}/dataset.zip` | trainer (sở hữu job) | tải bộ ảnh mẫu & `dataset_manifest.json` |
 | POST | `/api/training-jobs/{id}/complete` | trainer (sở hữu job) | nộp gói `.tar.gz` tạo bản nháp OTA |
 | POST | `/api/training-jobs/{id}/fail` | trainer (sở hữu job) | báo lỗi huấn luyện kèm nhật ký |

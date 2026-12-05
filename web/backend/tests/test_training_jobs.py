@@ -166,7 +166,9 @@ def test_training_job_prevents_duplicate_active_version_and_supports_admin_cance
 
     admin_hdrs = auth_headers(client, 'train-admin-2', 'admin')
     _, trainer_key = make_user(client, 'gpu-worker-cancel', 'trainer')
+    _, other_trainer_key = make_user(client, 'gpu-worker-other', 'trainer')
     worker_hdrs = {'X-API-Key': trainer_key}
+    other_worker_hdrs = {'X-API-Key': other_trainer_key}
 
     up = client.post(
         '/api/targets/with-images',
@@ -187,9 +189,18 @@ def test_training_job_prevents_duplicate_active_version_and_supports_admin_cance
     dup_pending = client.post('/api/training-jobs', headers=admin_hdrs, json={'target_version': '2.1.0'})
     assert dup_pending.status_code == 409
 
-    # Claim -> dang running, tao trung van bi chan 409
+    # Claim -> dang running, tao trung van bi chan 409; claim tra kem status_url de worker poll lenh huy
     claim = client.post('/api/training-jobs/claim', headers=worker_hdrs)
     assert claim.status_code == 200
+    status_url = claim.json()['status_url']
+    assert status_url == f'/api/training-jobs/{job1_id}/status'
+    assert client.get(status_url).status_code == 401
+    assert client.get(status_url, headers=admin_hdrs).status_code == 403
+    assert client.get(status_url, headers=other_worker_hdrs).status_code == 403
+    st_running = client.get(status_url, headers=worker_hdrs)
+    assert st_running.status_code == 200
+    assert st_running.json() == {'id': job1_id, 'status': 'running'}
+
     dup_running = client.post('/api/training-jobs', headers=admin_hdrs, json={'target_version': '2.1.0'})
     assert dup_running.status_code == 409
 
@@ -205,12 +216,16 @@ def test_training_job_prevents_duplicate_active_version_and_supports_admin_cance
         row.log = 'Epoch 5/20: macro_f1=0.91'
         session.commit()
 
-    # Admin huy job bi ket RUNNING -> chuyen sang CANCELLED (tach biet FAILED) va giu nguyen log cu
+    # Admin huy job RUNNING -> chuyen sang CANCELLED (tach biet FAILED) va worker doc duoc 'cancelled' qua status_url
     cancelled = client.post(f'/api/training-jobs/{job1_id}/cancel', headers=admin_hdrs)
     assert cancelled.status_code == 200
     assert cancelled.json()['status'] == 'cancelled'
     assert 'Epoch 5/20: macro_f1=0.91' in (cancelled.json()['log'] or '')
     assert 'Đã hủy bởi quản trị viên' in (cancelled.json()['log'] or '')
+
+    st_cancelled = client.get(status_url, headers=worker_hdrs)
+    assert st_cancelled.status_code == 200
+    assert st_cancelled.json() == {'id': job1_id, 'status': 'cancelled'}
 
     bundle = _make_bundle('2.1.0')
     late_complete = client.post(

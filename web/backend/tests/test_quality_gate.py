@@ -1470,3 +1470,175 @@ def test_review5_worker_job_label_coverage_and_smoke_manifest_label_priority(tmp
         eval_dataset_manifest_path=path_manifest,
     )
     assert rep['sample_count'] == 2
+
+
+def test_train_worker_stops_process_tree_on_server_cancel_and_preserves_chunked_stdout(tmp_path):
+    import os
+    import subprocess
+    import sys
+    import time
+    import zipfile
+
+    repo_root = Path(__file__).resolve().parents[3]
+    worker_spec = importlib.util.spec_from_file_location(
+        'train_worker_cancel_mod', repo_root / 'model' / 'scripts' / 'train_worker.py'
+    )
+    assert worker_spec and worker_spec.loader
+    worker_mod = importlib.util.module_from_spec(worker_spec)
+    worker_spec.loader.exec_module(worker_mod)
+
+    def _is_pid_alive(pid: int) -> bool:
+        if pid <= 0:
+            return False
+        if os.name != 'nt':
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                return False
+            except PermissionError:
+                return True
+            stat_file = Path(f'/proc/{pid}/stat')
+            if stat_file.is_file():
+                parts = stat_file.read_text(encoding='utf-8', errors='replace').rsplit(')', 1)
+                if len(parts) == 2 and parts[1].strip().startswith('Z'):
+                    return False
+            return True
+        import ctypes
+
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        STILL_ACTIVE = 259
+        handle = ctypes.windll.kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+        if not handle:
+            return False
+        try:
+            exit_code = ctypes.c_ulong()
+            if not ctypes.windll.kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
+                return False
+            return int(exit_code.value) == STILL_ACTIVE
+        finally:
+            ctypes.windll.kernel32.CloseHandle(handle)
+
+    class _CancelAwareClient:
+        def __init__(self, status_fn) -> None:
+            self._status_fn = status_fn
+            self.status_polls = 0
+            self.completed_log: str | None = None
+            self.failed_log: str | None = None
+
+        def claim_next(self):
+            return {
+                'id': 150,
+                'target_version': '11.0.0',
+                'note': 'cancel test',
+                'dataset_url': '/api/training-jobs/150/dataset.zip',
+                'status_url': '/api/training-jobs/150/status',
+                'complete_url': '/api/training-jobs/150/complete',
+                'fail_url': '/api/training-jobs/150/fail',
+                'targets': [{'code': 'MC-064', 'recognition_label': '64'}],
+            }
+
+        def get_job_status(self, _status_url: str) -> str | None:
+            self.status_polls += 1
+            return self._status_fn(self.status_polls)
+
+        def download_dataset(self, _url: str, dest_zip: Path) -> None:
+            dest_zip.parent.mkdir(parents=True, exist_ok=True)
+            with zipfile.ZipFile(dest_zip, 'w') as zf:
+                zf.writestr('dataset_manifest.json', json.dumps({'images': []}))
+
+        def complete_job(self, _url: str, _bundle_path: Path, log: str):
+            self.completed_log = log
+            return {}
+
+        def fail_job(self, _url: str, log: str) -> None:
+            self.failed_log = log
+
+    # 1. Kiem tra doc stdout nhieu dot qua nhieu chu ky poll (ke ca khi 1 lan mang chap chon tra None)
+    chunked_script = tmp_path / 'chunked_train.py'
+    chunked_script.write_text(
+        'import json, os, pathlib, sys, time\n'
+        'sys.stdout.buffer.write("Bước 1: khởi tạo huấn luyện\\n".encode("utf-8"))\n'
+        'sys.stdout.flush()\n'
+        'time.sleep(0.35)\n'
+        'sys.stdout.buffer.write("Bước 2: xuất ONNX thành công\\n".encode("utf-8"))\n'
+        'sys.stdout.flush()\n'
+        'exp = pathlib.Path(os.environ["EXPORT_DIR"])\n'
+        '(exp / "recognition.onnx").write_bytes(b"rec")\n'
+        '(exp / "smoke").mkdir(exist_ok=True)\n'
+        '(exp / "smoke" / "s0.npy").write_bytes(b"npy")\n'
+        '(exp / "config.json").write_text(json.dumps({"recognition": {"file": "recognition.onnx", "class_names": ["64"]}}), encoding="utf-8")\n'
+        '(exp / "evaluation.json").write_text(json.dumps({"recognition": {"accuracy": 0.99, "macro_f1": 0.99, "per_class_f1": {"64": 0.99}}}), encoding="utf-8")\n'
+        '(exp / "smoke_tests.json").write_text(json.dumps([{"model": "recognition.onnx", "input": "smoke/s0.npy", "expected_shape": [1, 1], "expected_class_index": 0}]), encoding="utf-8")\n',
+        encoding='utf-8',
+    )
+    ok_client = _CancelAwareClient(lambda poll_idx: None if poll_idx == 1 else 'running')
+    worker_mod.process_one_job(
+        client=ok_client,
+        work_root=tmp_path / 'worker_chunked_ok',
+        demo=False,
+        train_cmd=f'"{sys.executable}" "{chunked_script}"',
+        train_timeout_seconds=30.0,
+        cancel_poll_seconds=0.12,
+    )
+    assert ok_client.status_polls >= 1
+    assert ok_client.failed_log is None
+    assert ok_client.completed_log is not None
+    assert 'Bước 1: khởi tạo huấn luyện' in ok_client.completed_log
+    assert 'Bước 2: xuất ONNX thành công' in ok_client.completed_log
+
+    # 2. Khi admin bam Huy giua luc cay tien trinh 2 tang dang chay (timeout dai 60s):
+    #    worker PHAI phat hien 'cancelled', diet ngay tien trinh chau giu GPU va KHONG goi fail_job/complete_job!
+    grandchild_pid_file = tmp_path / 'cancel_grandchild.pid'
+    grandchild_script = tmp_path / 'cancel_grandchild_gpu.py'
+    grandchild_script.write_text(
+        'import os, pathlib, sys, time\n'
+        f'pathlib.Path({str(grandchild_pid_file)!r}).write_text(str(os.getpid()), encoding="utf-8")\n'
+        'sys.stdout.write("training-on-gpu\\n")\n'
+        'sys.stdout.flush()\n'
+        'time.sleep(10)\n',
+        encoding='utf-8',
+    )
+    bridge_script = tmp_path / 'cancel_bridge.py'
+    nested_cmd = f'"{sys.executable}" "{grandchild_script}"'
+    bridge_script.write_text(
+        'import subprocess\n'
+        f'subprocess.run({nested_cmd!r}, shell=True, check=False)\n',
+        encoding='utf-8',
+    )
+
+    # Chi tra ve 'cancelled' SAU khi tien trinh chau da thuc su khoi dong va ghi PID
+    cancel_client = _CancelAwareClient(
+        lambda _poll_idx: 'cancelled' if grandchild_pid_file.is_file() else 'running'
+    )
+    t0 = time.monotonic()
+    spawned_pid = 0
+    alive_after_cancel = False
+    try:
+        worked = worker_mod.process_one_job(
+            client=cancel_client,
+            work_root=tmp_path / 'worker_cancelled',
+            demo=False,
+            train_cmd=f'"{sys.executable}" "{bridge_script}"',
+            train_timeout_seconds=60.0,
+            cancel_poll_seconds=0.15,
+        )
+        elapsed = time.monotonic() - t0
+        assert worked is True
+        assert grandchild_pid_file.is_file(), 'Grandchild GPU process must have started before cancel'
+        spawned_pid = int(grandchild_pid_file.read_text(encoding='utf-8').strip())
+        time.sleep(0.15)
+        alive_after_cancel = _is_pid_alive(spawned_pid)
+    finally:
+        if spawned_pid > 0 and _is_pid_alive(spawned_pid):
+            if os.name == 'nt':
+                subprocess.run(['taskkill', '/F', '/T', '/PID', str(spawned_pid)], capture_output=True, check=False)
+            else:
+                try:
+                    os.kill(spawned_pid, 9)
+                except OSError:
+                    pass
+
+    assert elapsed < 5.0, f'Worker khong dung kip thoi khi job bi huy ({elapsed:.2f}s)'
+    assert alive_after_cancel is False, f'Tien trinh chau (PID={spawned_pid}) van con song sau khi huy!'
+    assert cancel_client.completed_log is None
+    assert cancel_client.failed_log is None

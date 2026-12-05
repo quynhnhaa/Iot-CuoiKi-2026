@@ -19,6 +19,7 @@ Vi du chay thu tren 1 may (che do --demo, can WEB_QUALITY_GATE_ALLOW_DEMO_PUBLIS
 from __future__ import annotations
 
 import argparse
+from collections.abc import Callable
 import http.client
 import json
 import os
@@ -49,6 +50,11 @@ MAX_EXTRACTED_DATASET_BYTES = 4 * 1024 * 1024 * 1024
 # GPU training co the chay nhieu gio lien tuc; khong dung timeout ngan cua OTA.
 # Co the doi qua --train-timeout hoac TRAIN_TIMEOUT_SECONDS (0 = khong gioi han).
 DEFAULT_TRAIN_TIMEOUT_SECONDS = 12 * 3600
+DEFAULT_CANCEL_POLL_SECONDS = 5.0
+
+
+class _JobCancelledError(Exception):
+    """Bao hieu yeu cau train da bi huy tren server de dung ngay cay tien trinh GPU."""
 
 
 def _ensure_within(root: Path, candidate: Path, label: str) -> Path:
@@ -227,6 +233,22 @@ class TrainingWorkerClient:
         finally:
             conn.close()
 
+    def get_job_status(self, status_url: str) -> str | None:
+        """Kiem tra trang thai job tren server; tra None neu mang tam thoi gian doan de khong cat nham."""
+        url = _resolve_same_origin_url(self.server_url, status_url)
+        req = urllib.request.Request(url, headers={'X-API-Key': self.api_key}, method='GET')
+        try:
+            with self._opener.open(req, timeout=min(self.timeout, 10.0)) as resp:
+                payload = json.loads(resp.read(64 * 1024).decode('utf-8'))
+                raw_status = payload.get('status') if isinstance(payload, dict) else None
+                return str(raw_status).strip().lower() if raw_status else None
+        except urllib.error.HTTPError as error:
+            if error.code == 404:
+                return 'cancelled'
+            return None
+        except Exception:  # noqa: BLE001
+            return None
+
     def fail_job(self, fail_url: str, log: str) -> None:
         url = _resolve_same_origin_url(self.server_url, fail_url)
         payload = json.dumps({'log': log[:3900]}).encode('utf-8')
@@ -374,13 +396,31 @@ def _kill_process_tree(proc: subprocess.Popen[str], job_handle: int | None = Non
         pass
 
 
+def _drain_and_close_after_kill(proc: subprocess.Popen[str]) -> None:
+    try:
+        proc.communicate(timeout=5)
+    except Exception:  # noqa: BLE001
+        for stream in (proc.stdout, proc.stderr):
+            if stream is not None:
+                try:
+                    stream.close()
+                except OSError:
+                    pass
+        try:
+            proc.wait(timeout=2)
+        except Exception:  # noqa: BLE001
+            pass
+
+
 def _run_train_command(
     train_cmd: str,
     *,
     env: dict[str, str],
     timeout: float | None,
+    should_cancel: Callable[[], bool] | None = None,
+    cancel_poll_seconds: float = DEFAULT_CANCEL_POLL_SECONDS,
 ) -> tuple[int, str, str]:
-    """Chay lenh train trong nhom tien trinh rieng de khi timeout diet ca cay tien trinh va khong treo pipe."""
+    """Chay lenh train trong nhom tien trinh rieng; diet ca cay tien trinh khi timeout hoac khi bi admin huy."""
     popen_kwargs: dict = {
         'shell': True,
         'env': env,
@@ -395,35 +435,48 @@ def _run_train_command(
     else:
         popen_kwargs['creationflags'] = getattr(subprocess, 'CREATE_NEW_PROCESS_GROUP', 0)
 
+    timeout_str = (
+        f'{timeout:.0f}s' if timeout is not None and timeout >= 1 else f'{timeout or 0:.2f}s'
+    )
+    started_at = time.monotonic()
+    deadline = (started_at + timeout) if (timeout is not None and timeout > 0) else None
+    poll_step = (
+        float(cancel_poll_seconds)
+        if (should_cancel is not None and cancel_poll_seconds is not None and cancel_poll_seconds > 0)
+        else None
+    )
+
     proc = subprocess.Popen(train_cmd, **popen_kwargs)
     job_handle = _create_windows_job_for_process(proc)
     try:
-        stdout, stderr = proc.communicate(timeout=timeout)
-    except subprocess.TimeoutExpired as error:
-        _kill_process_tree(proc, job_handle)
-        try:
-            proc.communicate(timeout=5)
-        except Exception:  # noqa: BLE001
-            for stream in (proc.stdout, proc.stderr):
-                if stream is not None:
-                    try:
-                        stream.close()
-                    except OSError:
-                        pass
+        while True:
+            if deadline is not None:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    _kill_process_tree(proc, job_handle)
+                    _drain_and_close_after_kill(proc)
+                    raise RuntimeError(f'Lenh train qua thoi gian cho phep ({timeout_str})')
+                wait_slice: float | None = min(remaining, poll_step) if poll_step is not None else remaining
+            else:
+                wait_slice = poll_step
+
             try:
-                proc.wait(timeout=2)
-            except Exception:  # noqa: BLE001
-                pass
-        timeout_str = (
-            f'{timeout:.0f}s' if timeout is not None and timeout >= 1 else f'{timeout or 0:.2f}s'
-        )
-        raise RuntimeError(f'Lenh train qua thoi gian cho phep ({timeout_str})') from error
+                stdout, stderr = proc.communicate(timeout=wait_slice)
+                break
+            except subprocess.TimeoutExpired as error:
+                if deadline is not None and time.monotonic() >= deadline:
+                    _kill_process_tree(proc, job_handle)
+                    _drain_and_close_after_kill(proc)
+                    raise RuntimeError(f'Lenh train qua thoi gian cho phep ({timeout_str})') from error
+                if should_cancel is not None and should_cancel():
+                    _kill_process_tree(proc, job_handle)
+                    _drain_and_close_after_kill(proc)
+                    raise _JobCancelledError('Quan tri vien da huy yeu cau train tren Web') from None
+    except (_JobCancelledError, RuntimeError):
+        raise
     except BaseException:
         _kill_process_tree(proc, job_handle)
-        try:
-            proc.wait(timeout=5)
-        except Exception:  # noqa: BLE001
-            pass
+        _drain_and_close_after_kill(proc)
         raise
     finally:
         _close_windows_job(job_handle)
@@ -439,6 +492,7 @@ def process_one_job(
     train_cmd: str | None,
     allow_missing_smoke_tests: bool = False,
     train_timeout_seconds: float | None = DEFAULT_TRAIN_TIMEOUT_SECONDS,
+    cancel_poll_seconds: float = DEFAULT_CANCEL_POLL_SECONDS,
 ) -> bool:
     job = client.claim_next()
     if job is None:
@@ -471,12 +525,24 @@ def process_one_job(
     export_dir = job_dir / 'export'
     bundle_path = job_dir / f'pill-model-v{version}.tar.gz'
 
+    status_url = str(job.get('status_url') or '').strip()
+    get_status_fn = getattr(client, 'get_job_status', None)
+
+    def _is_cancelled_on_server() -> bool:
+        if not status_url or not callable(get_status_fn):
+            return False
+        current_status = get_status_fn(status_url)
+        return current_status is not None and current_status != 'running'
+
     try:
         client.download_dataset(str(job['dataset_url']), dataset_zip)
         _safe_extract_zip(dataset_zip, dataset_dir)
         manifest = json.loads((dataset_dir / 'dataset_manifest.json').read_text(encoding='utf-8'))
         image_count = len(manifest.get('images', []))
         print(f'[WORKER] Da tai {image_count} anh mau vao {dataset_dir}')
+
+        if _is_cancelled_on_server():
+            raise _JobCancelledError('Quan tri vien da huy yeu cau train tren Web')
 
         evaluation_data: dict | None = None
         bundle_targets = list(job_target_labels or target_codes)
@@ -505,6 +571,8 @@ def process_one_job(
                 train_cmd,
                 env=env,
                 timeout=effective_timeout,
+                should_cancel=_is_cancelled_on_server if (status_url and callable(get_status_fn)) else None,
+                cancel_poll_seconds=cancel_poll_seconds,
             )
             if returncode != 0:
                 raise RuntimeError(stderr_text.strip() or stdout_text.strip() or f'Lenh train loi ({returncode})')
@@ -551,6 +619,9 @@ def process_one_job(
             files = collect_input_files(export_dir)
             log_text = (stdout_text.strip() or f'Train thanh cong v{version} tu {image_count} anh')[-1500:]
 
+        if _is_cancelled_on_server():
+            raise _JobCancelledError('Quan tri vien da huy yeu cau train tren Web')
+
         info = package_bundle(
             version=version,
             files=files,
@@ -565,7 +636,15 @@ def process_one_job(
         client.complete_job(str(job['complete_url']), bundle_path, log_text)
         print(f'[WORKER] Da gui goi v{version} ve Web Server thanh cong!')
         return True
+    except _JobCancelledError as error:
+        shutil.rmtree(job_dir, ignore_errors=True)
+        print(f'[WORKER] Job #{job_id} da bi huy tren server; da dung tien trinh train ({error}).')
+        return True
     except Exception as error:  # noqa: BLE001
+        if _is_cancelled_on_server():
+            shutil.rmtree(job_dir, ignore_errors=True)
+            print(f'[WORKER] Job #{job_id} da bi huy tren server trong luc xu ly; bo qua bao loi.')
+            return True
         print(f'[WORKER] Job #{job_id} that bai: {error}', file=sys.stderr)
         client.fail_job(str(job['fail_url']), str(error))
         return True
@@ -597,6 +676,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=float(os.environ.get('TRAIN_TIMEOUT_SECONDS', str(DEFAULT_TRAIN_TIMEOUT_SECONDS))),
         help='Gioi han thoi gian (giay) cho lenh train GPU (mac dinh 43200s = 12 gio; dat 0 de tat)',
     )
+    parser.add_argument(
+        '--cancel-poll-seconds',
+        type=float,
+        default=float(os.environ.get('TRAIN_CANCEL_POLL_SECONDS', str(DEFAULT_CANCEL_POLL_SECONDS))),
+        help='Chu ky (giay) kiem tra lenh huy tu Web Server khi dang train (mac dinh 5s)',
+    )
     parser.add_argument('--poll-seconds', type=int, default=10)
     parser.add_argument('--once', action='store_true', help='Chi kiem tra 1 lan roi thoat')
     return parser.parse_args(argv)
@@ -617,6 +702,7 @@ def main(argv: list[str] | None = None) -> int:
             train_cmd=args.train_cmd or None,
             allow_missing_smoke_tests=args.allow_missing_smoke_tests,
             train_timeout_seconds=args.train_timeout,
+            cancel_poll_seconds=args.cancel_poll_seconds,
         )
         return 0
 
@@ -630,6 +716,7 @@ def main(argv: list[str] | None = None) -> int:
                 train_cmd=args.train_cmd or None,
                 allow_missing_smoke_tests=args.allow_missing_smoke_tests,
                 train_timeout_seconds=args.train_timeout,
+                cancel_poll_seconds=args.cancel_poll_seconds,
             )
             if worked:
                 continue

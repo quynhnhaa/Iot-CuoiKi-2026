@@ -34,11 +34,17 @@ class TrainingDatasetTarget(BaseModel):
     image_count: int
 
 
+class TrainingJobStatusRead(BaseModel):
+    id: int
+    status: TrainingJobStatus
+
+
 class TrainingJobClaimRead(BaseModel):
     id: int
     target_version: str
     note: str | None
     dataset_url: str
+    status_url: str
     complete_url: str
     fail_url: str
     targets: list[TrainingDatasetTarget]

@@ -36,6 +36,7 @@ from app.schemas.training_job import (
     TrainingJobCreate,
     TrainingJobFail,
     TrainingJobRead,
+    TrainingJobStatusRead,
 )
 
 router = APIRouter(prefix='/training-jobs', tags=['training-jobs'])
@@ -156,7 +157,7 @@ def cancel_training_job(
     job_id: int,
     session: Session = Depends(get_session),
 ) -> TrainingJobRead:
-    """Cho phep admin huy mot job dang PENDING hoac bi ket RUNNING, giu nguyen log cu cua worker."""
+    """Cho phep admin huy job PENDING hoac RUNNING (worker poll /status se dung ngay cay tien trinh GPU)."""
     result = session.execute(
         update(TrainingJob)
         .where(
@@ -242,10 +243,29 @@ def claim_next_training_job(
         target_version=claimed_job.target_version,
         note=claimed_job.note,
         dataset_url=f'/api/training-jobs/{claimed_job.id}/dataset.zip',
+        status_url=f'/api/training-jobs/{claimed_job.id}/status',
         complete_url=f'/api/training-jobs/{claimed_job.id}/complete',
         fail_url=f'/api/training-jobs/{claimed_job.id}/fail',
         targets=dataset_targets,
     )
+
+
+@router.get('/{job_id}/status', response_model=TrainingJobStatusRead)
+def get_training_job_status(
+    job_id: int,
+    trainer: User = Depends(require_trainer),
+    session: Session = Depends(get_session),
+) -> TrainingJobStatusRead:
+    """Cho phep worker da claim kiem tra trang thai job de dung ngay tien trinh GPU khi admin bam Huy."""
+    job = session.get(TrainingJob, job_id)
+    if job is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, 'Không tìm thấy yêu cầu train')
+    if job.worker_user_id != trainer.id:
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            'Yêu cầu train này không thuộc về máy GPU hiện tại',
+        )
+    return TrainingJobStatusRead(id=job.id, status=TrainingJobStatus(job.status))
 
 
 @router.get('/{job_id}/dataset.zip')
