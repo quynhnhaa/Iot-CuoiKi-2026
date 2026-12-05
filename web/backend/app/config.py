@@ -47,6 +47,12 @@ class Settings(BaseSettings):
     thingsboard_base_url: str = ''
     thingsboard_device_token: str = ''
     thingsboard_timeout_seconds: float = 3.0
+
+    # --- May dem (Raspberry Pi) ---
+    # Dia chi API cua Pi, vd http://10.45.254.195:5000. De trong = khong goi may,
+    # doi trang thai me nhu cu. Xem hardware-pi4/API.md.
+    machine_url: str = ''
+    machine_timeout_seconds: float = 5.0
     # Bi mat chia se cho endpoint nhan lenh tu dashboard. De trong = tat han.
     thingsboard_command_secret: str = ''
 

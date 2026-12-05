@@ -8,6 +8,7 @@ from app.models import Batch, Target
 from app.schemas.batch import BatchCreate, BatchDetail, BatchRead, BatchStatusUpdate
 from app.services import thingsboard
 from app.services.batch_state import InvalidTransition, apply_status
+from app.services.machine import MachineError
 from app.services.counters import load_events, summarize
 
 router = APIRouter(prefix='/batches', tags=['batches'])
@@ -73,6 +74,8 @@ def update_status(
         batch = apply_status(batch, payload.status, session)
     except InvalidTransition as error:
         raise HTTPException(status.HTTP_409_CONFLICT, str(error)) from error
+    except MachineError as error:
+        raise HTTPException(error.status_code, error.message) from error
     # Gui sau khi da tra loi: dashboard cham mot nhip khong anh huong me dem.
     queue_batch_telemetry(background_tasks, batch, session)
     return batch

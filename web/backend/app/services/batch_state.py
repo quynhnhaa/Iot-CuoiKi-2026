@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 from sqlalchemy.orm import Session
 
 from app.models import Batch, BatchStatus
+from app.services import machine
 
 # Chuyen trang thai hop le; khong cho nhay tuy y tu bat ky dashboard nao.
 #
@@ -38,6 +39,12 @@ def apply_status(batch: Batch, target: BatchStatus, session: Session) -> Batch:
         raise InvalidTransition(
             f'Khong the chuyen trang thai {current.value} -> {target.value}'
         )
+    changed = target != current
+
+    # Bat dau: may phai nhan lenh truoc, khong thi giu nguyen trang thai
+    # (machine.start raise MachineError, chua ghi gi vao DB).
+    if changed and target is BatchStatus.RUNNING:
+        machine.start(batch.id)
 
     now = datetime.now(timezone.utc)
     if target is BatchStatus.RUNNING and batch.started_at is None:
@@ -47,4 +54,8 @@ def apply_status(batch: Batch, target: BatchStatus, session: Session) -> Batch:
     batch.status = target
     session.commit()
     session.refresh(batch)
+
+    # Dung / huy: luon doi trang thai, bao may sau; may loi khong chan nguoi van hanh.
+    if changed and target in (BatchStatus.PAUSED, BatchStatus.DONE, BatchStatus.ABORTED):
+        machine.stop(batch.id)
     return batch
