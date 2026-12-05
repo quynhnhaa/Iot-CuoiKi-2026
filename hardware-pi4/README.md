@@ -11,6 +11,7 @@ Chương trình chạy trên Raspberry Pi 4 để điều khiển máy đếm th
 | File | Nội dung |
 |---|---|
 | [stepper2_servo1_cam.py](stepper2_servo1_cam.py) | Chương trình chính: web điều khiển, camera, predict, chu trình tự động |
+| [templates/index.html](templates/index.html) | Giao diện web (HTML, CSS, JavaScript) |
 | [config.py](config.py) và [config/](config/) | Đọc / ghi 3 file cấu hình (phần cứng, camera, luồng xử lý) |
 | [HUONG_DAN_LAP_MACH_STEPPER.md](HUONG_DAN_LAP_MACH_STEPPER.md) | Linh kiện, sơ đồ nối dây, xử lý sự cố |
 | [test_stepper_pins.py](test_stepper_pins.py) | Kiểm tra dây IN1–IN4 của từng động cơ bước |
