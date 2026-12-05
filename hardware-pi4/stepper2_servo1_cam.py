@@ -1196,6 +1196,29 @@ class WebClient:
                 time.sleep(self.RETRY_DELAYS[attempt])
         return False, last
 
+    def finish_batch(self, batch_id):
+        """Báo web chu trình đã xong -> web chuyển mẻ sang done. Trả về (ok, thông báo)."""
+        if not self.configured():
+            return False, "chưa cấu hình WEB_SERVER_URL / WEB_API_KEY trong .env"
+        path = f"/api/batches/{int(batch_id)}/finish"
+        last = ""
+        for attempt in range(len(self.RETRY_DELAYS) + 1):
+            code, data = self._request("POST", path, {})
+            if code == 200:
+                return True, "web đã kết thúc mẻ"
+            if code == 401:
+                return False, "sai API key (WEB_API_KEY)"
+            if code == 404:
+                return False, f"web không tìm thấy mẻ {batch_id}"
+            if code == 409:
+                return False, f"mẻ {batch_id} không còn đang chạy (đã kết thúc / huỷ trên web?)"
+            if 400 <= code < 500:
+                return False, f"web từ chối (HTTP {code}): {self._detail(data)}"
+            last = f"không kết nối được server ({data})" if code == 0 else f"lỗi server HTTP {code}"
+            if attempt < len(self.RETRY_DELAYS):
+                time.sleep(self.RETRY_DELAYS[attempt])
+        return False, last
+
     def state(self):
         return {"url": self.base_url, "has_key": bool(self.api_key), "online": self.online,
                 "error": self.health_error, "checked_at": self.checked_at}
@@ -1215,6 +1238,9 @@ class AutoCycle:
     3. Động cơ 2 quay thêm `tray_move`° (khay 2), nghỉ `pause` s, servo tới servo_dump đổ phần còn lại.
        Khay yên >= t2 -> predict đủ (cùng cách kiểm tra) -> gửi khay 2 -> servo về 45°.
     Động cơ 2 giữ nguyên vị trí khi xong. DỪNG TẤT CẢ / "Dừng chu trình" huỷ ngay.
+    4. Chạy cho mẻ của web: đợi gửi xong kết quả các khay, không khay nào lỗi -> báo web kết thúc mẻ.
+
+    phase (cho web hiện tiến trình): idle, prepare, tray1, move, tray2, finishing, done, aborted, error.
     """
 
     def __init__(self, robot, camera, pill, web):
@@ -1231,6 +1257,10 @@ class AutoCycle:
         self.temp_count = None
         self.results = []
         self.batch_id = None          # mẻ trên web (web gửi kèm lệnh start). None = chạy thử, không gửi web
+        self.phase = "idle"
+        self.finish = None            # báo web kết thúc mẻ: None, "pending", "ok", "error", "skip"
+        self.finish_msg = ""
+        self._uploads = []
         self._thread = None
 
     # ---------- điều khiển ----------
@@ -1263,6 +1293,10 @@ class AutoCycle:
         self.batch_id = batch_id
         self.results = []
         self.temp_count = None
+        self.shake_s = self.still_s = self.need_still = 0.0
+        self.phase = "prepare"
+        self.finish, self.finish_msg = None, ""
+        self._uploads = []
         self.running = True
         self._thread = threading.Thread(target=self._run, daemon=True)
         self._thread.start()
@@ -1359,7 +1393,9 @@ class AutoCycle:
             item.update(web="skip", web_msg="khay trống - web không nhận kết quả rỗng")
         else:
             item["web_msg"] = f"đang gửi lên mẻ {batch_id}..."
-            threading.Thread(target=self._upload, args=(item, batch_id, tray, counts), daemon=True).start()
+            t = threading.Thread(target=self._upload, args=(item, batch_id, tray, counts), daemon=True)
+            self._uploads.append(t)
+            t.start()
             return
         _note_web_status(name, item["web_msg"])
 
@@ -1383,6 +1419,7 @@ class AutoCycle:
             self._check()
 
             # ----- Khay 1 -----
+            self.phase = "tray1"
             self._set_step(f"Servo về {c['servo_home']}°")
             self._servo(c["servo_home"])
             self._set_step(f"Khay 1: lắc động cơ 1 (±{c['swing']}°), đợi thuốc lọt xuống")
@@ -1403,6 +1440,7 @@ class AutoCycle:
             self._send(1, self._final(1))
 
             # ----- Khay 2 -----
+            self.phase = "move"
             self._set_step(f"Động cơ 2 quay thêm {c['tray_move']}° sang khay 2")
             r.command_stepper("2", move=c["tray_move"])
             while r.stepper["2"].mode != "stop":
@@ -1412,26 +1450,58 @@ class AutoCycle:
                 self._sleep(c["pause"])
             self._set_step(f"Servo {c['servo_dump']}°: đổ thuốc còn lại xuống khay 2")
             self._servo(c["servo_dump"])
+            self.phase = "tray2"
             self._set_step(f"Khay 2: đợi khay yên {c['t2']:g}s")
             self.need_still = c["t2"]
             self._watch(lambda g, now: self.still_s >= c["t2"])
             self._send(2, self._final(2))
             self._set_step(f"Servo về {c['servo_home']}°")
             self._servo(c["servo_home"])
-            self._set_step("XONG chu trình")
+            finished = True
         except Aborted:
             r.command_stepper("1", mode="stop")
+            self.phase = "aborted"
             self._set_step("Đã huỷ chu trình")
+            finished = False
         except Exception as e:
             r.command_stepper("1", mode="stop")
             self.error = f"{type(e).__name__}: {e}"
+            self.phase = "error"
             self._set_step("Lỗi: " + self.error)
-        finally:
-            self.running = False
+            finished = False
+        if finished:
+            self._finish()
+        self.running = False
+
+    def _finish(self):
+        """Hết chu trình: đợi gửi xong kết quả các khay, rồi báo web kết thúc mẻ."""
+        bid = self.batch_id
+        if bid is None:
+            self.phase = "done"
+            self._set_step("XONG chu trình (chạy thử)")
+            return
+        self.phase = "finishing"
+        self._set_step("Đợi gửi xong kết quả lên web...")
+        for t in self._uploads:
+            t.join(60)
+        failed = [r["tray"] for r in self.results if r["web"] not in ("ok", "skip")]
+        if failed:
+            self.finish = "skip"
+            self.finish_msg = (f"khay {', '.join(map(str, failed))} gửi lỗi -> không tự kết thúc, "
+                               "người vận hành kiểm tra rồi bấm Kết thúc")
+        else:
+            self.finish = "pending"
+            self.finish_msg = "đang báo web kết thúc mẻ..."
+            ok, msg = self.web.finish_batch(bid)
+            self.finish, self.finish_msg = ("ok" if ok else "error"), msg
+        print(f"[Web] Mẻ {bid}: {self.finish_msg}")
+        self.phase = "done"
+        self._set_step("XONG chu trình")
 
     def state(self):
         return {"running": self.running, "step": self.step, "error": self.error,
-                "batch_id": self.batch_id, "cfg": self.cfg, "tmin": self.cfg["tmin"],
+                "batch_id": self.batch_id, "phase": self.phase, "finish": self.finish,
+                "finish_msg": self.finish_msg, "cfg": self.cfg, "tmin": self.cfg["tmin"],
                 "shake_s": round(self.shake_s), "still_s": round(self.still_s, 1),
                 "need_still": self.need_still, "temp_count": self.temp_count, "results": self.results}
 
@@ -1616,7 +1686,11 @@ def _batch_id(d):
 
 def _api_status():
     a = auto.state()
-    return {"running": a["running"], "batch_id": a["batch_id"], "step": a["step"], "error": a["error"],
+    return {"running": a["running"], "batch_id": a["batch_id"], "phase": a["phase"],
+            "step": a["step"], "error": a["error"],
+            "finish": a["finish"], "finish_msg": a["finish_msg"],
+            "progress": {"shake_s": a["shake_s"], "tmin": a["tmin"], "still_s": a["still_s"],
+                         "need_still": a["need_still"], "temp_count": a["temp_count"]},
             "results": [{"tray": r["tray"], "count": r["count"], "defective": r["defective"],
                          "counts": r["counts"], "web": r["web"], "web_msg": r["web_msg"]}
                         for r in a["results"]],

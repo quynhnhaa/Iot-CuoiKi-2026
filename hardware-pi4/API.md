@@ -10,7 +10,9 @@ Tài liệu cho backend web (`web/backend/app`): cách ra lệnh cho máy đếm
 3. Pi chạy chu trình (lắc, chốt khay 1, đổi khay, đổ thuốc, chốt khay 2)
 4. Pi gửi kết quả:   PUT  <web>/api/batches/18/tray-results/1
                      PUT  <web>/api/batches/18/tray-results/2
-5. Pause / Stop / Huỷ mẻ trên web -> backend gọi Pi: POST http://<pi>:5000/api/stop {"batch_id": 18}
+5. Pi gửi xong cả 2 khay, không khay nào lỗi -> POST <web>/api/batches/18/finish  (web chuyển mẻ sang done)
+6. Kết thúc / Huỷ mẻ trên web -> backend gọi Pi: POST http://<pi>:5000/api/stop {"batch_id": 18}
+   (Máy chưa tạm dừng giữa chu trình được: web có nối máy thì không có nút Tạm dừng.)
 ```
 
 - Địa chỉ Pi: `http://10.45.254.195:5000` (IP ZeroTier của Pi; trong cùng Wi-Fi có thể dùng IP LAN).
@@ -63,7 +65,10 @@ GET /api/status
 {
   "running": true,
   "batch_id": 18,
+  "phase": "tray2",
   "step": "Khay 2: đợi khay yên 5s",
+  "finish": null, "finish_msg": "",
+  "progress": { "shake_s": 75, "tmin": 60, "still_s": 2.1, "need_still": 5, "temp_count": 4 },
   "error": null,
   "results": [
     { "tray": 1, "count": 12, "defective": 1,
@@ -79,7 +84,10 @@ GET /api/status
 |---|---|
 | `running` | Máy đang chạy chu trình |
 | `batch_id` | Mẻ đang (hoặc vừa) chạy. `null` = chạy thử từ giao diện của Pi, không gửi web |
+| `phase` | Giai đoạn: `idle`, `prepare`, `tray1`, `move`, `tray2`, `finishing`, `done`, `aborted`, `error` |
 | `step` | Bước hiện tại (để hiện cho người vận hành) |
+| `progress` | Đã lắc / cần lắc tối thiểu, khay yên / cần yên (giây), số đếm tạm |
+| `finish` | Báo web kết thúc mẻ: `null` chưa tới, `pending`, `ok`, `error`, `skip` (có khay gửi lỗi -> người vận hành tự bấm Kết thúc); lý do ở `finish_msg` |
 | `error` | Lỗi làm chu trình dừng, nếu có |
 | `results[].web` | Trạng thái gửi khay đó lên web: `pending` đang gửi, `ok` đã gửi, `error` gửi lỗi (xem `web_msg`), `skip` không gửi (chạy thử hoặc khay trống) |
 | `server` | Pi có kết nối được backend không (Pi tự kiểm tra `/api/health` mỗi 30 giây) |
@@ -105,6 +113,8 @@ X-API-Key: <machine_api_key>
 - Chưa gửi `image_path`: ảnh khay đang lưu trên Pi (`results/`), chưa có chỗ upload lên web.
 - Lỗi mạng hoặc server lỗi 5xx: Pi thử lại 3 lần (sau 2, 5, 10 giây). Gửi lại an toàn vì web thay thế kết quả cũ.
 - Lỗi 401 / 404 / 409 từ web: Pi không thử lại, ghi lỗi vào `results[].web_msg`.
+- Xong chu trình: Pi đợi gửi xong các khay. Không khay nào lỗi thì gọi `POST /api/batches/{batch_id}/finish`
+  (cùng `X-API-Key`). Web chỉ kết thúc mẻ đang running; người vận hành đã Kết thúc / Huỷ trước thì web trả 409.
 
 ## Ví dụ gọi từ backend (Python, httpx)
 
