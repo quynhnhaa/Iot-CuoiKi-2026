@@ -1,0 +1,61 @@
+# Phần cứng Raspberry Pi 4
+
+Chương trình chạy trên Raspberry Pi 4 để điều khiển máy đếm thuốc qua trình duyệt:
+
+- 2 động cơ bước 28BYJ-48 (driver ULN2003). Động cơ 1 lắc trụ giấy để viên thuốc lọt xuống khay. Động cơ 2 xoay để đổi khay.
+- 1 servo nghiêng trụ giấy để đổ phần thuốc còn lại.
+- Camera Pi nhìn xuống khay.
+- Model AI (NCNN) đếm viên, nhận diện loại thuốc và kiểm tra viên lỗi.
+- **Chu trình tự động**: bấm một nút, máy tự lắc, predict, gửi kết quả khay 1, đổi khay, đổ thuốc, rồi predict và gửi kết quả khay 2.
+
+| File | Nội dung |
+|---|---|
+| [stepper2_servo1_cam.py](stepper2_servo1_cam.py) | Chương trình chính: web điều khiển, camera, predict, chu trình tự động |
+| [HUONG_DAN_LAP_MACH_STEPPER.md](HUONG_DAN_LAP_MACH_STEPPER.md) | Linh kiện, sơ đồ nối dây, xử lý sự cố |
+| [test_stepper_pins.py](test_stepper_pins.py) | Kiểm tra dây IN1–IN4 của từng động cơ bước |
+| [test_camera_record.py](test_camera_record.py) | Kiểm tra camera và quay video |
+
+## Cài đặt (một lần)
+
+```bash
+cd hardware-pi4
+
+# 1. Thư viện hệ thống
+sudo apt install -y python3-picamera2 python3-gpiozero python3-opencv python3-flask \
+                    python3-numpy python3-pil ffmpeg git-lfs
+git lfs install
+
+# 2. Môi trường Python có ncnn
+python3 -m venv --system-site-packages .venv
+.venv/bin/pip install -r requirements.txt
+
+# 3. Gói model từ Hugging Face (chỉ lấy thư mục pill-ai-pi4-ncnn)
+GIT_LFS_SKIP_SMUDGE=1 git clone --no-checkout \
+    https://huggingface.co/quinha10/pi4-pill-counting-captured5 hf-pill
+cd hf-pill
+git sparse-checkout set pill-ai-pi4-ncnn
+GIT_LFS_SKIP_SMUDGE=1 git checkout main
+git lfs pull --include="pill-ai-pi4-ncnn/*"
+cd ..
+```
+
+Lấy bản model mới: `git -C hf-pill pull && git -C hf-pill lfs pull --include="pill-ai-pi4-ncnn/*"`.
+
+## Chạy
+
+```bash
+python3 stepper2_servo1_cam.py
+```
+
+Mở trình duyệt tới `http://<ip-pi>:5000`. Nếu Python hệ thống không có `ncnn`, chương trình tự chạy lại bằng `.venv/bin/python`.
+
+## Chu trình tự động
+
+1. Servo về góc bình thường. Động cơ 1 lắc thuận/ngược quanh vị trí hiện tại. Trong lúc lắc chỉ đếm nhanh bằng YOLO.
+2. Khi **đã lắc ≥ Lắc tối thiểu** và **khay yên ≥ Khay 1 yên** (mặc định 20 s), động cơ 1 dừng. Chờ khay yên, rồi predict đủ 3 model. Nếu khay thay đổi trong lúc predict thì predict lại. Sau đó gửi kết quả khay 1.
+3. Động cơ 2 quay thêm một góc để đổi khay, nghỉ một lúc, rồi servo nghiêng để đổ thuốc còn lại.
+4. Khi khay 2 yên ≥ **Khay 2 yên** (mặc định 5 s), predict, gửi kết quả khay 2, rồi servo về góc bình thường.
+
+Có thể chỉnh các thông số (thời gian và góc) trên web. Giá trị được lưu trong `auto_settings.json`. Mặc định nằm ở các hằng `AUTO_...` trong code.
+
+Kết quả gửi đi hiện được lưu trong `results/` (JSON và ảnh). Chỗ nối API server là hàm `send_result()` (đánh dấu `TODO`).
