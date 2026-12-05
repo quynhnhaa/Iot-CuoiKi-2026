@@ -20,7 +20,34 @@ download-venv/bin/hf download quinha10/pi4-pill-counting-captured5 --include "pi
 cd pill-ai-pi4
 ```
 
-Cập nhật sau này: chạy lại đúng lệnh `hf download`, chỉ file đã thay đổi được tải. Cấu trúc thư mục:
+Cập nhật sau này: chạy lại đúng lệnh `hf download`, chỉ file đã thay đổi được tải.
+
+**Tải gọn (chỉ 3 model mặc định, khoảng 125 MiB thay vì khoảng 725 MiB):**
+
+```bash
+download-venv/bin/hf download quinha10/pi4-pill-counting-captured5 \
+  --include "pill-ai-pi4/infer.py" \
+  --include "pill-ai-pi4/runtime-config.json" \
+  --include "pill-ai-pi4/requirements.txt" \
+  --include "pill-ai-pi4/README.md" \
+  --include "pill-ai-pi4/package-manifest.json" \
+  --include "pill-ai-pi4/bundle/metadata.json" \
+  --include "pill-ai-pi4/bundle/detector_yolo11n.onnx" \
+  --include "pill-ai-pi4/bundle/recognition_dinov2_small.onnx" \
+  --include "pill-ai-pi4/bundle/defect_effnet_b2.onnx" \
+  --local-dir .
+```
+
+Gói tải gọn chỉ chạy được cấu hình mặc định. Khi dùng tùy chọn khác phải tải thêm đúng file model đó, cùng thư mục `--local-dir .`:
+
+| Tùy chọn | Thêm `--include` |
+|---|---|
+| `--detector yolov7` | `pill-ai-pi4/bundle/detector.onnx` |
+| `--recognizer mobileclip2_s0` | `pill-ai-pi4/bundle/recognition_mobileclip2_s0.onnx` |
+| `--recognizer dinov2_base` | `pill-ai-pi4/bundle/recognition.onnx` |
+| `--defect-model effnet_v2s` | `pill-ai-pi4/bundle/defect.onnx` |
+
+Cấu trúc thư mục:
 
 ```text
 pill-ai-pi4/
