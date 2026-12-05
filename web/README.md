@@ -254,6 +254,29 @@ Lần đăng nhập đầu của admin sẽ vào luồng ghi danh TOTP và trả
 
 Bảng được tạo lúc khởi động cho bản demo. Khi schema ổn định thì chuyển sang Alembic trong `migrations/`.
 
+### Cho Raspberry Pi kết nối qua mạng LAN
+
+Lệnh ở trên chỉ nhận kết nối trên chính máy chạy backend (`127.0.0.1`).
+Để Pi hoặc máy khác cùng mạng gọi API, dừng backend bằng `Ctrl+C`, rồi chạy
+trong thư mục `web/backend`:
+
+```bash
+# Linux/macOS
+.venv/bin/python -m uvicorn app.main:app --host 0.0.0.0 --port 8000
+```
+
+```powershell
+# Windows
+.venv/Scripts/python -m uvicorn app.main:app --host 0.0.0.0 --port 8000
+```
+
+`0.0.0.0` là địa chỉ lắng nghe, không phải địa chỉ để Pi gọi. Pi phải dùng IP
+LAN của máy chạy backend, ví dụ `http://192.168.1.95:8000` (thay bằng IP thực
+cùng mạng với Pi). Thử mở `http://<IP-may-backend>:8000/docs` từ Pi để kiểm tra.
+Nếu không kết nối được, kiểm tra hai máy cùng mạng và firewall cho phép TCP
+cổng 8000. Các lệnh này không dùng `--reload`; chỉ thêm cờ đó khi phát triển.
+Frontend chạy trên cùng máy vẫn dùng proxy `127.0.0.1:8000` như cũ.
+
 ### Dữ liệu mẫu để xem giao diện
 
 Giao diện khi chưa có mẻ nào chỉ là những ô trống. `seed_demo.py` nạp năm mẻ ở năm trạng thái khác nhau — đang chạy, xong, tạm dừng, đã huỷ, chờ chạy — để xem máy vận hành ra sao khi có dữ liệu:

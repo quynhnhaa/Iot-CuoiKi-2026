@@ -55,6 +55,30 @@ Ví dụ, nếu mẫu chuẩn có `recognition_label = "drug_a"`, kết quả d�
 
 ## 3. API cho pipeline AI
 
+### Địa chỉ backend và API key cho Pi
+
+Backend phải chạy với `--host 0.0.0.0` để nhận kết nối từ Pi cùng mạng.
+Từ thư mục `web/backend`, chạy trên Linux:
+
+```bash
+.venv/bin/python -m uvicorn app.main:app --host 0.0.0.0 --port 8000
+```
+
+Trên Windows dùng `.venv/Scripts/python` thay cho `.venv/bin/python`.
+Khi chạy thật, không thêm `--reload`. Xem thêm phần mạng LAN trong
+[README của web](../README.md#cho-raspberry-pi-kết-nối-qua-mạng-lan).
+
+Trên Pi, thay `http://localhost:8000` trong các ví dụ bên dưới bằng
+`http://<IP-LAN-may-backend>:8000`, ví dụ `http://192.168.1.95:8000`.
+`localhost` trên Pi trỏ về chính Pi; không dùng `0.0.0.0` làm địa chỉ gọi API.
+Có thể kiểm tra kết nối bằng cách mở `/docs` ở địa chỉ backend từ Pi.
+
+Để lấy `machine_api_key`, đăng nhập web bằng admin → **Tài khoản** → tạo tài
+khoản với vai trò **Thiết bị — dùng API key**. Sao chép key hiện một lần và
+lưu trong cấu hình riêng của chương trình AI trên Pi, không commit lên Git.
+Gửi key trong header `X-API-Key` của mỗi request ghi kết quả. Nếu mất key,
+admin chọn **Phát key mới**; key cũ hết hiệu lực.
+
 ### Ghi hoặc thay thế kết quả của một khay
 
 ```http
