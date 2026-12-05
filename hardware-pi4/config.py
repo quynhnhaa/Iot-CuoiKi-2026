@@ -46,7 +46,7 @@ DEFAULTS = {
         "pan_x": 0.0,
         "pan_y": 0.0,
         "sharpness": 1.3,
-        "ev": 0.0,
+        "ev": -1.5,
         "contrast": 1.1,
         "saturation": 1.1,
         # chỉ sửa tay

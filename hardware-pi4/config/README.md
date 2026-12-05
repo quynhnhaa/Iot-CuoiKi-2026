@@ -44,7 +44,7 @@ Mọi thông số của chương trình nằm trong 3 file JSON ở thư mục n
 | `quality` | `"hq"` (nét, 15 fps ở 4:3 và 1:1) hoặc `"fast"` (mượt, 30 fps) |
 | `hflip`, `vflip` | Lật ngang, lật dọc |
 | `zoom`, `pan_x`, `pan_y` | Zoom (1 tới `max_zoom`) và dịch khung (-1 tới 1) |
-| `sharpness`, `ev`, `contrast`, `saturation` | Độ nét, độ sáng (EV), tương phản, độ đậm màu |
+| `sharpness`, `ev`, `contrast`, `saturation` | Độ nét, độ sáng (EV), tương phản, độ đậm màu. Mặc định: 1.3, **-1.5**, 1.1, 1.1 |
 
 **Chỉ sửa tay:**
 
