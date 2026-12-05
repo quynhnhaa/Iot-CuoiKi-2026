@@ -25,6 +25,9 @@ export function UsersPage() {
   const [loading, setLoading] = useState(true)
   // API key chỉ được trả về đúng một lần, nên phải hiện ngay tại đây.
   const [issuedKey, setIssuedKey] = useState<{ username: string; apiKey: string } | null>(null)
+  // Ô tạo tài khoản dễ bị trình duyệt nhận nhầm là form đăng nhập và điền sẵn
+  // tài khoản vừa lưu. Chỉ mở khóa khi người dùng thực sự bấm vào ô.
+  const [autofillLocked, setAutofillLocked] = useState(true)
 
   async function reload() {
     setUsers(await api.listUsers())
@@ -90,53 +93,64 @@ export function UsersPage() {
       )}
 
       <Card title="Tạo tài khoản">
-        <div className="field-grid">
-          <Field label="Tên đăng nhập">
-            <input
-              value={form.username}
-              onChange={(e) => setForm({ ...form, username: e.target.value })}
-            />
-          </Field>
-          <Field label="Vai trò">
-            <select
-              value={form.role}
-              onChange={(e) => setForm({ ...form, role: e.target.value as Role })}
-            >
-              <option value="admin">Quản trị — tài khoản và mẫu chuẩn</option>
-              <option value="operator">Vận hành — mẻ đếm và ghi kết quả</option>
-              <option value="viewer">Chỉ xem</option>
-              <option value="machine">Thiết bị — dùng API key</option>
-            </select>
-          </Field>
-          {!isMachine && (
-            <Field label="Mật khẩu ban đầu" hint={`Tối thiểu ${MIN_PASSWORD_LENGTH} ký tự.`}>
+        <form autoComplete="off" onSubmit={(e) => e.preventDefault()}>
+          <div className="field-grid">
+            <Field label="Tên đăng nhập">
               <input
-                type="password"
-                value={form.password}
-                onChange={(e) => setForm({ ...form, password: e.target.value })}
+                name="create-username"
+                autoComplete="off"
+                readOnly={autofillLocked}
+                value={form.username}
+                onFocus={() => setAutofillLocked(false)}
+                onChange={(e) => setForm({ ...form, username: e.target.value })}
               />
             </Field>
+            <Field label="Vai trò">
+              <select
+                value={form.role}
+                onChange={(e) => setForm({ ...form, role: e.target.value as Role })}
+              >
+                <option value="admin">Quản trị — tài khoản và mẫu chuẩn</option>
+                <option value="operator">Vận hành — mẻ đếm và ghi kết quả</option>
+                <option value="viewer">Chỉ xem</option>
+                <option value="machine">Thiết bị — dùng API key</option>
+              </select>
+            </Field>
+            {!isMachine && (
+              <Field label="Mật khẩu ban đầu" hint={`Tối thiểu ${MIN_PASSWORD_LENGTH} ký tự.`}>
+                <input
+                  name="create-password"
+                  type="password"
+                  autoComplete="new-password"
+                  readOnly={autofillLocked}
+                  value={form.password}
+                  onFocus={() => setAutofillLocked(false)}
+                  onChange={(e) => setForm({ ...form, password: e.target.value })}
+                />
+              </Field>
+            )}
+          </div>
+
+          {isMachine && (
+            <Alert variant="info" icon="shield">
+              <p>
+                Tài khoản thiết bị không có mật khẩu và không dùng xác thực hai lớp — thiết bị không gõ
+                được mã luân phiên. Đổi lại nó chỉ được ghi kết quả soi viên, không đọc được gì khác.
+              </p>
+            </Alert>
           )}
-        </div>
 
-        {isMachine && (
-          <Alert variant="info" icon="shield">
-            <p>
-              Tài khoản thiết bị không có mật khẩu và không dùng xác thực hai lớp — thiết bị không gõ
-              được mã luân phiên. Đổi lại nó chỉ được ghi kết quả soi viên, không đọc được gì khác.
-            </p>
-          </Alert>
-        )}
-
-        <div className="actions">
-          <button
-            className="btn"
-            onClick={() => void createUser()}
-            disabled={!form.username || (!isMachine && form.password.length < MIN_PASSWORD_LENGTH)}
-          >
-            Tạo tài khoản
-          </button>
-        </div>
+          <div className="actions">
+            <button
+              className="btn"
+              type="button"
+              onClick={() => void createUser()}
+              disabled={!form.username || (!isMachine && form.password.length < MIN_PASSWORD_LENGTH)}
+            >
+              Tạo tài khoản
+            </button>
+          </div>
+        </form>
       </Card>
 
       <section className="card">
