@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import argparse
 from contextlib import contextmanager
+from datetime import datetime, timezone
+import gzip
 import hashlib
 import http.client
 import json
@@ -26,6 +28,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import zlib
 from pathlib import Path, PurePosixPath
 
 if os.name != 'nt':
@@ -45,21 +48,11 @@ SELF_TEST_TIMEOUT_SECONDS = 120.0
 SYSTEMCTL_RESTART_TIMEOUT_SECONDS = 60.0
 SYSTEMCTL_STATUS_TIMEOUT_SECONDS = 15.0
 DEFAULT_BATCH_LOCK_MAX_AGE_SECONDS = 4 * 3600.0
+MAX_CONSECUTIVE_SHA_MISMATCHES = 3
 
 
-def _is_transient_download_error(error: BaseException) -> bool:
-    """Phan biet loi mang/server tam thoi (thu lai chu ky sau) voi loi goi model xac dinh (ghi .failed)."""
-    if isinstance(error, urllib.error.HTTPError):
-        return error.code in {408, 429} or 500 <= error.code < 600
-    return isinstance(
-        error,
-        (
-            urllib.error.URLError,
-            TimeoutError,
-            ConnectionError,
-            http.client.HTTPException,
-        ),
-    )
+class _CorruptBundleError(RuntimeError):
+    """Loi xac dinh cua ban than goi model (tar hong, sai manifest, self-test do, sai SHA nhieu lan)."""
 
 
 def sha256_file(path: Path) -> str:
@@ -189,6 +182,20 @@ class OtaClient:
         total = 0
         try:
             with self._opener.open(req, timeout=max(self.timeout, 120.0)) as resp:
+                expected_bytes: int | None = None
+                headers = getattr(resp, 'headers', None)
+                raw_cl = headers.get('Content-Length') if headers is not None else None
+                if raw_cl is not None and str(raw_cl).strip():
+                    try:
+                        parsed_cl = int(str(raw_cl).strip())
+                    except ValueError as error:
+                        raise http.client.HTTPException(f'Content-Length khong hop le: {raw_cl!r}') from error
+                    if parsed_cl < 0:
+                        raise http.client.HTTPException(f'Content-Length am: {parsed_cl}')
+                    if parsed_cl > self.max_bundle_bytes:
+                        raise RuntimeError('Goi tai ve vuot qua dung luong toi da cho phep')
+                    expected_bytes = parsed_cl
+
                 with destination.open('wb') as handle:
                     while True:
                         chunk = resp.read(CHUNK_BYTES)
@@ -198,6 +205,9 @@ class OtaClient:
                         if total > self.max_bundle_bytes:
                             raise RuntimeError('Goi tai ve vuot qua dung luong toi da cho phep')
                         handle.write(chunk)
+
+                if expected_bytes is not None and total != expected_bytes:
+                    raise http.client.IncompleteRead(b'', max(expected_bytes - total, 0))
         except Exception:
             destination.unlink(missing_ok=True)
             raise
@@ -247,57 +257,73 @@ def safe_extract_tar_gz(
             file_members: dict[str, tarfile.TarInfo] = {}
             for member in archive.getmembers():
                 if member.issym() or member.islnk():
-                    raise RuntimeError(f'Khong chap nhan symlink/hardlink trong goi: {member.name}')
+                    raise _CorruptBundleError(f'Khong chap nhan symlink/hardlink trong goi: {member.name}')
                 if member.isdev() or member.isfifo():
-                    raise RuntimeError(f'Khong chap nhan tep dac biet trong goi: {member.name}')
+                    raise _CorruptBundleError(f'Khong chap nhan tep dac biet trong goi: {member.name}')
                 if member.isdir():
-                    _normalize_tar_member_name(member.name, allow_empty_dir=True)
+                    try:
+                        _normalize_tar_member_name(member.name, allow_empty_dir=True)
+                    except RuntimeError as error:
+                        raise _CorruptBundleError(str(error)) from error
                     continue
                 if not member.isfile():
-                    raise RuntimeError(f'Muc khong hop le trong goi: {member.name}')
-                normalized = _normalize_tar_member_name(member.name)
+                    raise _CorruptBundleError(f'Muc khong hop le trong goi: {member.name}')
+                try:
+                    normalized = _normalize_tar_member_name(member.name)
+                except RuntimeError as error:
+                    raise _CorruptBundleError(str(error)) from error
                 if normalized in file_members:
-                    raise RuntimeError(f'Goi chua tep trung ten: {normalized}')
+                    raise _CorruptBundleError(f'Goi chua tep trung ten: {normalized}')
                 file_members[normalized] = member
 
             manifest_member = file_members.get('manifest.json')
             if manifest_member is None:
-                raise RuntimeError('Goi model thieu manifest.json')
+                raise _CorruptBundleError('Goi model thieu manifest.json')
             if manifest_member.size > MAX_MANIFEST_BYTES:
-                raise RuntimeError('manifest.json vuot qua dung luong cho phep')
+                raise _CorruptBundleError('manifest.json vuot qua dung luong cho phep')
             manifest_stream = archive.extractfile(manifest_member)
             if manifest_stream is None:
-                raise RuntimeError('Khong doc duoc manifest.json')
+                raise _CorruptBundleError('Khong doc duoc manifest.json')
             manifest_raw = manifest_stream.read(MAX_MANIFEST_BYTES + 1)
             if len(manifest_raw) > MAX_MANIFEST_BYTES:
-                raise RuntimeError('manifest.json vuot qua dung luong cho phep')
+                raise _CorruptBundleError('manifest.json vuot qua dung luong cho phep')
             manifest = json.loads(manifest_raw.decode('utf-8'))
+            if not isinstance(manifest, dict):
+                raise _CorruptBundleError('manifest.json phai la doi tuong JSON')
             declared = manifest.get('files')
             if not isinstance(declared, dict) or not declared:
-                raise RuntimeError('manifest.json thieu danh sach files hop le')
+                raise _CorruptBundleError('manifest.json thieu danh sach files hop le')
 
             allowed_names = {'manifest.json'}
             for rel_name in declared:
                 if not isinstance(rel_name, str):
-                    raise RuntimeError('Ten tep trong manifest.json khong hop le')
-                norm_rel = _normalize_tar_member_name(rel_name)
+                    raise _CorruptBundleError('Ten tep trong manifest.json khong hop le')
+                try:
+                    norm_rel = _normalize_tar_member_name(rel_name)
+                except RuntimeError as error:
+                    raise _CorruptBundleError(str(error)) from error
                 if norm_rel != rel_name or norm_rel == 'manifest.json':
-                    raise RuntimeError(f'Ten tep khong hop le trong manifest.json: {rel_name}')
+                    raise _CorruptBundleError(f'Ten tep khong hop le trong manifest.json: {rel_name}')
                 allowed_names.add(norm_rel)
 
             extra = sorted(set(file_members) - allowed_names)
             if extra:
-                raise RuntimeError(f'Goi chua tep khong khai bao trong manifest.json: {", ".join(extra[:5])}')
+                raise _CorruptBundleError(
+                    f'Goi chua tep khong khai bao trong manifest.json: {", ".join(extra[:5])}'
+                )
 
             total_written = 0
             for normalized, member in file_members.items():
                 pure = PurePosixPath(normalized)
                 target = tmp_dir / Path(*pure.parts)
-                _ensure_within(tmp_dir, target, f'tep giai nen {normalized}')
+                try:
+                    _ensure_within(tmp_dir, target, f'tep giai nen {normalized}')
+                except RuntimeError as error:
+                    raise _CorruptBundleError(str(error)) from error
                 target.parent.mkdir(parents=True, exist_ok=True)
                 extracted = archive.extractfile(member)
                 if extracted is None:
-                    raise RuntimeError(f'Khong doc duoc tep trong goi: {normalized}')
+                    raise _CorruptBundleError(f'Khong doc duoc tep trong goi: {normalized}')
                 with target.open('wb') as out:
                     while True:
                         chunk = extracted.read(CHUNK_BYTES)
@@ -305,12 +331,25 @@ def safe_extract_tar_gz(
                             break
                         total_written += len(chunk)
                         if total_written > max_extracted_bytes:
-                            raise RuntimeError('Dung luong giai nen vuot qua gioi han cho phep')
+                            raise _CorruptBundleError('Dung luong giai nen vuot qua gioi han cho phep')
                         out.write(chunk)
 
         if destination.exists():
             shutil.rmtree(destination)
         os.replace(tmp_dir, destination)
+    except _CorruptBundleError:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+        raise
+    except (
+        tarfile.TarError,
+        gzip.BadGzipFile,
+        zlib.error,
+        EOFError,
+        json.JSONDecodeError,
+        UnicodeDecodeError,
+    ) as error:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+        raise _CorruptBundleError(f'Goi model bi hong hoac khong dung dinh dang tar.gz: {error}') from error
     except Exception:
         shutil.rmtree(tmp_dir, ignore_errors=True)
         raise
@@ -397,6 +436,30 @@ def _is_pid_alive(pid: int) -> bool:
         return True
 
 
+def _parse_timestamp_value(raw_ts: object) -> float | None:
+    if raw_ts is None or isinstance(raw_ts, bool):
+        return None
+    if isinstance(raw_ts, (int, float)):
+        return float(raw_ts)
+    if isinstance(raw_ts, str):
+        text = raw_ts.strip()
+        if not text:
+            return None
+        try:
+            return float(text)
+        except ValueError:
+            pass
+        try:
+            iso_text = f'{text[:-1]}+00:00' if text.endswith(('Z', 'z')) else text
+            parsed_dt = datetime.fromisoformat(iso_text)
+            if parsed_dt.tzinfo is None:
+                parsed_dt = parsed_dt.replace(tzinfo=timezone.utc)
+            return parsed_dt.timestamp()
+        except ValueError:
+            return None
+    return None
+
+
 def _parse_lock_metadata(raw_text: str) -> tuple[int | None, float | None]:
     cleaned = raw_text.strip()
     if not cleaned:
@@ -404,14 +467,20 @@ def _parse_lock_metadata(raw_text: str) -> tuple[int | None, float | None]:
     if cleaned.startswith('{'):
         try:
             obj = json.loads(cleaned)
-            if isinstance(obj, dict):
-                raw_pid = obj.get('pid')
-                raw_ts = obj.get('started_at') or obj.get('timestamp')
-                pid_val = int(raw_pid) if raw_pid is not None and not isinstance(raw_pid, bool) else None
-                ts_val = float(raw_ts) if raw_ts is not None and not isinstance(raw_ts, bool) else None
-                return pid_val, ts_val
-        except (ValueError, TypeError, json.JSONDecodeError):
+        except json.JSONDecodeError:
             return None, None
+        if not isinstance(obj, dict):
+            return None, None
+        pid_val: int | None = None
+        raw_pid = obj.get('pid')
+        if raw_pid is not None and not isinstance(raw_pid, bool):
+            try:
+                pid_val = int(raw_pid)
+            except (ValueError, TypeError):
+                pid_val = None
+        raw_ts = obj.get('started_at') if obj.get('started_at') is not None else obj.get('timestamp')
+        ts_val = _parse_timestamp_value(raw_ts)
+        return pid_val, ts_val
 
     tokens = cleaned.replace(',', ' ').split()
     pid_out: int | None = None
@@ -430,10 +499,7 @@ def _parse_lock_metadata(raw_text: str) -> tuple[int | None, float | None]:
             except ValueError:
                 pass
         if ts_out is None and len(key_val) == 1 and pid_out is not None:
-            try:
-                ts_out = float(tok)
-            except ValueError:
-                pass
+            ts_out = _parse_timestamp_value(tok)
     return pid_out, ts_out
 
 
@@ -451,7 +517,9 @@ def _is_batch_running(
         return False
 
     pid, started_ts = _parse_lock_metadata(raw_text)
-    if pid is not None and not _is_pid_alive(pid):
+    if pid is not None:
+        if _is_pid_alive(pid):
+            return True
         print(f'[OTA] Phat hien tep khoa me dem mo coi (PID={pid} da ket thuc); tu dong xoa {batch_lock_file}.')
         batch_lock_file.unlink(missing_ok=True)
         return False
@@ -459,7 +527,8 @@ def _is_batch_running(
     ref_ts = started_ts if started_ts is not None else stat.st_mtime
     if max_age_seconds > 0 and (time.time() - ref_ts) > max_age_seconds:
         print(
-            f'[OTA] Tep khoa me dem qua han (> {max_age_seconds:.0f}s); coi la mo coi va xoa {batch_lock_file}.'
+            f'[OTA] Tep khoa me dem khong co PID va qua han (> {max_age_seconds:.0f}s); '
+            f'coi la mo coi va xoa {batch_lock_file}.'
         )
         batch_lock_file.unlink(missing_ok=True)
         return False
@@ -636,9 +705,48 @@ def _run_self_test(
             check=False,
         )
     except subprocess.TimeoutExpired as error:
-        raise RuntimeError(f'Self-test qua thoi gian ({timeout:.0f}s)') from error
+        raise _CorruptBundleError(f'Self-test qua thoi gian ({timeout:.0f}s)') from error
     if test_proc.returncode != 0:
-        raise RuntimeError(test_proc.stderr.strip() or test_proc.stdout.strip() or 'Self-test that bai')
+        raise _CorruptBundleError(test_proc.stderr.strip() or test_proc.stdout.strip() or 'Self-test that bai')
+
+
+def _record_sha_mismatch(sha_fail_marker: Path, expected_sha: str) -> int:
+    streak = 1
+    if sha_fail_marker.is_file():
+        try:
+            prev = json.loads(sha_fail_marker.read_text(encoding='utf-8'))
+            if isinstance(prev, dict) and str(prev.get('sha256', '')).strip().lower() == expected_sha:
+                streak = int(prev.get('count', 0)) + 1
+        except (OSError, ValueError, TypeError, json.JSONDecodeError):
+            streak = 1
+    try:
+        sha_fail_marker.parent.mkdir(parents=True, exist_ok=True)
+        _atomic_write_text(sha_fail_marker, json.dumps({'sha256': expected_sha, 'count': streak}))
+    except OSError:
+        pass
+    return streak
+
+
+def clear_failed_markers(models_dir: Path, version: str | None = None) -> list[Path]:
+    """Xoa tep cach ly .failed (va bo dem .sha_failures) de thu tai/ap dung lai thu cong."""
+    staging_dir = models_dir.resolve() / 'staging'
+    if not staging_dir.is_dir():
+        return []
+    removed: list[Path] = []
+    if version is not None:
+        clean_ver = validate_version(version)
+        candidates = [staging_dir / f'v{clean_ver}.failed']
+        sha_counters = [staging_dir / f'v{clean_ver}.sha_failures']
+    else:
+        candidates = sorted(staging_dir.glob('*.failed'))
+        sha_counters = sorted(staging_dir.glob('*.sha_failures'))
+    for path in candidates:
+        if path.is_file():
+            path.unlink(missing_ok=True)
+            removed.append(path)
+    for counter_path in sha_counters:
+        counter_path.unlink(missing_ok=True)
+    return removed
 
 
 def run_once(
@@ -705,15 +813,17 @@ def _run_once_locked(
     _ensure_within(releases_dir, new_release_dir, 'thu muc release')
     verified_marker = staging_dir / f'v{target_version}.verified'
     failed_marker = staging_dir / f'v{target_version}.failed'
+    sha_fail_marker = staging_dir / f'v{target_version}.sha_failures'
     _ensure_within(staging_dir, verified_marker, 'tep danh dau verified')
     _ensure_within(staging_dir, failed_marker, 'tep danh dau failed')
+    _ensure_within(staging_dir, sha_fail_marker, 'tep dem sai sha')
 
     if expected_sha and failed_marker.is_file():
         failed_sha = failed_marker.read_text(encoding='utf-8').strip().lower()
         if failed_sha == expected_sha:
             print(
                 f'[OTA] Bo qua ban v{target_version} (sha256={expected_sha[:12]}...) '
-                'vi da that bai khi khoi dong service o chu ky truoc.'
+                'vi da bi cach ly do loi xac dinh o chu ky truoc (chay --clear-failed neu muon thu lai).'
             )
             return 0
 
@@ -737,7 +847,17 @@ def _run_once_locked(
             client.download_bundle(str(latest['download_url']), bundle_path)
             actual_sha = sha256_file(bundle_path)
             if actual_sha != expected_sha:
-                raise RuntimeError(f'Sai SHA-256 goi tai ve: {actual_sha} != {expected_sha}')
+                streak = _record_sha_mismatch(sha_fail_marker, expected_sha)
+                if streak >= MAX_CONSECUTIVE_SHA_MISMATCHES:
+                    sha_fail_marker.unlink(missing_ok=True)
+                    raise _CorruptBundleError(
+                        f'Sai SHA-256 goi tai ve ({streak} lan lien tiep): {actual_sha} != {expected_sha}'
+                    )
+                raise RuntimeError(
+                    f'Sai SHA-256 goi tai ve (lan {streak}/{MAX_CONSECUTIVE_SHA_MISMATCHES}): '
+                    f'{actual_sha} != {expected_sha}'
+                )
+            sha_fail_marker.unlink(missing_ok=True)
 
             client.report(state='verifying', current_version=current_version, target_version=target_version)
             safe_extract_tar_gz(bundle_path, new_release_dir)
@@ -749,9 +869,12 @@ def _run_once_locked(
             shutil.rmtree(new_release_dir, ignore_errors=True)
             bundle_path.unlink(missing_ok=True)
             verified_marker.unlink(missing_ok=True)
-            if expected_sha and not _is_transient_download_error(error):
-                staging_dir.mkdir(parents=True, exist_ok=True)
-                _atomic_write_text(failed_marker, expected_sha)
+            if expected_sha and isinstance(error, _CorruptBundleError):
+                try:
+                    staging_dir.mkdir(parents=True, exist_ok=True)
+                    _atomic_write_text(failed_marker, expected_sha)
+                except OSError:
+                    pass
             print(f'[OTA] Loi tai/kiem tra v{target_version}: {error}', file=sys.stderr)
             client.report(
                 state='failed',
@@ -863,7 +986,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         '--batch-lock-max-age',
         type=float,
         default=float(os.environ.get('OTA_BATCH_LOCK_MAX_AGE_SECONDS', str(DEFAULT_BATCH_LOCK_MAX_AGE_SECONDS))),
-        help='Thoi gian toi da (giay) giu tep khoa me dem truoc khi coi la mo coi (mac dinh 14400s = 4 gio)',
+        help='Thoi gian toi da (giay) giu tep khoa khong co PID truoc khi coi la mo coi (mac dinh 14400s = 4 gio)',
+    )
+    parser.add_argument(
+        '--clear-failed',
+        action='store_true',
+        help='Xoa cac tep cach ly staging/*.failed de thu tai/ap dung lai thu cong',
     )
     parser.add_argument('--no-systemd', action='store_true', help='Bo qua systemctl (dung khi test tren PC)')
     parser.add_argument('--health-wait', type=float, default=10.0)
@@ -875,6 +1003,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
+    if args.clear_failed:
+        removed = clear_failed_markers(args.models_dir)
+        print(f'[OTA] Da xoa {len(removed)} tep cach ly (.failed) trong {args.models_dir / "staging"}.')
+        if not args.once:
+            return 0
+
     if not args.api_key:
         print('Thieu API key (truyen --api-key hoac bien OTA_MACHINE_API_KEY).', file=sys.stderr)
         return 2

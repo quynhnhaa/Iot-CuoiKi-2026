@@ -425,14 +425,14 @@ export const api = {
     return requestForm<Target>('/targets/with-images', form)
   },
 
-  listTrainingJobs: (params?: { limit?: number; offset?: number; before_id?: number }) => {
+  listTrainingJobs: (params?: { limit?: number; before_id?: number }) => {
     const query = new URLSearchParams()
     if (params?.limit !== undefined) query.set('limit', String(params.limit))
     if (params?.before_id !== undefined) query.set('before_id', String(params.before_id))
-    else if (params?.offset !== undefined) query.set('offset', String(params.offset))
     const suffix = query.toString()
     return request<TrainingJob[]>(`/training-jobs${suffix ? `?${suffix}` : ''}`)
   },
+  getTrainingJob: (id: number) => request<TrainingJob>(`/training-jobs/${id}`),
   createTrainingJob: (payload: { target_version: string; note?: string | null }) =>
     request<TrainingJob>('/training-jobs', { method: 'POST', body: JSON.stringify(payload) }),
   cancelTrainingJob: (id: number) =>

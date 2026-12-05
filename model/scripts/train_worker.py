@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Callable
+from contextlib import contextmanager
 import http.client
 import json
 import os
@@ -29,6 +30,7 @@ import signal
 import stat
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -51,9 +53,11 @@ MAX_EXTRACTED_DATASET_BYTES = 4 * 1024 * 1024 * 1024
 # Co the doi qua --train-timeout hoac TRAIN_TIMEOUT_SECONDS (0 = khong gioi han).
 DEFAULT_TRAIN_TIMEOUT_SECONDS = 12 * 3600
 DEFAULT_CANCEL_POLL_SECONDS = 5.0
+DEFAULT_HEARTBEAT_SECONDS = 20.0
 DEFAULT_KILL_GRACE_SECONDS = 3.0
 DEFAULT_KEEP_FAILED_JOBS = 3
 LOG_TAIL_MAX_BYTES = 64 * 1024
+FAILED_JOB_MARKER = '.failed_done'
 
 
 class _JobCancelledError(Exception):
@@ -237,11 +241,14 @@ class TrainingWorkerClient:
             conn.close()
 
     def get_job_status(self, status_url: str) -> str | None:
-        """Kiem tra trang thai job tren server; tra None neu mang tam thoi gian doan de khong cat nham."""
+        """Kiem tra trang thai job tren server (an toan da luong cho ca thread heartbeat nen)."""
         url = _resolve_same_origin_url(self.server_url, status_url)
         req = urllib.request.Request(url, headers={'X-API-Key': self.api_key}, method='GET')
+        opener = urllib.request.build_opener(
+            _SameOriginRedirectHandler(self._parsed_server.scheme, self._parsed_server.netloc)
+        )
         try:
-            with self._opener.open(req, timeout=min(self.timeout, 10.0)) as resp:
+            with opener.open(req, timeout=min(self.timeout, 10.0)) as resp:
                 payload = json.loads(resp.read(64 * 1024).decode('utf-8'))
                 raw_status = payload.get('status') if isinstance(payload, dict) else None
                 return str(raw_status).strip().lower() if raw_status else None
@@ -450,17 +457,64 @@ def _read_log_tail(path: Path, max_bytes: int = LOG_TAIL_MAX_BYTES) -> str:
         return ''
 
 
+@contextmanager
+def _job_heartbeat(
+    ping_fn: Callable[[], object] | None,
+    interval_seconds: float = DEFAULT_HEARTBEAT_SECONDS,
+):
+    """Duy tri nhip tim /status tren luong nen khi tai dataset, dong goi va upload goi .tar.gz lon."""
+    if ping_fn is None or interval_seconds is None or interval_seconds <= 0:
+        yield
+        return
+
+    stop_event = threading.Event()
+
+    def _heartbeat_loop() -> None:
+        while not stop_event.wait(interval_seconds):
+            try:
+                ping_fn()
+            except Exception:  # noqa: BLE001
+                pass
+
+    thread = threading.Thread(target=_heartbeat_loop, name='train-worker-heartbeat', daemon=True)
+    thread.start()
+    try:
+        yield
+    finally:
+        stop_event.set()
+        thread.join(timeout=2.0)
+
+
+def _mark_job_failed_done(job_dir: Path) -> None:
+    """Ghi tep danh dau job da ket thuc loi de prune khong xoa nham thu muc cua worker GPU khac dang chay."""
+    if not job_dir.is_dir():
+        return
+    try:
+        (job_dir / FAILED_JOB_MARKER).write_text(f'{time.time():.6f}\n', encoding='utf-8')
+    except OSError:
+        pass
+
+
 def prune_failed_job_dirs(work_root: Path, keep_failed: int) -> None:
-    """Chi giu lai toi da `keep_failed` thu muc job loi gan nhat de khong lam day o cung may GPU."""
+    """Chi giu lai toi da `keep_failed` thu muc job DA KET THUC LOI (co `.failed_done`), bo qua job dang chay."""
     if not work_root.is_dir():
         return
     limit = max(int(keep_failed), 0)
-    dirs = sorted(
-        [p for p in work_root.iterdir() if p.is_dir() and p.name.startswith('job_')],
-        key=lambda p: p.stat().st_mtime,
-        reverse=True,
-    )
-    for stale_dir in dirs[limit:]:
+    finished_failed: list[tuple[float, Path]] = []
+    for candidate in work_root.iterdir():
+        if not (candidate.is_dir() and candidate.name.startswith('job_')):
+            continue
+        marker = candidate / FAILED_JOB_MARKER
+        if not marker.is_file():
+            continue
+        try:
+            marker_mtime = marker.stat().st_mtime
+        except OSError:
+            continue
+        finished_failed.append((marker_mtime, candidate))
+
+    finished_failed.sort(key=lambda item: item[0], reverse=True)
+    for _mtime, stale_dir in finished_failed[limit:]:
         shutil.rmtree(stale_dir, ignore_errors=True)
 
 
@@ -548,6 +602,7 @@ def process_one_job(
     allow_missing_smoke_tests: bool = False,
     train_timeout_seconds: float | None = DEFAULT_TRAIN_TIMEOUT_SECONDS,
     cancel_poll_seconds: float = DEFAULT_CANCEL_POLL_SECONDS,
+    heartbeat_seconds: float = DEFAULT_HEARTBEAT_SECONDS,
     keep_failed_jobs: int = DEFAULT_KEEP_FAILED_JOBS,
 ) -> bool:
     job = client.claim_next()
@@ -583,18 +638,23 @@ def process_one_job(
 
     status_url = str(job.get('status_url') or '').strip()
     get_status_fn = getattr(client, 'get_job_status', None)
+    has_status_channel = bool(status_url and callable(get_status_fn))
 
     def _server_job_status() -> str | None:
-        if not status_url or not callable(get_status_fn):
+        if not has_status_channel:
             return None
         return get_status_fn(status_url)
 
     def _is_cancelled_on_server() -> bool:
         return _server_job_status() == 'cancelled'
 
+    heartbeat_fn = _server_job_status if has_status_channel else None
+    (job_dir / FAILED_JOB_MARKER).unlink(missing_ok=True)
+
     try:
-        client.download_dataset(str(job['dataset_url']), dataset_zip)
-        _safe_extract_zip(dataset_zip, dataset_dir)
+        with _job_heartbeat(heartbeat_fn, heartbeat_seconds):
+            client.download_dataset(str(job['dataset_url']), dataset_zip)
+            _safe_extract_zip(dataset_zip, dataset_dir)
         manifest = json.loads((dataset_dir / 'dataset_manifest.json').read_text(encoding='utf-8'))
         image_count = len(manifest.get('images', []))
         print(f'[WORKER] Da tai {image_count} anh mau vao {dataset_dir}')
@@ -630,7 +690,7 @@ def process_one_job(
                 env=env,
                 log_dir=job_dir,
                 timeout=effective_timeout,
-                should_cancel=_is_cancelled_on_server if (status_url and callable(get_status_fn)) else None,
+                should_cancel=_is_cancelled_on_server if has_status_channel else None,
                 cancel_poll_seconds=cancel_poll_seconds,
             )
             if returncode != 0:
@@ -682,18 +742,21 @@ def process_one_job(
         if _is_cancelled_on_server():
             raise _JobCancelledError('Quan tri vien da huy yeu cau train tren Web')
 
-        info = package_bundle(
-            version=version,
-            files=files,
-            output_path=bundle_path,
-            targets=bundle_targets,
-            notes=job.get('note') or log_text,
-            bundle_kind=bundle_kind,
-            evaluation=evaluation_data,
-            smoke_tests=smoke_tests_data if not demo else None,
-        )
-        print(f'[WORKER] Da dong goi {bundle_path} ({info["size_bytes"]} bytes, sha256={info["sha256"][:12]}...)')
-        client.complete_job(str(job['complete_url']), bundle_path, log_text)
+        with _job_heartbeat(heartbeat_fn, heartbeat_seconds):
+            info = package_bundle(
+                version=version,
+                files=files,
+                output_path=bundle_path,
+                targets=bundle_targets,
+                notes=job.get('note') or log_text,
+                bundle_kind=bundle_kind,
+                evaluation=evaluation_data,
+                smoke_tests=smoke_tests_data if not demo else None,
+            )
+            print(
+                f'[WORKER] Da dong goi {bundle_path} ({info["size_bytes"]} bytes, sha256={info["sha256"][:12]}...)'
+            )
+            client.complete_job(str(job['complete_url']), bundle_path, log_text)
         shutil.rmtree(job_dir, ignore_errors=True)
         print(f'[WORKER] Da gui goi v{version} ve Web Server thanh cong!')
         return True
@@ -712,11 +775,13 @@ def process_one_job(
             print(f'[WORKER] Job #{job_id} da bi huy tren server trong luc xu ly; bo qua bao loi.')
             return True
         if srv_status == 'failed':
+            _mark_job_failed_done(job_dir)
             prune_failed_job_dirs(work_root, keep_failed_jobs)
             print(f'[WORKER] Job #{job_id} da o trang thai FAILED tren server.', file=sys.stderr)
             return True
         print(f'[WORKER] Job #{job_id} that bai: {error}', file=sys.stderr)
         client.fail_job(str(job['fail_url']), str(error))
+        _mark_job_failed_done(job_dir)
         prune_failed_job_dirs(work_root, keep_failed_jobs)
         return True
 
@@ -754,6 +819,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help='Chu ky (giay) kiem tra lenh huy tu Web Server khi dang train (mac dinh 5s)',
     )
     parser.add_argument(
+        '--heartbeat-seconds',
+        type=float,
+        default=float(os.environ.get('TRAIN_HEARTBEAT_SECONDS', str(DEFAULT_HEARTBEAT_SECONDS))),
+        help='Chu ky (giay) gui nhip tim /status trong luc tai dataset, dong goi va upload goi lon (mac dinh 20s)',
+    )
+    parser.add_argument(
         '--keep-failed-jobs',
         type=int,
         default=int(os.environ.get('TRAIN_KEEP_FAILED_JOBS', str(DEFAULT_KEEP_FAILED_JOBS))),
@@ -780,6 +851,7 @@ def main(argv: list[str] | None = None) -> int:
             allow_missing_smoke_tests=args.allow_missing_smoke_tests,
             train_timeout_seconds=args.train_timeout,
             cancel_poll_seconds=args.cancel_poll_seconds,
+            heartbeat_seconds=args.heartbeat_seconds,
             keep_failed_jobs=args.keep_failed_jobs,
         )
         return 0
@@ -795,6 +867,7 @@ def main(argv: list[str] | None = None) -> int:
                 allow_missing_smoke_tests=args.allow_missing_smoke_tests,
                 train_timeout_seconds=args.train_timeout,
                 cancel_poll_seconds=args.cancel_poll_seconds,
+                heartbeat_seconds=args.heartbeat_seconds,
                 keep_failed_jobs=args.keep_failed_jobs,
             )
             if worked:

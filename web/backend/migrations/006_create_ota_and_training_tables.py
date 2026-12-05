@@ -14,8 +14,8 @@ from sqlalchemy import text  # noqa: E402
 from app.db import engine  # noqa: E402
 
 
-def main() -> int:
-    with engine.begin() as connection:
+def run_migration(target_engine=engine) -> None:
+    with target_engine.begin() as connection:
         connection.execute(text('''
             CREATE TABLE IF NOT EXISTS model_releases (
                 id INTEGER PRIMARY KEY,
@@ -56,9 +56,24 @@ def main() -> int:
                 log TEXT,
                 created_at DATETIME NOT NULL,
                 started_at DATETIME,
+                last_seen_at DATETIME,
                 finished_at DATETIME
             )
         '''))
+        if target_engine.dialect.name == 'sqlite':
+            job_columns = {row[1] for row in connection.execute(text('PRAGMA table_info(training_jobs)'))}
+            ts_type = 'DATETIME'
+        else:
+            job_columns = {
+                row[0]
+                for row in connection.execute(
+                    text("SELECT column_name FROM information_schema.columns WHERE table_name = 'training_jobs'")
+                )
+            }
+            ts_type = 'TIMESTAMP'
+        if 'last_seen_at' not in job_columns:
+            connection.execute(text(f'ALTER TABLE training_jobs ADD COLUMN last_seen_at {ts_type}'))
+
         connection.execute(text('''
             CREATE UNIQUE INDEX IF NOT EXISTS uq_model_releases_single_published
             ON model_releases (status)
@@ -69,6 +84,10 @@ def main() -> int:
             ON training_jobs (target_version)
             WHERE status IN ('pending', 'running')
         '''))
+
+
+def main() -> int:
+    run_migration(engine)
     print('Xong: da co cac bang model_releases, device_ota_status, training_jobs.')
     return 0
 

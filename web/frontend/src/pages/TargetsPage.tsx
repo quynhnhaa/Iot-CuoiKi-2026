@@ -26,7 +26,7 @@ function formatTime(iso: string | null): string {
 }
 
 const STALE_PENDING_MINUTES = 5
-const STALE_RUNNING_MINUTES = 3
+const STALE_RUNNING_MINUTES = 5
 const JOB_PAGE_SIZE = 50
 
 function isStalePending(job: TrainingJob): boolean {
@@ -48,6 +48,7 @@ export function TargetsPage() {
   const [jobs, setJobs] = useState<TrainingJob[]>([])
   const [hasMoreJobs, setHasMoreJobs] = useState(false)
   const [loadingMoreJobs, setLoadingMoreJobs] = useState(false)
+  const [expandedLogs, setExpandedLogs] = useState<Record<number, string>>({})
   const [form, setForm] = useState(EMPTY_FORM)
   const [images, setImages] = useState<File[]>([])
   const [trainVersion, setTrainVersion] = useState('')
@@ -163,6 +164,15 @@ export function TargetsPage() {
       setError((err as Error).message)
     } finally {
       setBusy(false)
+    }
+  }
+
+  async function expandJobLog(jobId: number) {
+    try {
+      const detail = await api.getTrainingJob(jobId)
+      setExpandedLogs((prev) => ({ ...prev, [jobId]: detail.log ?? '' }))
+    } catch (err) {
+      setError((err as Error).message)
     }
   }
 
@@ -367,7 +377,21 @@ export function TargetsPage() {
                             {isStaleRunning(job) ? 'Mất tín hiệu GPU' : look.label}
                           </Badge>
                         </td>
-                        <td className="cell-reason">{job.log ?? job.note ?? '—'}</td>
+                        <td className="cell-reason">
+                          {expandedLogs[job.id] ?? job.log ?? job.note ?? '—'}
+                          {job.log?.startsWith('…') && !(job.id in expandedLogs) && (
+                            <>
+                              {' '}
+                              <button
+                                type="button"
+                                className="btn secondary sm"
+                                onClick={() => void expandJobLog(job.id)}
+                              >
+                                Xem đầy đủ
+                              </button>
+                            </>
+                          )}
+                        </td>
                         <td className="nums">{formatTime(job.created_at)}</td>
                         <td className="nums">{formatTime(job.finished_at)}</td>
                         <td>

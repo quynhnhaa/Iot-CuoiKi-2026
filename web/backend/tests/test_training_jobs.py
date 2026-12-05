@@ -240,33 +240,134 @@ def test_training_job_prevents_duplicate_active_version_and_supports_admin_cance
     # Sau khi job cu da cancelled, admin co the tao lai job moi cho cung phien ban 2.1.0
     job2 = client.post('/api/training-jobs', headers=admin_hdrs, json={'target_version': '2.1.0'})
     assert job2.status_code == 201
-    job2_id = job2.json()['id']
 
-    # Phan trang danh sach training-jobs (limit / offset / before_id) giong model-releases
-    page1 = client.get('/api/training-jobs?limit=1&offset=0', headers=admin_hdrs).json()
-    page2 = client.get('/api/training-jobs?limit=1&offset=1', headers=admin_hdrs).json()
-    cursor_page2 = client.get(f'/api/training-jobs?limit=1&before_id={job2_id}', headers=admin_hdrs).json()
-    assert [j['id'] for j in page1] == [job2_id]
-    assert [j['id'] for j in page2] == [job1_id]
-    assert [j['id'] for j in cursor_page2] == [job1_id]
 
-    # Dam bao CSDL SQLite cu chua co cot last_seen_at duoc tu dong ALTER TABLE an toan khi khoi dong
+def test_training_job_status_heartbeat_cursor_pagination_and_log_preview(client, tmp_path, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    import inspect as py_inspect
+
+    from app.api import training_jobs as tj_api
+    from app.config import get_settings
+    from app.models import TrainingJob
+
+    # list_training_jobs chi dung 1 co che phan trang con tro (limit + before_id), khong nhan ca offset gay nham lan
+    sig_params = set(py_inspect.signature(tj_api.list_training_jobs).parameters)
+    assert 'before_id' in sig_params
+    assert 'offset' not in sig_params
+
+    settings = get_settings()
+    monkeypatch.setattr(settings, 'target_images_dir', tmp_path / 'target-images')
+    monkeypatch.setattr(settings, 'model_releases_dir', tmp_path / 'releases')
+
+    admin_hdrs = auth_headers(client, 'train-admin-hb', 'admin')
+    _, trainer_key = make_user(client, 'gpu-worker-hb', 'trainer')
+    worker_hdrs = {'X-API-Key': trainer_key}
+
+    assert (
+        client.post(
+            '/api/targets/with-images',
+            headers=admin_hdrs,
+            data={'code': 'MC-HB', 'name': 'Viên HB'},
+            files=[
+                ('images', ('a.png', FAKE_PNG, 'image/png')),
+                ('images', ('b.png', FAKE_PNG, 'image/png')),
+            ],
+        ).status_code
+        == 201
+    )
+
+    j1 = client.post('/api/training-jobs', headers=admin_hdrs, json={'target_version': '3.0.1'}).json()
+    claimed = client.post('/api/training-jobs/claim', headers=worker_hdrs).json()
+    assert claimed['id'] == j1['id']
+
+    # Gia lap last_seen_at cu (cach day 10 phut) -> worker goi GET /status PHAI cap nhat last_seen_at moi hon!
+    old_seen = datetime.now(timezone.utc) - timedelta(minutes=10)
+    with client.session_factory() as session:
+        row = session.get(TrainingJob, j1['id'])
+        assert row is not None
+        row.last_seen_at = old_seen
+        session.commit()
+
+    hb_res = client.get(claimed['status_url'], headers=worker_hdrs)
+    assert hb_res.status_code == 200
+    assert hb_res.json() == {'id': j1['id'], 'status': 'running'}
+
+    after_hb = client.get(f'/api/training-jobs/{j1["id"]}', headers=admin_hdrs)
+    assert after_hb.status_code == 200
+    updated_seen = datetime.fromisoformat(after_hb.json()['last_seen_at'].replace('Z', '+00:00'))
+    assert updated_seen > old_seen + timedelta(minutes=5)
+
+    # Bao loi voi log dai -> danh sach GET /api/training-jobs chi tra preview ngan (giu phan duoi),
+    # con GET /api/training-jobs/{id} tra day du log de xem chi tiet!
+    full_log = ('Epoch progress line\n' * 120) + 'RuntimeError: CUDA_OOM_FINAL_LINE'
+    assert client.post(claimed['fail_url'], headers=worker_hdrs, json={'log': full_log}).status_code == 200
+
+    j2 = client.post('/api/training-jobs', headers=admin_hdrs, json={'target_version': '3.0.2'}).json()
+    j3 = client.post('/api/training-jobs', headers=admin_hdrs, json={'target_version': '3.0.3'}).json()
+
+    page1 = client.get('/api/training-jobs?limit=2', headers=admin_hdrs).json()
+    assert [item['id'] for item in page1] == [j3['id'], j2['id']]
+
+    # Tao them job moi j4 chen giua khi admin dang phan trang -> before_id van tra dung j1 khong bi lap j2!
+    j4 = client.post('/api/training-jobs', headers=admin_hdrs, json={'target_version': '3.0.4'}).json()
+    assert j4['id'] > j3['id']
+
+    page2 = client.get(f'/api/training-jobs?limit=2&before_id={page1[-1]["id"]}', headers=admin_hdrs).json()
+    assert [item['id'] for item in page2] == [j1['id']]
+    assert len(page2[0]['log']) < len(full_log)
+    assert page2[0]['log'].endswith('RuntimeError: CUDA_OOM_FINAL_LINE')
+
+    detail = client.get(f'/api/training-jobs/{j1["id"]}', headers=admin_hdrs).json()
+    assert detail['log'] == full_log
+
+
+def test_migration_006_creates_and_upgrades_last_seen_at_without_lifespan_alter(tmp_path):
+    import importlib.util
+    from pathlib import Path
+
     from sqlalchemy import create_engine, inspect, text
 
-    from app.main import ensure_schema_upgrades
+    import app.main as main_mod
 
-    legacy_db_path = tmp_path / 'legacy.db'
-    legacy_engine = create_engine(f'sqlite:///{legacy_db_path}')
+    # Khong chay ALTER TABLE trong lifespan cua FastAPI (tranh race condition khi chay nhieu worker uvicorn)
+    assert not hasattr(main_mod, 'ensure_schema_upgrades')
+
+    mig_path = (
+        Path(__file__).resolve().parents[1]
+        / 'migrations'
+        / '006_create_ota_and_training_tables.py'
+    )
+    spec = importlib.util.spec_from_file_location('mig_006_mod', mig_path)
+    assert spec and spec.loader
+    mig_mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mig_mod)
+
+    # 1. CSDL moi tinh chua co bang training_jobs -> migration 006 tao day du cot last_seen_at
+    fresh_engine = create_engine(f'sqlite:///{tmp_path / "fresh_006.db"}')
+    try:
+        with fresh_engine.begin() as conn:
+            conn.execute(text('CREATE TABLE users (id INTEGER PRIMARY KEY, username VARCHAR(64))'))
+        mig_mod.run_migration(fresh_engine)
+        cols_fresh = {c['name'] for c in inspect(fresh_engine).get_columns('training_jobs')}
+        assert 'last_seen_at' in cols_fresh
+    finally:
+        fresh_engine.dispose()
+
+    # 2. CSDL da tao bang training_jobs tu ban nhap truoc (thieu last_seen_at) -> migration 006 bo sung idempotent
+    legacy_engine = create_engine(f'sqlite:///{tmp_path / "legacy_006.db"}')
     try:
         with legacy_engine.begin() as conn:
+            conn.execute(text('CREATE TABLE users (id INTEGER PRIMARY KEY, username VARCHAR(64))'))
             conn.execute(
                 text(
-                    'CREATE TABLE training_jobs (id INTEGER PRIMARY KEY, target_version VARCHAR(64), status VARCHAR(16))'
+                    'CREATE TABLE training_jobs ('
+                    'id INTEGER PRIMARY KEY, target_version VARCHAR(64) NOT NULL, '
+                    'status VARCHAR(16) NOT NULL DEFAULT \'pending\', created_at DATETIME NOT NULL)'
                 )
             )
-        ensure_schema_upgrades(legacy_engine)
-        ensure_schema_upgrades(legacy_engine)  # Idempotent khi chay nhieu lan
-        upgraded_cols = {c['name'] for c in inspect(legacy_engine).get_columns('training_jobs')}
-        assert 'last_seen_at' in upgraded_cols
+        mig_mod.run_migration(legacy_engine)
+        mig_mod.run_migration(legacy_engine)
+        cols_legacy = {c['name'] for c in inspect(legacy_engine).get_columns('training_jobs')}
+        assert 'last_seen_at' in cols_legacy
     finally:
         legacy_engine.dispose()

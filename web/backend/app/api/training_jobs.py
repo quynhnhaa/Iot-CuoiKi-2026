@@ -41,6 +41,7 @@ from app.schemas.training_job import (
 )
 
 router = APIRouter(prefix='/training-jobs', tags=['training-jobs'])
+LIST_LOG_PREVIEW_CHARS = 240
 
 
 def _as_utc(value: datetime | None) -> datetime | None:
@@ -49,16 +50,19 @@ def _as_utc(value: datetime | None) -> datetime | None:
     return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value
 
 
-def _to_job_read(job: TrainingJob) -> TrainingJobRead:
+def _to_job_read(job: TrainingJob, *, truncate_log: bool = False) -> TrainingJobRead:
     created = _as_utc(job.created_at)
     assert created is not None
+    log_val = job.log
+    if truncate_log and log_val and len(log_val) > LIST_LOG_PREVIEW_CHARS:
+        log_val = f'…{log_val[-LIST_LOG_PREVIEW_CHARS:]}'
     return TrainingJobRead(
         id=job.id,
         target_version=job.target_version,
         status=TrainingJobStatus(job.status),
         note=job.note,
         release_id=job.release_id,
-        log=job.log,
+        log=log_val,
         created_at=created,
         started_at=_as_utc(job.started_at),
         last_seen_at=_as_utc(job.last_seen_at),
@@ -100,18 +104,27 @@ def _required_job_target_labels(session: Session, job: TrainingJob) -> list[str]
 @router.get('', response_model=list[TrainingJobRead], dependencies=[Depends(require_admin)])
 def list_training_jobs(
     limit: int = Query(default=50, ge=1, le=200),
-    offset: int = Query(default=0, ge=0),
     before_id: int | None = Query(default=None, ge=1),
     session: Session = Depends(get_session),
 ) -> list[TrainingJobRead]:
+    """Liet ke lich su job theo con tro `before_id` (giam dan theo id) va chi tra phan duoi ngan cua `log`."""
     stmt = select(TrainingJob)
     if before_id is not None:
         stmt = stmt.where(TrainingJob.id < before_id)
-    stmt = stmt.order_by(TrainingJob.id.desc())
-    if before_id is None and offset:
-        stmt = stmt.offset(offset)
-    rows = session.scalars(stmt.limit(limit)).all()
-    return [_to_job_read(row) for row in rows]
+    rows = session.scalars(stmt.order_by(TrainingJob.id.desc()).limit(limit)).all()
+    return [_to_job_read(row, truncate_log=True) for row in rows]
+
+
+@router.get('/{job_id}', response_model=TrainingJobRead, dependencies=[Depends(require_admin)])
+def get_training_job(
+    job_id: int,
+    session: Session = Depends(get_session),
+) -> TrainingJobRead:
+    """Xem chi tiet 1 yeu cau train kem toan bo noi dung `log`."""
+    job = session.get(TrainingJob, job_id)
+    if job is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, 'Không tìm thấy yêu cầu train')
+    return _to_job_read(job, truncate_log=False)
 
 
 @router.post('', response_model=TrainingJobRead, status_code=status.HTTP_201_CREATED)
