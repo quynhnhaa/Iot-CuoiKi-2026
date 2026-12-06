@@ -1,6 +1,7 @@
 from app.models.base import Base
 from app.models.batch import Batch, BatchStatus
 from app.models.model_release import DeviceOtaState, DeviceOtaStatus, ModelRelease, ReleaseStatus
+from app.models.notification import Notification, NotificationLevel, NotificationRead
 from app.models.pill_event import PillEvent
 from app.models.target import Target
 from app.models.target_image import TargetImage
@@ -16,6 +17,9 @@ __all__ = [
     'DeviceOtaStatus',
     'ModelRelease',
     'ReleaseStatus',
+    'Notification',
+    'NotificationLevel',
+    'NotificationRead',
     'PillEvent',
     'TrayResult',
     'Target',

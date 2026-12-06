@@ -169,3 +169,142 @@ def update(name, cfg, values):
     """Cập nhật một số khoá của cfg (dict đang dùng) rồi ghi cả file."""
     cfg.update(values)
     save(name, cfg)
+
+
+# ======================= KIỂM TRA GIÁ TRỊ (API cấu hình cho web quản lý) =======================
+# Web quản lý (web/) cho admin sửa hardware.json và process.json từ xa qua GET / PUT /api/config.
+# Mô tả từng ô nhập nằm ở đây, cạnh giá trị mặc định: web chỉ vẽ lại form theo mô tả này, nên
+# giới hạn chỉ có MỘT bản. Khác với form trên Pi (tự kéo giá trị về trong giới hạn), API TỪ CHỐI
+# giá trị sai: người ở xa không nhìn thấy máy, sửa âm thầm thành số khác là nguy hiểm.
+
+GPIO_MIN, GPIO_MAX = 2, 27          # chân BCM dùng được trên header 40 chân (0, 1 dành cho EEPROM HAT)
+
+
+def field(key, label, kind, lo=None, hi=None, step=None, unit="", group="", nullable=False, hint=""):
+    """kind: "int" | "float" | "bool" | "pins" (4 chân GPIO cho mỗi động cơ bước)."""
+    return {"key": key, "label": label, "kind": kind, "min": lo, "max": hi, "step": step,
+            "unit": unit, "group": group, "nullable": nullable, "hint": hint}
+
+
+HARDWARE_FIELDS = [
+    field("stepper_pins", "Chân GPIO động cơ bước", "pins", GPIO_MIN, GPIO_MAX, group="Động cơ bước",
+          hint="Số BCM nối IN1–IN4 của từng ULN2003. Không chân nào được trùng nhau hoặc trùng chân servo."),
+    field("steps_per_rev", "Số bước mỗi vòng", "int", 1, 100000, 1, "bước", "Động cơ bước",
+          hint="28BYJ-48 chạy half-step là 4096."),
+    field("min_step_delay", "Nghỉ ngắn nhất giữa 2 bước", "float", 0.0002, 0.05, 0.0001, "s", "Động cơ bước",
+          hint="Nhỏ hơn thì động cơ dễ trượt bước."),
+    field("default_rpm", "Tốc độ khi khởi động", "float", 1, 30, 0.5, "vòng/phút", "Động cơ bước"),
+    field("max_rpm", "Tốc độ tối đa", "float", 1, 30, 0.5, "vòng/phút", "Động cơ bước",
+          hint="Động cơ rung mà không quay thì giảm."),
+    field("default_swing", "Biên độ lắc khi chạy tay", "float", 5, 3600, 1, "°", "Động cơ bước"),
+    field("stepper_hold", "Giữ điện cuộn dây khi dừng", "bool", group="Động cơ bước",
+          hint="Giữ lực nhưng động cơ nóng."),
+    field("servo_pin", "Chân GPIO servo", "int", GPIO_MIN, GPIO_MAX, 1, "", "Servo",
+          hint="GPIO18 dùng được PWM phần cứng (servo không rung)."),
+    field("servo_min_pulse", "Xung ứng với 0°", "float", 0.0003, 0.0015, 0.00005, "s", "Servo"),
+    field("servo_max_pulse", "Xung ứng với 180°", "float", 0.0015, 0.003, 0.00005, "s", "Servo",
+          hint="Servo kêu rè ở biên thì thu hẹp hai xung lại."),
+    field("servo_start_angle", "Góc khi khởi động", "float", 0, 180, 1, "°", "Servo"),
+    field("servo_speed", "Tốc độ servo", "float", 1, 720, 1, "°/s", "Servo"),
+    field("servo_release_after", "Ngắt xung sau khi đứng yên", "float", 0, 60, 0.1, "s", "Servo", nullable=True,
+          hint="Chống rung. Để trống = luôn giữ lực."),
+    field("loop_dt", "Chu kỳ cập nhật servo", "float", 0.005, 0.2, 0.005, "s", "Hệ thống"),
+    field("watchdog_timeout", "Mất kết nối web bao lâu thì dừng động cơ", "float", 1, 3600, 1, "s", "Hệ thống",
+          nullable=True, hint="Để trống = chạy tiếp."),
+    field("port", "Cổng web của Pi", "int", 1024, 65535, 1, "", "Hệ thống",
+          hint="Đổi cổng thì phải sửa WEB_MACHINE_URL trên máy chạy web."),
+]
+
+
+def _number(spec, raw):
+    """Trả về (giá trị, None) hoặc (None, lý do)."""
+    # bool là lớp con của int trong Python: true/false không phải một con số ở đây.
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        return None, "phải là một con số"
+    if raw != raw or raw in (float("inf"), float("-inf")):
+        return None, "phải là một con số"
+    if spec["kind"] == "int":
+        if float(raw) != int(raw):
+            return None, "phải là số nguyên"
+        raw = int(raw)
+    lo, hi = spec["min"], spec["max"]
+    if (lo is not None and raw < lo) or (hi is not None and raw > hi):
+        return None, f"phải từ {lo} đến {hi}"
+    return raw, None
+
+
+def _pins(spec, raw):
+    if not isinstance(raw, dict) or set(raw) != {"1", "2"}:
+        return None, 'cần đủ 4 chân cho động cơ "1" và động cơ "2"'
+    out = {}
+    for motor in ("1", "2"):
+        pins = raw[motor]
+        if not isinstance(pins, (list, tuple)) or len(pins) != 4:
+            return None, f"động cơ {motor} cần đúng 4 chân (IN1–IN4)"
+        clean = []
+        for pin in pins:
+            value, error = _number({"kind": "int", "min": spec["min"], "max": spec["max"]}, pin)
+            if error:
+                return None, f"động cơ {motor}: mỗi chân {error}"
+            clean.append(value)
+        out[motor] = clean
+    used = out["1"] + out["2"]
+    if len(set(used)) != len(used):
+        return None, "8 chân phải khác nhau"
+    return out, None
+
+
+def validate(fields, values):
+    """Kiểm tra `values` (chỉ các khoá được gửi) theo mô tả `fields`.
+
+    Trả về (giá trị sạch, lỗi theo khoá). Có lỗi thì không được ghi gì.
+    """
+    specs = {spec["key"]: spec for spec in fields}
+    clean, errors = {}, {}
+    if not isinstance(values, dict):
+        return {}, {"_": "values phải là một object JSON"}
+    for key, raw in values.items():
+        spec = specs.get(key)
+        if spec is None:
+            errors[key] = "không có khoá cấu hình này"
+            continue
+        if raw is None:
+            if spec["nullable"]:
+                clean[key] = None
+            else:
+                errors[key] = "không được để trống"
+            continue
+        if spec["kind"] == "bool":
+            if isinstance(raw, bool):
+                clean[key] = raw
+            else:
+                errors[key] = "phải là bật hoặc tắt"
+            continue
+        value, error = (_pins if spec["kind"] == "pins" else _number)(spec, raw)
+        if error:
+            errors[key] = error
+        else:
+            clean[key] = value
+    return clean, errors
+
+
+def validate_hardware(current, values):
+    """Kiểm tra từng khoá rồi kiểm tra các ràng buộc giữa các khoá trên cấu hình SAU KHI gộp."""
+    clean, errors = validate(HARDWARE_FIELDS, values)
+    if errors:
+        return clean, errors
+    merged = {**current, **clean}
+    if merged["default_rpm"] > merged["max_rpm"]:
+        errors["default_rpm"] = "không được lớn hơn tốc độ tối đa"
+    if merged["servo_min_pulse"] >= merged["servo_max_pulse"]:
+        errors["servo_min_pulse"] = "phải nhỏ hơn xung ứng với 180°"
+    stepper = [pin for pins in merged["stepper_pins"].values() for pin in pins]
+    if merged["servo_pin"] in stepper:
+        errors["servo_pin"] = "trùng với một chân của động cơ bước"
+    return clean, errors
+
+
+def error_text(fields, errors):
+    """Gộp lỗi thành một câu cho người đọc: "Nhãn: lý do; Nhãn: lý do"."""
+    labels = {spec["key"]: spec["label"] for spec in fields}
+    return "; ".join(f"{labels.get(key, key)}: {reason}" for key, reason in errors.items())

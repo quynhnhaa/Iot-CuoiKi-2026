@@ -12,6 +12,7 @@ import {
 } from '../components/ui'
 import { api, type Role, type User } from '../lib/api'
 import { useAuth } from '../lib/auth'
+import { useToast } from '../lib/toast'
 
 const HUMAN_ROLES: Role[] = ['admin', 'operator', 'viewer']
 const MIN_PASSWORD_LENGTH = 12
@@ -19,6 +20,7 @@ const EMPTY_FORM = { username: '', role: 'operator' as Role, password: '' }
 
 export function UsersPage() {
   const { user: me } = useAuth()
+  const toast = useToast()
   const [users, setUsers] = useState<User[]>([])
   const [form, setForm] = useState(EMPTY_FORM)
   const [error, setError] = useState<string | null>(null)
@@ -39,13 +41,14 @@ export function UsersPage() {
       .finally(() => setLoading(false))
   }, [])
 
-  async function run(action: () => Promise<unknown>) {
+  async function run(action: () => Promise<unknown>, success: string) {
     try {
       await action()
       setError(null)
+      toast.success(success)
       await reload()
     } catch (err) {
-      setError((err as Error).message)
+      toast.error((err as Error).message)
     }
   }
 
@@ -60,7 +63,7 @@ export function UsersPage() {
       })
       if (created.api_key) setIssuedKey({ username: created.username, apiKey: created.api_key })
       setForm(EMPTY_FORM)
-    })
+    }, `Đã tạo tài khoản "${form.username}".`)
 
   return (
     <div className="stack">
@@ -217,7 +220,9 @@ export function UsersPage() {
                           {HUMAN_ROLES.includes(row.role) && !isSelf && (
                             <button
                               className="btn secondary sm"
-                              onClick={() => void run(() => api.resetTotp(row.id))}
+                              onClick={() =>
+                                void run(() => api.resetTotp(row.id), `Đã đặt lại 2FA của "${row.username}".`)
+                              }
                             >
                               Đặt lại 2FA
                             </button>
@@ -233,7 +238,7 @@ export function UsersPage() {
                                       username: rotated.username,
                                       apiKey: rotated.api_key,
                                     })
-                                })
+                                }, `Đã phát API key mới cho "${row.username}".`)
                               }
                             >
                               Phát key mới
@@ -243,8 +248,11 @@ export function UsersPage() {
                             <button
                               className={`btn sm ${row.is_active ? 'danger' : 'secondary'}`}
                               onClick={() =>
-                                void run(() =>
-                                  api.updateUser(row.id, { is_active: !row.is_active }),
+                                void run(
+                                  () => api.updateUser(row.id, { is_active: !row.is_active }),
+                                  row.is_active
+                                    ? `Đã vô hiệu tài khoản "${row.username}".`
+                                    : `Đã kích hoạt tài khoản "${row.username}".`,
                                 )
                               }
                             >

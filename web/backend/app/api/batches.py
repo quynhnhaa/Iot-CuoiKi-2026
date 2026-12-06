@@ -4,12 +4,13 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import require_operator, require_reader, require_recorder
 from app.db import get_session
-from app.models import Batch, BatchStatus, Target
+from app.models import Batch, BatchStatus, NotificationLevel, Target, User
 from app.schemas.batch import BatchCreate, BatchDetail, BatchRead, BatchStatusUpdate
 from app.services import thingsboard
 from app.services.batch_state import InvalidTransition, apply_status
 from app.services.machine import MachineError
 from app.services.counters import load_events, summarize
+from app.services.notifications import notify
 
 router = APIRouter(prefix='/batches', tags=['batches'])
 
@@ -82,11 +83,12 @@ def update_status(
 
 
 @router.post(
-    '/{batch_id}/finish', response_model=BatchRead, dependencies=[Depends(require_recorder)]
+    '/{batch_id}/finish', response_model=BatchRead
 )
 def finish_batch(
     batch_id: int,
     background_tasks: BackgroundTasks,
+    machine_user: User = Depends(require_recorder),
     session: Session = Depends(get_session),
 ) -> Batch:
     """Máy đếm báo đã chạy xong chu trình và gửi xong kết quả khay -> kết thúc mẻ.
@@ -98,5 +100,15 @@ def finish_batch(
     if BatchStatus(batch.status) is not BatchStatus.RUNNING:
         raise HTTPException(status.HTTP_409_CONFLICT, 'Mẻ không ở trạng thái đang chạy')
     batch = apply_status(batch, BatchStatus.DONE, session)
+    notify(
+        session,
+        kind='batch.finished_by_machine',
+        level=NotificationLevel.SUCCESS,
+        title='Máy đếm đã chạy xong mẻ',
+        message=f'Mẻ #{batch.id} đã đếm xong và gửi đủ kết quả khay. Mẻ được chuyển sang "Xong".',
+        link=f'/batches/{batch.id}',
+        actor_id=machine_user.id,
+    )
+    session.commit()
     queue_batch_telemetry(background_tasks, batch, session)
     return batch

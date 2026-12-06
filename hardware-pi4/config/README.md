@@ -4,7 +4,7 @@ Mọi thông số của chương trình nằm trong 3 file JSON ở thư mục n
 
 | File | Nội dung | Ai ghi |
 |---|---|---|
-| `hardware.json` | Chân GPIO, động cơ bước, servo, web server | Chỉ sửa tay |
+| `hardware.json` | Chân GPIO, động cơ bước, servo, web server | Sửa tay, hoặc admin sửa trên trang «Cấu hình máy» của web quản lý. Lưu xong phải chạy lại chương trình |
 | `camera.json` | Khung hình, chỉnh ảnh, stream, quay video | Web ghi khi chỉnh camera. Các khoá khác sửa tay |
 | `process.json` | Chu trình tự động, model predict | Web ghi khi bấm "Lưu thông số" hoặc "Về mặc định". Các khoá khác sửa tay |
 

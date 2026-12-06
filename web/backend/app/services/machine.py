@@ -40,6 +40,8 @@ class Transport(Protocol):
 
     def get(self, url: str, timeout: float) -> tuple[int, dict[str, Any]]: ...
 
+    def put(self, url: str, payload: dict[str, Any], timeout: float) -> tuple[int, dict[str, Any]]: ...
+
 
 def _json(response: httpx.Response) -> dict[str, Any]:
     try:
@@ -56,6 +58,10 @@ class HttpTransport:
 
     def get(self, url: str, timeout: float) -> tuple[int, dict[str, Any]]:
         response = httpx.get(url, timeout=timeout)
+        return response.status_code, _json(response)
+
+    def put(self, url: str, payload: dict[str, Any], timeout: float) -> tuple[int, dict[str, Any]]:
+        response = httpx.put(url, json=payload, timeout=timeout)
         return response.status_code, _json(response)
 
 
@@ -131,3 +137,73 @@ def status() -> dict[str, Any]:
     if code != 200:
         return {'enabled': True, 'online': False, 'message': f'Máy đếm trả lỗi {code}'}
     return {'enabled': True, 'online': True, **{key: body.get(key) for key in STATUS_FIELDS}}
+
+
+# --- Cấu hình máy (trang "Cấu hình máy") ---------------------------------------
+# Pi giữ file cấu hình và là nơi duy nhất biết khoá nào hợp lệ, giới hạn bao
+# nhiêu: nó trả kèm mô tả từng ô nhập, web chỉ vẽ lại và chuyển tiếp. Không có
+# bản sao thứ hai của bảng giới hạn ở đây để rồi lệch khỏi bản trên máy.
+
+CONFIG_SECTIONS = ('hardware', 'process')
+
+
+class MachineConfigRejected(MachineError):
+    """Pi từ chối giá trị. field_errors: khoá -> lý do, để giao diện tô đúng ô."""
+
+    def __init__(self, message: str, status_code: int, field_errors: dict[str, str]) -> None:
+        super().__init__(message, status_code)
+        self.field_errors = field_errors
+
+
+def _unreachable(error: Exception) -> MachineError:
+    logger.warning('Khong goi duoc may dem (cau hinh): %s', error)
+    return MachineError('Không kết nối được máy đếm. Kiểm tra máy đã bật và cùng mạng.', 503)
+
+
+def get_config() -> dict[str, Any]:
+    """Cấu hình hiện tại của Pi kèm mô tả từng ô. Raise MachineError nếu không hỏi được."""
+    if not is_enabled():
+        return {'enabled': False}
+    try:
+        code, body = _transport.get(_url('/api/config'), get_settings().machine_timeout_seconds)
+    except httpx.HTTPError as error:
+        raise _unreachable(error) from error
+    if code == 404:
+        raise MachineError(
+            'Chương trình trên máy đếm chưa hỗ trợ chỉnh cấu hình từ web. Cập nhật mã hardware-pi4 trên Pi.',
+            502,
+        )
+    if code != 200 or not isinstance(body.get('sections'), list):
+        raise MachineError(f'Máy đếm trả lỗi {code} khi đọc cấu hình', 502)
+    return {
+        'enabled': True,
+        'sections': body['sections'],
+        'restart_required': bool(body.get('restart_required')),
+        'running': bool(body.get('running')),
+    }
+
+
+def save_config(name: str, payload: dict[str, Any]) -> dict[str, Any]:
+    """Gửi giá trị mới (hoặc {"reset": true}) cho một nhóm cấu hình."""
+    if not is_enabled():
+        raise MachineError('Chưa cấu hình WEB_MACHINE_URL nên không có máy đếm để chỉnh', 503)
+    try:
+        code, body = _transport.put(
+            _url(f'/api/config/{name}'), payload, get_settings().machine_timeout_seconds
+        )
+    except httpx.HTTPError as error:
+        raise _unreachable(error) from error
+    if code == 200 and body.get('ok'):
+        return {
+            'enabled': True,
+            'sections': body.get('sections', []),
+            'restart_required': bool(body.get('restart_required')),
+            'running': bool(body.get('running')),
+        }
+    message = str(body.get('error') or f'Máy đếm trả lỗi {code}')
+    if code == 400:
+        raw = body.get('errors')
+        field_errors = {str(k): str(v) for k, v in raw.items()} if isinstance(raw, dict) else {}
+        raise MachineConfigRejected(message, 422, field_errors)
+    # 409 = máy đang chạy chu trình; còn lại coi như máy lỗi.
+    raise MachineError(f'Máy đếm không nhận cấu hình: {message}', 409 if code == 409 else 502)

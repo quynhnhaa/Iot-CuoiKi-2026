@@ -2,9 +2,12 @@ import { useEffect, useState } from 'react'
 import { NavLink, Outlet, useLocation } from 'react-router-dom'
 
 import { Icon, type IconName } from './components/Icon'
+import { NotificationBell } from './components/NotificationBell'
 import { UserMenu } from './components/UserMenu'
 import type { Role } from './lib/api'
 import { useAuth } from './lib/auth'
+import { NotificationProvider } from './lib/notifications'
+import { ToastViewport } from './lib/toast'
 import { LoginPage } from './pages/LoginPage'
 
 type NavEntry = { to: string; label: string; icon: IconName; roles?: Role[] }
@@ -14,6 +17,7 @@ const NAV: NavEntry[] = [
   { to: '/stats', label: 'Thống kê', icon: 'chart' },
   { to: '/targets', label: 'Mẫu chuẩn', icon: 'targets' },
   { to: '/model-releases', label: 'Phiên bản AI', icon: 'layers', roles: ['admin'] },
+  { to: '/machine-config', label: 'Cấu hình máy', icon: 'sliders', roles: ['admin'] },
   { to: '/users', label: 'Tài khoản', icon: 'users', roles: ['admin'] },
 ]
 
@@ -34,12 +38,20 @@ export function App() {
     )
   }
 
-  if (!user) return <LoginPage />
+  if (!user) {
+    return (
+      <>
+        <LoginPage />
+        <ToastViewport />
+      </>
+    )
+  }
 
   const visible = NAV.filter((entry) => !entry.roles || can(...entry.roles))
   const current = visible.find((entry) => location.pathname.startsWith(entry.to))
 
   return (
+    <NotificationProvider>
     <div className="app">
       {menuOpen && (
         <button
@@ -100,6 +112,7 @@ export function App() {
           </button>
           <span className="topbar-title">{current?.label ?? 'Bảng quản lý'}</span>
           <span className="topbar-spacer" />
+          <NotificationBell />
           <UserMenu />
         </header>
 
@@ -108,5 +121,7 @@ export function App() {
         </main>
       </div>
     </div>
+    <ToastViewport />
+    </NotificationProvider>
   )
 }

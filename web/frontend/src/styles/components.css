@@ -1299,3 +1299,327 @@ tfoot td {
   }
   .machine-trays { grid-template-columns: 1fr; }
 }
+
+/* --- Toast toàn hệ thống --------------------------------------------------
+   Góc dưới phải: góc trên phải đã có chuông và menu người dùng thả xuống.
+   Mỗi mức độ có màu, icon và nhãn chữ; màu không đứng một mình. */
+
+.toast-region {
+  position: fixed;
+  right: var(--space-5);
+  bottom: var(--space-5);
+  z-index: 100;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  width: min(380px, calc(100vw - 2 * var(--space-4)));
+  /* Vùng trống giữa các toast không được nuốt cú bấm xuống trang bên dưới. */
+  pointer-events: none;
+}
+
+.toast {
+  --toast-color: var(--accent);
+  --toast-ink: var(--accent-ink);
+  --toast-wash: var(--accent-wash);
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-2) var(--space-3) var(--space-3);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--toast-color);
+  border-radius: var(--radius);
+  background: var(--surface-raised);
+  box-shadow: var(--shadow-lg);
+  pointer-events: auto;
+  animation: toast-in 180ms ease-out;
+}
+
+.toast.success,
+.toast-icon.success {
+  --toast-color: var(--good);
+  --toast-ink: var(--good-ink);
+  --toast-wash: var(--good-wash);
+}
+
+.toast.warning,
+.toast-icon.warning {
+  --toast-color: var(--warning);
+  --toast-ink: var(--warning-ink);
+  --toast-wash: var(--warning-wash);
+}
+
+.toast.error,
+.toast-icon.error {
+  --toast-color: var(--critical);
+  --toast-ink: var(--critical-ink);
+  --toast-wash: var(--critical-wash);
+}
+
+.toast-icon.info {
+  --toast-ink: var(--accent-ink);
+  --toast-wash: var(--accent-wash);
+}
+
+.toast-icon {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 26px;
+  height: 26px;
+  border-radius: var(--radius-pill);
+  background: var(--toast-wash);
+  color: var(--toast-ink);
+}
+
+.toast-body {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--text-sm);
+}
+
+.toast-title {
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.toast-message {
+  margin-top: 2px;
+  color: var(--ink-secondary);
+  overflow-wrap: anywhere;
+}
+
+.toast-body .btn-link {
+  margin-top: var(--space-1);
+  font-weight: 600;
+}
+
+.toast-close {
+  flex-shrink: 0;
+  width: 26px;
+  min-height: 26px;
+}
+
+/* Chỉ trượt, không làm mờ: tab đang ở nền thì trình duyệt ngưng chạy animation,
+   và một toast kẹt ở opacity 0 là một thông báo không ai thấy. */
+@keyframes toast-in {
+  from {
+    transform: translateY(8px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .toast {
+    animation: none;
+  }
+}
+
+@media (max-width: 700px) {
+  .toast-region {
+    right: var(--space-4);
+    bottom: var(--space-4);
+  }
+
+  /* Chuông không nằm sát mép phải (còn menu người dùng), nên bảng thả xuống
+     neo theo chuông sẽ tràn ra ngoài mép trái. Màn hẹp thì neo theo màn hình. */
+  .notification-panel {
+    position: fixed;
+    top: calc(var(--topbar-height) + var(--space-2));
+    right: var(--space-4);
+    left: var(--space-4);
+    width: auto;
+  }
+}
+
+/* --- Chuông thông báo --- */
+
+.bell-trigger {
+  position: relative;
+}
+
+.bell-badge {
+  position: absolute;
+  top: 1px;
+  right: 0;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: var(--radius-pill);
+  background: var(--critical);
+  color: var(--ink-on-critical);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 16px;
+  text-align: center;
+}
+
+.notification-panel {
+  width: min(380px, calc(100vw - 2 * var(--space-4)));
+  padding: 0;
+  overflow: hidden;
+}
+
+.notification-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border-bottom: 1px solid var(--hairline);
+}
+
+.notification-panel-head .btn-link:disabled {
+  color: var(--ink-muted);
+  cursor: default;
+}
+
+.notification-list {
+  max-height: min(420px, 60vh);
+  margin: 0;
+  padding: var(--space-1);
+  overflow-y: auto;
+  list-style: none;
+}
+
+.notification-item {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+  width: 100%;
+  padding: var(--space-3);
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background var(--transition);
+}
+
+.notification-item:hover {
+  background: var(--surface-hover);
+}
+
+.notification-text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  font-size: var(--text-sm);
+}
+
+.notification-title {
+  color: var(--ink-secondary);
+}
+
+.notification-item.unread .notification-title {
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.notification-message {
+  color: var(--ink-secondary);
+  overflow-wrap: anywhere;
+}
+
+.notification-time {
+  font-size: var(--text-xs);
+  color: var(--ink-muted);
+}
+
+.notification-dot {
+  flex-shrink: 0;
+  width: 8px;
+  height: 8px;
+  margin-top: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.notification-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-8) var(--space-4);
+  color: var(--ink-muted);
+  font-size: var(--text-sm);
+}
+
+/* --- Trang cấu hình máy --- */
+
+.config-group + .config-group {
+  margin-top: var(--space-5);
+  padding-top: var(--space-5);
+  border-top: 1px solid var(--hairline);
+}
+
+.config-group-title {
+  margin: 0 0 var(--space-3);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.config-group .field-hint {
+  display: block;
+}
+
+.config-field-error {
+  display: block;
+  margin-top: var(--space-1);
+  font-size: var(--text-xs);
+  color: var(--critical-ink);
+}
+
+.field.invalid input {
+  border-color: var(--critical);
+}
+
+.config-check {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 36px;
+  font-size: var(--text-base);
+}
+
+.config-check input {
+  width: 16px;
+  height: 16px;
+  min-height: 0;
+  padding: 0;
+}
+
+.pin-rows {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.pin-row {
+  display: grid;
+  grid-template-columns: 92px repeat(4, minmax(0, 72px));
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--text-sm);
+  color: var(--ink-secondary);
+}
+
+.pin-row input {
+  min-width: 0;
+}
+
+.config-pins {
+  grid-column: 1 / -1;
+}
+
+@media (max-width: 480px) {
+  .pin-row {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+
+  .pin-row > span {
+    grid-column: 1 / -1;
+  }
+}

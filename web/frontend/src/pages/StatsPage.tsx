@@ -4,6 +4,7 @@ import { Icon } from '../components/Icon'
 import { PillChart } from '../components/PillChart'
 import { Alert, Card, EmptyState, Field, PageHeader, ROUTE_LOOK, Tile } from '../components/ui'
 import { api, type Route, type StatsPeriod, type StatsResponse } from '../lib/api'
+import { useToast } from '../lib/toast'
 
 const ROUTES: Route[] = ['ACCEPTED', 'DEFECTIVE', 'WRONG_DRUG']
 const PERIODS: { value: StatsPeriod; label: string }[] = [
@@ -20,6 +21,7 @@ export function StatsPage() {
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
   const [exporting, setExporting] = useState(false)
+  const toast = useToast()
   const query = { period, from: from || undefined, to: to || undefined }
 
   const reload = useCallback(async () => {
@@ -41,9 +43,9 @@ export function StatsPage() {
     try {
       const { blob, filename } = await api.downloadStatsCsv(query)
       save(blob, filename)
-      setError(null)
+      toast.success(`Đã tải ${filename}.`)
     } catch (err) {
-      setError((err as Error).message)
+      toast.error((err as Error).message, { title: 'Không tải được file CSV' })
     } finally {
       setExporting(false)
     }
