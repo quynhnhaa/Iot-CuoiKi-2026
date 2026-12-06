@@ -379,7 +379,7 @@ export function TargetsPage() {
                         </td>
                         <td className="cell-reason">
                           {expandedLogs[job.id] ?? job.log ?? job.note ?? '—'}
-                          {job.log?.startsWith('…') && !(job.id in expandedLogs) && (
+                          {job.log_truncated && !(job.id in expandedLogs) && (
                             <>
                               {' '}
                               <button

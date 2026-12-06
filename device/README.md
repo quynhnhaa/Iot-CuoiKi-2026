@@ -155,12 +155,10 @@ Từ lúc này trở đi, `pill-ota.timer` tự chạy mỗi 2 phút:
 6. Nếu dịch vụ lỗi → **tự động rollback** về `previous`, kiểm tra lại dịch vụ sau rollback và báo `rolled_back` (hoặc `failed` nếu cả bản cũ cũng không lên) lên Web Admin.
 
 > **Cơ chế cách ly bản hỏng (`staging/v<version>.failed`) và cách gỡ thủ công:**
-> - Khi một gói model gặp lỗi xác định (cấu trúc `.tar.gz`/`manifest.json` không hợp lệ, trượt `self_test.py`, sai `SHA-256` 3 chu kỳ liên tiếp, hoặc dịch vụ `pill-ai.service` không khởi động được sau khi đổi symlink), `ota_updater.py` ghi mã băm của gói lỗi vào `/opt/pill-counter/models/staging/v<version>.failed` để các chu kỳ 2 phút tiếp theo bỏ qua mã `SHA-256` đó, tránh tải lại hoặc làm gián đoạn dịch vụ đang chạy. Các sự cố tạm thời về mạng/môi trường (đứt kết nối giữa chừng thiếu `Content-Length`, `OSError` đầy đĩa, hoặc HTTP `401/403/404/5xx`) **không** bị ghi `.failed` và sẽ tự thử lại ở chu kỳ kế tiếp.
-> - Khi quản trị viên xuất bản gói mới có `SHA-256` khác trên Web, Pi sẽ tự cập nhật bình thường mà không cần can thiệp. Nếu muốn ép Pi thử lại đúng gói cũ sau khi vừa khắc phục sự cố môi trường trên Pi (ví dụ vừa cài bổ sung `onnxruntime` hoặc sửa cấu hình `pill-ai.service`), chạy lệnh gỡ cách ly:
+> - Khi một gói model gặp lỗi xác định của chính gói đó (cấu trúc `.tar.gz`/`manifest.json` không hợp lệ, trượt kiểm tra toàn vẹn/smoke-test trong `self_test.py` với mã thoát `10`, sai `SHA-256` 3 chu kỳ liên tiếp, hoặc dịch vụ `pill-ai.service` không khởi động được sau khi đổi symlink), `ota_updater.py` ghi mã băm của gói lỗi vào `/opt/pill-counter/models/staging/v<version>.failed` để các chu kỳ 2 phút tiếp theo bỏ qua mã `SHA-256` đó. Các sự cố tạm thời hoặc lỗi môi trường (đứt kết nối thiếu `Content-Length`, `self_test.py` quá thời gian khi Pi bận CPU, máy chưa cài `onnxruntime`/`numpy`, `OSError` đầy đĩa, hoặc HTTP `401/403/404/5xx`) **không** bị ghi `.failed` và sẽ tự thử lại ở chu kỳ kế tiếp.
+> - Khi quản trị viên xuất bản gói mới có `SHA-256` khác trên Web, Pi sẽ tự cập nhật bình thường mà không cần can thiệp. Nếu muốn ép Pi thử lại đúng gói cũ sau khi vừa sửa cấu hình dịch vụ `pill-ai.service` trên Pi, chạy lệnh gỡ cách ly (tự động giữ khóa `.ota.lock` để không đua với timer đang chạy):
 >   ```bash
 >   sudo python3 /opt/pill-counter/device/ota_updater.py --models-dir /opt/pill-counter/models --clear-failed
->   # Hoặc xóa trực tiếp tệp đánh dấu:
->   sudo rm -f /opt/pill-counter/models/staging/*.failed
 >   ```
 
 ## 6. Chạy thử mô phỏng OTA ngay trên máy tính Windows (chưa cần Pi thật)

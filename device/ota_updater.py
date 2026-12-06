@@ -45,14 +45,27 @@ MAX_BUNDLE_BYTES = 500 * 1024 * 1024
 MAX_MANIFEST_BYTES = 1 * 1024 * 1024
 MAX_EXTRACTED_BYTES = 2 * 1024 * 1024 * 1024
 SELF_TEST_TIMEOUT_SECONDS = 120.0
+SELF_TEST_CORRUPT_EXIT_CODE = 10
 SYSTEMCTL_RESTART_TIMEOUT_SECONDS = 60.0
 SYSTEMCTL_STATUS_TIMEOUT_SECONDS = 15.0
 DEFAULT_BATCH_LOCK_MAX_AGE_SECONDS = 4 * 3600.0
+DEFAULT_CLEAR_LOCK_WAIT_SECONDS = 10.0
+PID_START_TIME_SLOP_SECONDS = 10.0
 MAX_CONSECUTIVE_SHA_MISMATCHES = 3
+MAX_REPORT_ERROR_CHARS = 1900
 
 
 class _CorruptBundleError(RuntimeError):
     """Loi xac dinh cua ban than goi model (tar hong, sai manifest, self-test do, sai SHA nhieu lan)."""
+
+
+def _truncate_report_error(last_error: str | None) -> str | None:
+    """Giu phan duoi thong bao loi (<= 2000 ky tu cua DeviceOtaReport) de server khong tu choi 422."""
+    if last_error is None:
+        return None
+    if len(last_error) <= MAX_REPORT_ERROR_CHARS:
+        return last_error
+    return f'…{last_error[-MAX_REPORT_ERROR_CHARS:]}'
 
 
 def sha256_file(path: Path) -> str:
@@ -225,7 +238,7 @@ class OtaClient:
                 'current_version': current_version,
                 'target_version': target_version,
                 'state': state,
-                'last_error': last_error,
+                'last_error': _truncate_report_error(last_error),
             }
         ).encode('utf-8')
         req = urllib.request.Request(
@@ -362,28 +375,42 @@ def _atomic_write_text(path: Path, text: str) -> None:
 
 
 @contextmanager
-def _acquire_updater_lock(models_dir: Path):
-    """Dam bao tai mot thoi diem chi co 1 tien trinh ota_updater chay tren models_dir."""
+def _acquire_updater_lock(models_dir: Path, *, wait_seconds: float = 0.0):
+    """Dam bao tai mot thoi diem chi co 1 tien trinh ota_updater thao tac tren models_dir."""
+    models_dir.mkdir(parents=True, exist_ok=True)
     lock_path = models_dir / '.ota.lock'
     handle = lock_path.open('a+b')
+    deadline = time.monotonic() + max(float(wait_seconds), 0.0)
     try:
-        if os.name != 'nt':
-            try:
-                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                yield False
-                return
-        else:
-            try:
-                handle.seek(0)
-                if handle.tell() == 0 and lock_path.stat().st_size == 0:
-                    handle.write(b'0')
-                    handle.flush()
-                handle.seek(0)
-                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
-            except OSError:
-                yield False
-                return
+        locked = False
+        while True:
+            if os.name != 'nt':
+                try:
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    locked = True
+                    break
+                except BlockingIOError:
+                    pass
+            else:
+                try:
+                    handle.seek(0)
+                    if handle.tell() == 0 and lock_path.stat().st_size == 0:
+                        handle.write(b'0')
+                        handle.flush()
+                    handle.seek(0)
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                    locked = True
+                    break
+                except OSError:
+                    pass
+            if time.monotonic() >= deadline:
+                break
+            time.sleep(0.05)
+
+        if not locked:
+            yield False
+            return
+
         try:
             yield True
         finally:
@@ -503,10 +530,48 @@ def _parse_lock_metadata(raw_text: str) -> tuple[int | None, float | None]:
     return pid_out, ts_out
 
 
+def _get_process_start_time(pid: int, *, proc_root: Path = Path('/proc')) -> float | None:
+    """Doc thoi diem khoi tao tien trinh (epoch giay) tu /proc/stat va /proc/<pid>/stat de chong tai su dung PID."""
+    if pid <= 0:
+        return None
+    proc_stat = proc_root / 'stat'
+    pid_stat = proc_root / str(pid) / 'stat'
+    if not proc_stat.is_file() or not pid_stat.is_file():
+        return None
+    try:
+        btime: int | None = None
+        for line in proc_stat.read_text(encoding='utf-8', errors='replace').splitlines():
+            if line.startswith('btime '):
+                btime = int(line.split()[1])
+                break
+        if btime is None:
+            return None
+
+        parts = pid_stat.read_text(encoding='utf-8', errors='replace').rsplit(')', 1)
+        if len(parts) != 2:
+            return None
+        fields_after_comm = parts[1].split()
+        # Theo man 5 proc: truong thu 3 la state (index 0), truong thu 22 la starttime (index 19)
+        if len(fields_after_comm) <= 19:
+            return None
+        starttime_ticks = int(fields_after_comm[19])
+        clk_tck = (
+            int(os.sysconf('SC_CLK_TCK'))
+            if hasattr(os, 'sysconf') and 'SC_CLK_TCK' in getattr(os, 'sysconf_names', ())
+            else 100
+        )
+        if clk_tck <= 0:
+            return None
+        return float(btime) + (float(starttime_ticks) / float(clk_tck))
+    except (OSError, ValueError, IndexError):
+        return None
+
+
 def _is_batch_running(
     batch_lock_file: Path | None,
     *,
     max_age_seconds: float = DEFAULT_BATCH_LOCK_MAX_AGE_SECONDS,
+    proc_root: Path = Path('/proc'),
 ) -> bool:
     if batch_lock_file is None or not batch_lock_file.exists():
         return False
@@ -518,11 +583,20 @@ def _is_batch_running(
 
     pid, started_ts = _parse_lock_metadata(raw_text)
     if pid is not None:
-        if _is_pid_alive(pid):
-            return True
-        print(f'[OTA] Phat hien tep khoa me dem mo coi (PID={pid} da ket thuc); tu dong xoa {batch_lock_file}.')
-        batch_lock_file.unlink(missing_ok=True)
-        return False
+        if not _is_pid_alive(pid):
+            print(f'[OTA] Phat hien tep khoa me dem mo coi (PID={pid} da ket thuc); tu dong xoa {batch_lock_file}.')
+            batch_lock_file.unlink(missing_ok=True)
+            return False
+        if started_ts is not None:
+            proc_start_ts = _get_process_start_time(pid, proc_root=proc_root)
+            if proc_start_ts is not None and (proc_start_ts - started_ts) > PID_START_TIME_SLOP_SECONDS:
+                print(
+                    f'[OTA] Phat hien PID={pid} da duoc tai su dung '
+                    f'(tien trinh khoi dong sau thoi diem ghi khoa); tu dong xoa {batch_lock_file}.'
+                )
+                batch_lock_file.unlink(missing_ok=True)
+                return False
+        return True
 
     ref_ts = started_ts if started_ts is not None else stat.st_mtime
     if max_age_seconds > 0 and (time.time() - ref_ts) > max_age_seconds:
@@ -705,9 +779,13 @@ def _run_self_test(
             check=False,
         )
     except subprocess.TimeoutExpired as error:
-        raise _CorruptBundleError(f'Self-test qua thoi gian ({timeout:.0f}s)') from error
+        # Timeout khi Raspberry Pi dang ban CPU la loi tam thoi, thu lai o chu ky sau (khong ghi .failed).
+        raise RuntimeError(f'Self-test qua thoi gian ({timeout:.0f}s)') from error
     if test_proc.returncode != 0:
-        raise _CorruptBundleError(test_proc.stderr.strip() or test_proc.stdout.strip() or 'Self-test that bai')
+        detail = test_proc.stderr.strip() or test_proc.stdout.strip() or f'Self-test that bai (exit={test_proc.returncode})'
+        if test_proc.returncode == SELF_TEST_CORRUPT_EXIT_CODE:
+            raise _CorruptBundleError(detail)
+        raise RuntimeError(detail)
 
 
 def _record_sha_mismatch(sha_fail_marker: Path, expected_sha: str) -> int:
@@ -727,26 +805,37 @@ def _record_sha_mismatch(sha_fail_marker: Path, expected_sha: str) -> int:
     return streak
 
 
-def clear_failed_markers(models_dir: Path, version: str | None = None) -> list[Path]:
-    """Xoa tep cach ly .failed (va bo dem .sha_failures) de thu tai/ap dung lai thu cong."""
-    staging_dir = models_dir.resolve() / 'staging'
-    if not staging_dir.is_dir():
-        return []
-    removed: list[Path] = []
-    if version is not None:
-        clean_ver = validate_version(version)
-        candidates = [staging_dir / f'v{clean_ver}.failed']
-        sha_counters = [staging_dir / f'v{clean_ver}.sha_failures']
-    else:
-        candidates = sorted(staging_dir.glob('*.failed'))
-        sha_counters = sorted(staging_dir.glob('*.sha_failures'))
-    for path in candidates:
-        if path.is_file():
-            path.unlink(missing_ok=True)
-            removed.append(path)
-    for counter_path in sha_counters:
-        counter_path.unlink(missing_ok=True)
-    return removed
+def clear_failed_markers(
+    models_dir: Path,
+    version: str | None = None,
+    *,
+    lock_wait_seconds: float = DEFAULT_CLEAR_LOCK_WAIT_SECONDS,
+) -> list[Path]:
+    """Xoa tep cach ly .failed (va bo dem .sha_failures) duoi khoa .ota.lock de khong dua voi chu ky OTA."""
+    resolved_models = models_dir.resolve()
+    with _acquire_updater_lock(resolved_models, wait_seconds=lock_wait_seconds) as acquired:
+        if not acquired:
+            raise RuntimeError(
+                'Khong the xoa .failed vi mot tien trinh ota_updater khac dang giu khoa cap nhat.'
+            )
+        staging_dir = resolved_models / 'staging'
+        if not staging_dir.is_dir():
+            return []
+        removed: list[Path] = []
+        if version is not None:
+            clean_ver = validate_version(version)
+            candidates = [staging_dir / f'v{clean_ver}.failed']
+            sha_counters = [staging_dir / f'v{clean_ver}.sha_failures']
+        else:
+            candidates = sorted(staging_dir.glob('*.failed'))
+            sha_counters = sorted(staging_dir.glob('*.sha_failures'))
+        for path in candidates:
+            if path.is_file():
+                path.unlink(missing_ok=True)
+                removed.append(path)
+        for counter_path in sha_counters:
+            counter_path.unlink(missing_ok=True)
+        return removed
 
 
 def run_once(
@@ -807,6 +896,7 @@ def _run_once_locked(
     expected_sha = str(latest.get('sha256', '')).strip().lower()
     if current_version == target_version:
         print(f'[OTA] Dang chay ban moi nhat v{current_version}.')
+        client.report(state='applied', current_version=current_version, target_version=target_version)
         return 0
 
     new_release_dir = (releases_dir / f'v{target_version}').resolve()
@@ -826,6 +916,12 @@ def _run_once_locked(
                 'vi da bi cach ly do loi xac dinh o chu ky truoc (chay --clear-failed neu muon thu lai).'
             )
             return 0
+
+    # Cong idle som: khong tai, giai nen hay chay self-test ONNX tranh CPU khi may dang dem thuoc.
+    if _is_batch_running(batch_lock_file, max_age_seconds=batch_lock_max_age_seconds):
+        print(f'[OTA] May dang chay me ({batch_lock_file} ton tai). Hoan cap nhat ban v{target_version}.')
+        client.report(state='idle', current_version=current_version, target_version=target_version)
+        return 0
 
     already_verified = False
     if new_release_dir.is_dir() and verified_marker.is_file():
@@ -993,6 +1089,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         action='store_true',
         help='Xoa cac tep cach ly staging/*.failed de thu tai/ap dung lai thu cong',
     )
+    parser.add_argument(
+        '--lock-wait',
+        type=float,
+        default=DEFAULT_CLEAR_LOCK_WAIT_SECONDS,
+        help='Thoi gian cho khoa .ota.lock (giay) khi chay --clear-failed (mac dinh 10s)',
+    )
     parser.add_argument('--no-systemd', action='store_true', help='Bo qua systemctl (dung khi test tren PC)')
     parser.add_argument('--health-wait', type=float, default=10.0)
     parser.add_argument('--keep-releases', type=int, default=3)
@@ -1004,7 +1106,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     if args.clear_failed:
-        removed = clear_failed_markers(args.models_dir)
+        try:
+            removed = clear_failed_markers(args.models_dir, lock_wait_seconds=args.lock_wait)
+        except RuntimeError as error:
+            print(f'[OTA] {error}', file=sys.stderr)
+            return 1
         print(f'[OTA] Da xoa {len(removed)} tep cach ly (.failed) trong {args.models_dir / "staging"}.')
         if not args.once:
             return 0
