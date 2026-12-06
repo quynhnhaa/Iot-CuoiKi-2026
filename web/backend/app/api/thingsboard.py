@@ -18,6 +18,7 @@ from app.db import get_session
 from app.models import Batch, BatchStatus
 from app.schemas.thingsboard import CommandRequest, CommandResponse
 from app.services.batch_state import InvalidTransition, apply_status
+from app.services.machine import MachineError
 
 router = APIRouter(prefix='/thingsboard', tags=['thingsboard'])
 
@@ -58,5 +59,7 @@ def handle_command(
         batch = apply_status(batch, target, session)
     except InvalidTransition as error:
         raise HTTPException(status.HTTP_409_CONFLICT, str(error)) from error
+    except MachineError as error:
+        raise HTTPException(error.status_code, error.message) from error
 
     return CommandResponse(batch_id=batch.id, status=BatchStatus(batch.status))

@@ -1,0 +1,14 @@
+{
+  "tmin": 60,
+  "t": 20,
+  "t2": 5,
+  "settle": 3.0,
+  "pause": 1.0,
+  "max_repredict": 3,
+  "swing": 480,
+  "tray_move": 180,
+  "servo_home": 45,
+  "servo_dump": 155,
+  "pill_use_gate": true,
+  "pill_threads": 2
+}

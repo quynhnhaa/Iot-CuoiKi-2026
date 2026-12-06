@@ -2,12 +2,13 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.api.deps import require_operator, require_reader
+from app.api.deps import require_operator, require_reader, require_recorder
 from app.db import get_session
-from app.models import Batch, Target
+from app.models import Batch, BatchStatus, Target
 from app.schemas.batch import BatchCreate, BatchDetail, BatchRead, BatchStatusUpdate
 from app.services import thingsboard
 from app.services.batch_state import InvalidTransition, apply_status
+from app.services.machine import MachineError
 from app.services.counters import load_events, summarize
 
 router = APIRouter(prefix='/batches', tags=['batches'])
@@ -73,6 +74,29 @@ def update_status(
         batch = apply_status(batch, payload.status, session)
     except InvalidTransition as error:
         raise HTTPException(status.HTTP_409_CONFLICT, str(error)) from error
+    except MachineError as error:
+        raise HTTPException(error.status_code, error.message) from error
     # Gui sau khi da tra loi: dashboard cham mot nhip khong anh huong me dem.
+    queue_batch_telemetry(background_tasks, batch, session)
+    return batch
+
+
+@router.post(
+    '/{batch_id}/finish', response_model=BatchRead, dependencies=[Depends(require_recorder)]
+)
+def finish_batch(
+    batch_id: int,
+    background_tasks: BackgroundTasks,
+    session: Session = Depends(get_session),
+) -> Batch:
+    """Máy đếm báo đã chạy xong chu trình và gửi xong kết quả khay -> kết thúc mẻ.
+
+    Chỉ kết thúc mẻ đang chạy: người vận hành đã bấm Kết thúc / Huỷ trước thì
+    trả 409 và giữ nguyên quyết định của người.
+    """
+    batch = get_batch_or_404(batch_id, session)
+    if BatchStatus(batch.status) is not BatchStatus.RUNNING:
+        raise HTTPException(status.HTTP_409_CONFLICT, 'Mẻ không ở trạng thái đang chạy')
+    batch = apply_status(batch, BatchStatus.DONE, session)
     queue_batch_telemetry(background_tasks, batch, session)
     return batch
