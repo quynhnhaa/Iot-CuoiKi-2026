@@ -1049,6 +1049,7 @@ def test_device_ota_retries_sha_mismatch_before_quarantine_and_supports_clear_fa
 
 
 def test_device_ota_batch_lock_keeps_live_pid_past_max_age_and_parses_iso_json(tmp_path):
+    from datetime import datetime, timezone
     import importlib.util
     import os
     import time
@@ -1062,7 +1063,7 @@ def test_device_ota_batch_lock_keeps_live_pid_past_max_age_and_parses_iso_json(t
 
     lock_file = tmp_path / 'batch.running'
 
-    # 1. JSON co started_at dang chuoi ISO-8601 (hoac khong phai float) VẪN phai giu duoc pid hop le!
+    # 1. JSON co started_at dang chuoi ISO-8601 (hoac khong phai float) VAN phai giu duoc pid hop le!
     parsed_pid, parsed_ts = mod._parse_lock_metadata(
         json.dumps({'pid': os.getpid(), 'started_at': '2026-12-05T10:30:00Z'})
     )
@@ -1075,16 +1076,44 @@ def test_device_ota_batch_lock_keeps_live_pid_past_max_age_and_parses_iso_json(t
     assert parsed_pid_bad_ts == os.getpid()
     assert parsed_bad_ts is None
 
-    # 2. Khi PID con song (tien trinh phan cung dang chay me dem keo dai > 4 gio),
+    # 2. Khi PID con song (tien trinh phan cung dang chay me dem keo dai > max_age_seconds),
     #    TUYET DOI KHONG xoa tep khoa ke ca khi tuoi tep > max_age_seconds!
+    #    (a) Tren /proc that cua Linux va Windows: started_at >= thoi diem khoi dong tien trinh hien tai,
+    #        nhung tuoi khoa da vuot max_age_seconds:
     very_old = time.time() - 10 * 3600
+    now_iso = datetime.now(timezone.utc).isoformat().replace('+00:00', 'Z')
     lock_file.write_text(
-        json.dumps({'pid': os.getpid(), 'started_at': '2020-01-01T00:00:00Z'}),
+        json.dumps({'pid': os.getpid(), 'started_at': now_iso}),
         encoding='utf-8',
     )
     os.utime(lock_file, (very_old, very_old))
-    assert mod._is_batch_running(lock_file, max_age_seconds=60) is True
+    time.sleep(0.05)
+    assert mod._is_batch_running(lock_file, max_age_seconds=0.01) is True
     assert lock_file.exists(), 'Khong duoc xoa tep khoa khi tien trinh phan cung (PID) van con song!'
+
+    #    (b) Gia lap tien trinh tren Linux /proc da chay lien tuc 10 gio (> 4 gio mac dinh):
+    clk_tck = (
+        int(os.sysconf('SC_CLK_TCK'))
+        if hasattr(os, 'sysconf') and 'SC_CLK_TCK' in getattr(os, 'sysconf_names', ())
+        else 100
+    )
+    long_proc = tmp_path / 'proc_10h'
+    (long_proc / str(os.getpid())).mkdir(parents=True)
+    boot_ts = int(very_old) - 100
+    (long_proc / 'stat').write_text(f'cpu  1 2 3 4\nbtime {boot_ts}\n', encoding='utf-8')
+    after_comm = ['S'] + ['0'] * 18 + [str(95 * clk_tck), '0', '0']
+    (long_proc / str(os.getpid()) / 'stat').write_text(
+        f'{os.getpid()} (pill-hw) ' + ' '.join(after_comm) + '\n',
+        encoding='utf-8',
+    )
+    very_old_iso = datetime.fromtimestamp(very_old, tz=timezone.utc).isoformat().replace('+00:00', 'Z')
+    lock_file.write_text(
+        json.dumps({'pid': os.getpid(), 'started_at': very_old_iso}),
+        encoding='utf-8',
+    )
+    os.utime(lock_file, (very_old, very_old))
+    assert mod._is_batch_running(lock_file, max_age_seconds=60, proc_root=long_proc) is True
+    assert lock_file.exists()
 
     # 3. Khi PID da chet -> xoa ngay khong can cho max_age_seconds
     lock_file.write_text(json.dumps({'pid': 99999999, 'started_at': '2026-12-05T10:30:00Z'}), encoding='utf-8')
@@ -1316,12 +1345,17 @@ def test_device_ota_idle_gate_skips_download_and_self_test_during_batch_and_guar
     assert mod.read_current_version(models_dir) == '1.0.0'
 
     # 3. Kiem tra chong tai su dung PID qua /proc/<pid>/stat + /proc/stat:
+    clk_tck = (
+        int(os.sysconf('SC_CLK_TCK'))
+        if hasattr(os, 'sysconf') and 'SC_CLK_TCK' in getattr(os, 'sysconf_names', ())
+        else 100
+    )
     fake_proc = tmp_path / 'fake_proc'
     pid_dir = fake_proc / str(os.getpid())
     pid_dir.mkdir(parents=True)
-    # btime = 1_700_000_000; starttime (truong thu 22, tuc index 19 sau ')') = 50_000 ticks (@100Hz = +500s)
+    # btime = 1_700_000_000; starttime (truong thu 22, tuc index 19 sau ')') = +500s sau khi boot
     (fake_proc / 'stat').write_text('cpu  1 2 3 4\nbtime 1700000000\n', encoding='utf-8')
-    after_comm = ['S'] + ['0'] * 18 + ['50000', '0', '0']
+    after_comm = ['S'] + ['0'] * 18 + [str(500 * clk_tck), '0', '0']
     (pid_dir / 'stat').write_text(f'{os.getpid()} (python3) ' + ' '.join(after_comm) + '\n', encoding='utf-8')
 
     # Tep khoa ghi luc 1_700_000_100 (truoc khi tien trinh moi khoi dong 400s -> PID da bi tai su dung!)
