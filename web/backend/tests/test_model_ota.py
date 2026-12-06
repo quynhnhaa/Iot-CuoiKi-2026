@@ -1563,3 +1563,76 @@ def test_device_ota_truncates_long_last_error_and_re_reports_applied_state(clien
     assert devices_after[0]['state'] == 'applied'
     assert devices_after[0]['current_version'] == '1.0.0'
     assert devices_after[0]['target_version'] == '1.0.0'
+
+
+def test_ota_and_training_complete_reject_truncated_tar_gz_with_422_and_return_utc_timestamps(
+    client, tmp_path, monkeypatch
+):
+    from app.config import get_settings
+
+    settings = get_settings()
+    releases_dir = tmp_path / 'releases'
+    monkeypatch.setattr(settings, 'model_releases_dir', releases_dir)
+    monkeypatch.setattr(settings, 'target_images_dir', tmp_path / 'target-images')
+
+    admin_hdrs = auth_headers(client, 'trunc-admin', 'admin')
+    _, pi_key = make_user(client, 'pi-trunc-1', 'machine')
+    _, trainer_key = make_user(client, 'gpu-trunc-1', 'trainer')
+    pi_hdrs = {'X-API-Key': pi_key}
+    worker_hdrs = {'X-API-Key': trainer_key}
+
+    valid_bundle = _make_bundle_bytes('4.0.0')
+    # Cat nua dau cua goi .tar.gz hop le: tarfile.open('r:gz') qua duoc header dau,
+    # nhung getmembers()/read() nem EOFError / zlib.error giua chung -> PHAI tra 422 thay vi 500!
+    truncated_half = valid_bundle[: len(valid_bundle) // 2]
+
+    res_upload = client.post(
+        '/api/model-releases',
+        headers=admin_hdrs,
+        files={'file': ('truncated.tar.gz', truncated_half, 'application/gzip')},
+    )
+    assert res_upload.status_code == 422
+    if releases_dir.exists():
+        assert list(releases_dir.iterdir()) == [], 'Tep tam .upload-*.tmp phai duoc don sach khi goi cat cut'
+
+    # Kiem tra luon endpoint POST /api/training-jobs/{id}/complete dung chung stream_and_verify_bundle
+    fake_png = b'\x89PNG\r\n\x1a\n' + b'\x00' * 32
+    assert (
+        client.post(
+            '/api/targets/with-images',
+            headers=admin_hdrs,
+            data={'code': 'MC-064', 'name': 'Thuoc 64', 'recognition_label': 'MC-064'},
+            files=[('images', ('a.png', fake_png, 'image/png')), ('images', ('b.png', fake_png, 'image/png'))],
+        ).status_code
+        == 201
+    )
+    assert client.post('/api/training-jobs', headers=admin_hdrs, json={'target_version': '4.0.0'}).status_code == 201
+    claimed = client.post('/api/training-jobs/claim', headers=worker_hdrs).json()
+
+    res_complete = client.post(
+        claimed['complete_url'],
+        headers=worker_hdrs,
+        files={'file': ('truncated-worker.tar.gz', truncated_half, 'application/gzip')},
+    )
+    assert res_complete.status_code == 422
+
+    # Kiem tra cac moc thoi gian tra ve tu /api/model-releases va /api/model-releases/devices co hau to UTC ro rang
+    ok_up = client.post(
+        '/api/model-releases',
+        headers=admin_hdrs,
+        files={'file': ('pill-model-v4.0.1.tar.gz', _make_bundle_bytes('4.0.1'), 'application/gzip')},
+    )
+    assert ok_up.status_code == 201
+    rel_id = ok_up.json()['id']
+    pub = client.post(f'/api/model-releases/{rel_id}/publish', headers=admin_hdrs).json()
+    assert pub['created_at'].endswith(('Z', '+00:00'))
+    assert pub['published_at'].endswith(('Z', '+00:00'))
+
+    rep = client.post(
+        '/api/device/model/report',
+        headers=pi_hdrs,
+        json={'current_version': '4.0.1', 'target_version': '4.0.1', 'state': 'applied'},
+    ).json()
+    assert rep['updated_at'].endswith(('Z', '+00:00'))
+    devs = client.get('/api/model-releases/devices', headers=admin_hdrs).json()
+    assert devs[0]['updated_at'].endswith(('Z', '+00:00'))

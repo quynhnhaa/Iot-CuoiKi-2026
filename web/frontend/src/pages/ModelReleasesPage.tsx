@@ -11,6 +11,7 @@ import {
   type ReleaseStatus,
 } from '../lib/api'
 import { useAuth } from '../lib/auth'
+import { formatUtcTime } from '../lib/date'
 
 const RELEASE_BADGE: Record<ReleaseStatus, { status: Status; label: string }> = {
   draft: { status: 'neutral', label: 'Bản nháp (chờ xuất bản)' },
@@ -56,11 +57,6 @@ function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`
-}
-
-function formatTime(iso: string | null): string {
-  if (!iso) return '—'
-  return new Date(iso).toLocaleString('vi-VN')
 }
 
 const PAGE_SIZE = 50
@@ -291,11 +287,11 @@ export function ModelReleasesPage() {
                         </div>
                       </td>
                       <td className="nums">
-                        <div>{formatTime(rel.created_at)}</div>
+                        <div>{formatUtcTime(rel.created_at)}</div>
                         <div className="muted">{rel.uploaded_by_username ?? '—'}</div>
                         {rel.published_at && (
                           <div className="hint">
-                            XB: {formatTime(rel.published_at)} ({rel.published_by_username ?? '—'})
+                            XB: {formatUtcTime(rel.published_at)} ({rel.published_by_username ?? '—'})
                           </div>
                         )}
                       </td>
@@ -385,7 +381,7 @@ export function ModelReleasesPage() {
                         <Badge status={look.status}>{look.label}</Badge>
                       </td>
                       <td className="cell-reason">{dev.last_error ?? '—'}</td>
-                      <td className="nums">{formatTime(dev.updated_at)}</td>
+                      <td className="nums">{formatUtcTime(dev.updated_at)}</td>
                     </tr>
                   )
                 })}

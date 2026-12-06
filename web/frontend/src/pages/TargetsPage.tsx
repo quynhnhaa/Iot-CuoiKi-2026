@@ -4,6 +4,7 @@ import { Link } from 'react-router-dom'
 import { Alert, Badge, Card, EmptyState, Field, PageHeader, type Status } from '../components/ui'
 import { api, type Target, type TrainingJob, type TrainingJobStatus } from '../lib/api'
 import { RoleGate, useAuth } from '../lib/auth'
+import { formatUtcTime, parseUtcDate } from '../lib/date'
 
 const EMPTY_FORM = { code: '', name: '', recognition_label: '', note: '' }
 
@@ -13,16 +14,6 @@ const JOB_STATUS_BADGE: Record<TrainingJobStatus, { status: Status; label: strin
   done: { status: 'good', label: 'Hoàn thành' },
   failed: { status: 'critical', label: 'Lỗi' },
   cancelled: { status: 'neutral', label: 'Đã hủy' },
-}
-
-function parseUtcDate(iso: string): Date {
-  const normalized = /[zZ]|[+-]\d{2}:?\d{2}$/.test(iso) ? iso : `${iso}Z`
-  return new Date(normalized)
-}
-
-function formatTime(iso: string | null): string {
-  if (!iso) return '—'
-  return parseUtcDate(iso).toLocaleString('vi-VN')
 }
 
 const STALE_PENDING_MINUTES = 5
@@ -392,8 +383,8 @@ export function TargetsPage() {
                             </>
                           )}
                         </td>
-                        <td className="nums">{formatTime(job.created_at)}</td>
-                        <td className="nums">{formatTime(job.finished_at)}</td>
+                        <td className="nums">{formatUtcTime(job.created_at)}</td>
+                        <td className="nums">{formatUtcTime(job.finished_at)}</td>
                         <td>
                           <div className="row-actions">
                             {job.status === 'done' && job.release_id && (
