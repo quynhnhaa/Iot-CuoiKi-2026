@@ -79,6 +79,18 @@ Content-Type: application/json
 
 Web nhận ảnh cho mẻ đang chạy **và mẻ đã xong** (mẻ thường đã tự kết thúc khi bấm thử lại), không nhận mẻ đã huỷ.
 
+## POST /api/update_model — cập nhật model AI
+
+Web gọi ngay sau khi admin xuất bản (hoặc quay lại) một bản model, và gọi lại khi mẻ kết thúc nếu lúc xuất bản máy đang bận.
+
+| Mã | Khi nào | Body |
+|---|---|---|
+| `202` | Đã bắt đầu cập nhật (chạy nền) | `{"ok": true, "message": "...", "status": {...}}` |
+| `409` | Máy đang chạy mẻ, hoặc đang cập nhật | `{"ok": false, "error": "Máy đang chạy mẻ 18", "status": {...}}` |
+
+Pi chạy `sudo -n systemctl start pill-ota.service` (tải gói đang phát hành, kiểm SHA-256, self-test, đổi `/opt/pill-counter/models/current`), rồi nạp lại model. Trong lúc cập nhật, `/api/start` trả `409`. Kết quả xem ở trường `model` của `/api/status`:
+`{"version": "2.1.0", "updating": false, "last_ok": true, "last_msg": "Đã chuyển sang model v2.1.0 và nạp lại", "last_at": "10:02:11 08/12"}`.
+
 ## GET /api/status — trạng thái máy
 
 ```http

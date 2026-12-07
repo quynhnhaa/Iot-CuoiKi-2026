@@ -1,0 +1,142 @@
+"""Model OTA của máy đếm: đọc bản đang dùng, cập nhật khi web gọi, khoá mẻ cho OTA. Không cần Pi:
+
+    cd hardware-pi4 && python -m pytest tests
+"""
+import importlib.util
+import json
+import os
+import sys
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(HERE))
+
+import model_update  # noqa: E402
+
+
+def _ota_updater():
+    spec = importlib.util.spec_from_file_location('ota_updater_for_pi', HERE.parent / 'device' / 'ota_updater.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _release(models: Path, version: str) -> Path:
+    folder = models / 'releases' / f'v{version}'
+    folder.mkdir(parents=True)
+    (folder / 'manifest.json').write_text(json.dumps({'version': version}))
+    (folder / 'runtime-config.json').write_text('{}')
+    return folder
+
+
+def _point_current(models: Path, version: str) -> None:
+    link = models / 'current'
+    if link.is_symlink():
+        link.unlink()
+    link.symlink_to(Path('releases') / f'v{version}')
+
+
+def test_model_paths_prefers_ota_current_and_falls_back_to_hand_copied_bundle(tmp_path):
+    pill_dir = tmp_path / 'hf-pill'
+    models = tmp_path / 'models'
+    bundle, config, version = model_update.model_paths(str(pill_dir), str(models))
+    assert (bundle, config, version) == (str(pill_dir / 'bundle'), str(pill_dir / 'runtime-config.json'), None)
+
+    _release(models, '2.0.0')
+    _point_current(models, '2.0.0')
+    bundle, config, version = model_update.model_paths(str(pill_dir), str(models))
+    assert bundle == str((models / 'releases/v2.0.0').resolve())
+    assert config == str(models / 'current' / 'runtime-config.json')
+    assert version == '2.0.0'
+
+
+def _switch_script(tmp_path: Path, models: Path, version: str | None, code: int = 0) -> str:
+    """Lệnh giả thay cho `systemctl start pill-ota.service`: đổi current (nếu có) rồi thoát với mã code."""
+    script = tmp_path / 'fake_ota.py'
+    body = ['import os, sys, pathlib', f'm = pathlib.Path({str(models)!r})']
+    if version:
+        body += [f"(m / 'current').unlink(missing_ok=True)",
+                 f"(m / 'current').symlink_to(pathlib.Path('releases') / 'v{version}')"]
+    body += ["print('loi gia', file=sys.stderr)" if code else 'pass', f'sys.exit({code})']
+    script.write_text('\n'.join(body))
+    return f'{sys.executable} {script}'
+
+
+def _wait(updater):
+    updater._thread.join(10)
+    assert not updater.updating
+
+
+def test_update_switches_and_reloads_model(tmp_path):
+    models = tmp_path / 'models'
+    _release(models, '2.0.0')
+    _release(models, '2.1.0')
+    _point_current(models, '2.0.0')
+    reloaded = []
+    updater = model_update.ModelUpdater(str(models), _switch_script(tmp_path, models, '2.1.0'))
+
+    ok, _ = updater.start(lambda: None, lambda: reloaded.append(True))
+    assert ok
+    _wait(updater)
+    assert reloaded == [True]
+    state = updater.state()
+    assert state['version'] == '2.1.0' and state['last_ok'] is True and 'v2.1.0' in state['last_msg']
+
+
+def test_no_new_version_does_not_reload(tmp_path):
+    models = tmp_path / 'models'
+    _release(models, '2.0.0')
+    _point_current(models, '2.0.0')
+    reloaded = []
+    updater = model_update.ModelUpdater(str(models), _switch_script(tmp_path, models, None))
+    updater.start(lambda: None, lambda: reloaded.append(True))
+    _wait(updater)
+    assert reloaded == [] and updater.last_ok is True and 'Không có bản mới' in updater.last_msg
+
+
+def test_ota_failure_keeps_model_and_reports_error(tmp_path):
+    models = tmp_path / 'models'
+    _release(models, '2.0.0')
+    _point_current(models, '2.0.0')
+    reloaded = []
+    updater = model_update.ModelUpdater(str(models), _switch_script(tmp_path, models, None, code=1))
+    updater.start(lambda: None, lambda: reloaded.append(True))
+    _wait(updater)
+    assert reloaded == [] and updater.last_ok is False and 'loi gia' in updater.last_msg
+
+
+def test_refuses_while_batch_running_or_already_updating(tmp_path):
+    models = tmp_path / 'models'
+    updater = model_update.ModelUpdater(str(models), f'{sys.executable} -c "import time; time.sleep(1)"')
+    ok, msg = updater.start(lambda: 'Máy đang chạy mẻ 5', lambda: None)
+    assert not ok and msg == 'Máy đang chạy mẻ 5' and not updater.updating
+
+    assert updater.start(lambda: None, lambda: None)[0]
+    ok, msg = updater.start(lambda: None, lambda: None)
+    assert not ok and 'đang cập nhật' in msg
+    _wait(updater)
+
+
+def test_batch_lock_is_understood_by_ota_updater(tmp_path):
+    """Tệp khoá do máy đếm ghi phải làm ota_updater hoãn đổi model; xoá khoá thì OTA chạy tiếp."""
+    ota = _ota_updater()
+    lock_path = tmp_path / 'batch.running'
+    lock = model_update.BatchLock(str(lock_path))
+
+    lock.acquire()
+    data = json.loads(lock_path.read_text())
+    assert data['pid'] == os.getpid() and abs(data['started_at'] - time.time()) < 5
+    assert ota._is_batch_running(lock_path) is True
+
+    lock.release()
+    assert ota._is_batch_running(lock_path) is False
+    lock.release()  # gọi lại không lỗi
+
+
+def test_batch_lock_left_by_dead_process_is_ignored_by_ota(tmp_path):
+    """Máy đếm chết giữa mẻ (mất điện, lỗi) -> khoá mồ côi không chặn OTA mãi."""
+    ota = _ota_updater()
+    lock_path = tmp_path / 'batch.running'
+    lock_path.write_text(json.dumps({'pid': 2 ** 22 + 12345, 'started_at': time.time()}))
+    assert ota._is_batch_running(lock_path) is False

@@ -46,7 +46,7 @@ cd ..
 cp .env.example .env && chmod 600 .env
 ```
 
-Lấy bản model mới: `git -C hf-pill pull && git -C hf-pill lfs pull --include="pill-ai-pi4-ncnn/*"`.
+**Model tự cập nhật qua OTA.** Sau khi chạy `bash device/install_pi.sh` (xem `device/README.md`), chương trình nạp model từ `/opt/pill-counter/models/current`. Admin bấm Xuất bản trên web → web gọi `POST /api/update_model` → Pi tải, kiểm tra rồi nạp model mới (đang chạy mẻ thì đợi hết mẻ). Bundle trong `hf-pill` chỉ còn là bản dự phòng khi Pi chưa có bản OTA nào; lấy bản mới bằng tay: `git -C hf-pill pull && git -C hf-pill lfs pull --include="pill-ai-pi4-ncnn/*"`.
 
 ## Chạy
 

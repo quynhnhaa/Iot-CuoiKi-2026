@@ -55,6 +55,7 @@ from flask import (Flask, Response, abort, jsonify, render_template, request,
 # Giá trị nằm trong 3 file config/hardware.json, config/camera.json, config/process.json
 # (ý nghĩa từng khoá: config/README.md). Ở đây chỉ đọc ra thành hằng số để code dùng.
 import config as config_files
+import model_update
 
 HW = config_files.load("hardware")
 CAM = config_files.load("camera")
@@ -961,6 +962,7 @@ class PillAnalyzer:
 
     def __init__(self, camera):
         self.camera = camera
+        self.model_version = None
         self.on = False
         self.loading = False
         self.waiting = False
@@ -996,11 +998,14 @@ class PillAnalyzer:
             import camera as gate_module      # camera.py của gói hf-pill
             self.gate_module = gate_module
             self.MotionGate = gate_module.MotionGate
-            cfg = infer.load_runtime_config(os.path.join(PILL_DIR, "runtime-config.json"))
+            # Model: bản OTA đang dùng (/opt/pill-counter/models/current), chưa có thì bundle chép tay.
+            bundle_dir, config_path, version = model_update.model_paths(PILL_DIR)
+            cfg = infer.load_runtime_config(config_path)
             cfg["threads"] = PILL_THREADS
             self.infer = infer
-            self.predictor = infer.Predictor(os.path.join(PILL_DIR, "bundle"), keep_loaded=True, **cfg)
-            print("[Pill] Đã nạp model")
+            self.predictor = infer.Predictor(bundle_dir, keep_loaded=True, **cfg)
+            self.model_version = version
+            print(f"[Pill] Đã nạp model {'v' + version if version else '(bundle chép tay)'} từ {bundle_dir}")
         finally:
             self.loading = False
 
@@ -1062,6 +1067,8 @@ class PillAnalyzer:
         with self.model_lock:
             if self._closed:
                 raise RuntimeError("model đã đóng")
+            if self.predictor is None:          # vừa đổi model OTA (reload) -> nạp bản mới
+                self._load()
             res = self.predictor.predict(img, count_only=count_only)
         ok, jpg = cv2.imencode(".jpg", self.infer.annotate(img, res), [cv2.IMWRITE_JPEG_QUALITY, 80])
         defects = sum(1 for o in res["objects"] if o.get("defect", {}).get("status") == "DEFECTIVE")
@@ -1084,6 +1091,14 @@ class PillAnalyzer:
     def state(self):
         return {"on": self.on, "loading": self.loading, "waiting": self.waiting, "error": self.error,
                 "seq": self.seq, "result": self.summary}
+
+    def reload(self):
+        """Bỏ model đang nạp; lần predict tới nạp bản OTA mới (gọi sau khi OTA đổi current)."""
+        with self.model_lock:
+            if self.predictor is not None:
+                self.predictor.close()
+            self.predictor = None
+            self.model_version = None
 
     def close(self):
         # Đợi lần predict đang chạy dở xong rồi mới giải phóng model
@@ -1546,6 +1561,8 @@ class AutoCycle:
     def _start(self, cfg, batch_id):
         if self.running:
             return False, "Chu trình đang chạy"
+        if model_updater.updating:
+            return False, "Máy đang cập nhật model AI, thử lại sau ít phút"
         if cfg:
             self.set_cfg(cfg)
         self.abort.clear()
@@ -1559,6 +1576,7 @@ class AutoCycle:
         self._uploads = []
         self.warnings = []
         self.running = True
+        batch_lock.acquire()                    # OTA không đổi model khi đang chạy mẻ
         self._thread = threading.Thread(target=self._run, daemon=True)
         self._thread.start()
         return True, "Bắt đầu"
@@ -1807,6 +1825,7 @@ class AutoCycle:
             finished = False
         if finished:
             self._finish()
+        batch_lock.release()
         self.running = False
 
     def _finish(self):
@@ -1924,6 +1943,8 @@ pill = PillAnalyzer(camera)
 pill_rec = PillRecorder(camera, pill)
 web = WebClient(WEB_SERVER_URL, WEB_API_KEY)
 auto = AutoCycle(robot, camera, pill, web)
+model_updater = model_update.ModelUpdater()
+batch_lock = model_update.BatchLock()
 app = Flask(__name__)
 app.json.ensure_ascii = False      # JSON trả về giữ nguyên tiếng Việt (dễ đọc khi gỡ lỗi)
 
@@ -2041,7 +2062,8 @@ def _api_status():
                          "counts": r["counts"], "web": r["web"], "web_msg": r["web_msg"],
                          "image": r.get("image"), "image_msg": r.get("image_msg", "")}
                         for r in a["results"]],
-            "server": web.state()}
+            "server": web.state(),
+            "model": model_updater.state()}
 
 
 @app.route("/api/start", methods=["POST"])
@@ -2075,6 +2097,23 @@ def api_stop():
     auto.stop()
     print(f"[API] Web yêu cầu dừng mẻ {bid} (từ {request.remote_addr})")
     return jsonify(ok=True, stopped=True, batch_id=bid, status=_api_status())
+
+
+@app.route("/api/update_model", methods=["POST"])
+def api_update_model():
+    """Web vừa xuất bản model -> chạy OTA 1 lần (tải, kiểm SHA-256, self-test, đổi bản) rồi nạp lại model.
+
+    Đang chạy mẻ thì từ chối (409): web gọi lại khi mẻ kết thúc. Trả lời ngay, OTA chạy nền;
+    tiến trình xem ở "model" trong /api/status.
+    """
+    def busy():
+        return f"Máy đang chạy mẻ {auto.batch_id}" if auto.running else None
+
+    ok, msg = model_updater.start(busy, pill.reload)
+    if not ok:
+        return jsonify(ok=False, error=msg, status=_api_status()), 409
+    print(f"[API] Web yêu cầu cập nhật model (từ {request.remote_addr})")
+    return jsonify(ok=True, message=msg, status=_api_status()), 202
 
 
 @app.route("/api/status")
