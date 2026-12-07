@@ -46,6 +46,9 @@ sys.path.insert(0, str(SCRIPT_DIR))
 from package_model_bundle import build_demo_files, collect_input_files, package_bundle  # noqa: E402
 
 VERSION_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$')
+# Ten model nhan dien di vao bien moi truong cua lenh shell: chi cho phep ky tu an toan.
+RECOGNIZER_RE = re.compile(r'^[a-z0-9_]{1,32}$')
+DEFAULT_RECOGNIZER = 'dinov2_small'
 CHUNK_BYTES = 1024 * 1024
 MAX_DATASET_ZIP_BYTES = 2 * 1024 * 1024 * 1024
 MAX_EXTRACTED_DATASET_BYTES = 4 * 1024 * 1024 * 1024
@@ -620,13 +623,21 @@ def process_one_job(
         client.fail_job(str(job['fail_url']), f'Phien ban muc tieu khong hop le: {version!r}')
         return True
 
+    recognizer = str(job.get('recognizer') or DEFAULT_RECOGNIZER).strip()
+    if not RECOGNIZER_RE.match(recognizer):
+        client.fail_job(str(job['fail_url']), f'Model nhan dien khong hop le: {recognizer!r}')
+        return True
+
     target_codes = [str(t['code']) for t in job.get('targets', [])]
     job_target_labels: list[str] = []
     for target in job.get('targets', []):
         label = str(target.get('recognition_label') or '').strip() or str(target.get('code') or '').strip()
         if label and label not in job_target_labels:
             job_target_labels.append(label)
-    print(f'[WORKER] Da nhan job #{job_id}: version=v{version}, targets={target_codes}, labels={job_target_labels}')
+    print(
+        f'[WORKER] Da nhan job #{job_id}: version=v{version}, recognizer={recognizer}, '
+        f'targets={target_codes}, labels={job_target_labels}'
+    )
 
     work_root.mkdir(parents=True, exist_ok=True)
     job_dir = work_root / f'job_{job_id}_v{version}'
@@ -679,6 +690,8 @@ def process_one_job(
                 'TARGET_VERSION': version,
                 'DATASET_DIR': str(dataset_dir),
                 'EXPORT_DIR': str(export_dir),
+                # Model nhan dien nguoi dung chon tren Web (dinov2_small, convnext_femto, convnext_nano).
+                'RECOGNIZER': recognizer,
             }
             effective_timeout = (
                 float(train_timeout_seconds)

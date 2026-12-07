@@ -1,0 +1,228 @@
+"""Chon model nhan dien khi tao yeu cau train va smoke test NCNN cho goi Pi 4."""
+from __future__ import annotations
+
+import importlib.util
+import json
+import sys
+import zipfile
+from pathlib import Path
+
+import pytest
+
+from conftest import auth_headers, make_user
+
+FAKE_PNG = b'\x89PNG\r\n\x1a\n' + b'\x00' * 32
+REPO_ROOT = Path(__file__).resolve().parents[3]
+
+
+def _load(name: str, path: Path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _seed_target(client, admin_hdrs):
+    up = client.post(
+        '/api/targets/with-images',
+        headers=admin_hdrs,
+        data={'code': 'MC-REC', 'name': 'Viên thử', 'recognition_label': 'rec_1'},
+        files=[
+            ('images', ('a.png', FAKE_PNG, 'image/png')),
+            ('images', ('b.png', FAKE_PNG, 'image/png')),
+        ],
+    )
+    assert up.status_code == 201
+
+
+def test_training_job_stores_selected_recognizer_and_claim_returns_it(client, tmp_path, monkeypatch):
+    from app.config import get_settings
+
+    settings = get_settings()
+    monkeypatch.setattr(settings, 'target_images_dir', tmp_path / 'target-images')
+    admin_hdrs = auth_headers(client, 'rec-admin', 'admin')
+    _, trainer_key = make_user(client, 'rec-gpu', 'trainer')
+    worker_hdrs = {'X-API-Key': trainer_key}
+    _seed_target(client, admin_hdrs)
+
+    # Khong gui recognizer -> model mac dinh cua goi Pi 4
+    default_job = client.post('/api/training-jobs', headers=admin_hdrs, json={'target_version': '3.0.0'})
+    assert default_job.status_code == 201
+    assert default_job.json()['recognizer'] == 'dinov2_small'
+
+    chosen = client.post(
+        '/api/training-jobs',
+        headers=admin_hdrs,
+        json={'target_version': '3.0.1', 'recognizer': 'convnext_nano'},
+    )
+    assert chosen.status_code == 201
+    assert chosen.json()['recognizer'] == 'convnext_nano'
+
+    # Model khong chay duoc tren goi NCNN (hoac ten la) -> 422, khong tao job
+    for bad in ('mobileclip2_s0', 'dinov2_base', 'rm -rf'):
+        rejected = client.post(
+            '/api/training-jobs',
+            headers=admin_hdrs,
+            json={'target_version': '3.0.9', 'recognizer': bad},
+        )
+        assert rejected.status_code == 422, bad
+
+    listed = {job['target_version']: job['recognizer'] for job in client.get('/api/training-jobs', headers=admin_hdrs).json()}
+    assert listed == {'3.0.0': 'dinov2_small', '3.0.1': 'convnext_nano'}
+
+    first = client.post('/api/training-jobs/claim', headers=worker_hdrs).json()
+    second = client.post('/api/training-jobs/claim', headers=worker_hdrs).json()
+    assert (first['target_version'], first['recognizer']) == ('3.0.0', 'dinov2_small')
+    assert (second['target_version'], second['recognizer']) == ('3.0.1', 'convnext_nano')
+    assert client.get(f'/api/training-jobs/{second["id"]}', headers=admin_hdrs).json()['recognizer'] == 'convnext_nano'
+
+
+def test_migration_007_adds_recognizer_with_default_for_existing_jobs(tmp_path):
+    from sqlalchemy import create_engine, inspect, text
+
+    migrations = Path(__file__).resolve().parents[1] / 'migrations'
+    mig_006 = _load('mig_006_for_007', migrations / '006_create_ota_and_training_tables.py')
+    mig_007 = _load('mig_007_mod', migrations / '007_add_training_job_recognizer.py')
+
+    engine = create_engine(f'sqlite:///{tmp_path / "upgrade_007.db"}')
+    try:
+        with engine.begin() as conn:
+            conn.execute(text('CREATE TABLE users (id INTEGER PRIMARY KEY, username VARCHAR(64))'))
+        # 007 truoc 006 -> bao loi ro rang thay vi tao bang thieu cot
+        with pytest.raises(RuntimeError):
+            mig_007.run_migration(engine)
+        mig_006.run_migration(engine)
+        with engine.begin() as conn:
+            conn.execute(text(
+                "INSERT INTO training_jobs (target_version, status, created_at) VALUES ('1.0.0', 'done', '2026-12-01')"
+            ))
+        mig_007.run_migration(engine)
+        mig_007.run_migration(engine)  # chay lai khong loi
+        assert 'recognizer' in {c['name'] for c in inspect(engine).get_columns('training_jobs')}
+        with engine.begin() as conn:
+            assert conn.execute(text('SELECT recognizer FROM training_jobs')).scalar_one() == 'dinov2_small'
+    finally:
+        engine.dispose()
+
+
+def _ncnn_manifest(smoke: dict, files: dict | None = None) -> dict:
+    return {
+        'version': '4.0.0',
+        'files': files if files is not None else {
+            'recognition_dinov2_small.ncnn.param': 'a' * 64,
+            'recognition_dinov2_small.ncnn.bin': 'b' * 64,
+            'smoke/recognition_image.npy': 'c' * 64,
+            'smoke/recognition_geometry.npy': 'd' * 64,
+            'smoke/recognition_expected.npy': 'e' * 64,
+        },
+        'smoke_tests': [smoke],
+    }
+
+
+NCNN_SMOKE = {
+    'runtime': 'ncnn',
+    'model': 'recognition_dinov2_small.ncnn.bin',
+    'input': 'smoke/recognition_image.npy',
+    'extra_inputs': ['smoke/recognition_geometry.npy'],
+    'expected_output': 'smoke/recognition_expected.npy',
+    'atol': 0.05,
+    'expected_shape': [1, 5],
+    'expected_class_index': 2,
+}
+
+
+def test_quality_gate_accepts_ncnn_smoke_tests_and_rejects_incomplete_pairs():
+    from app.services.quality_gate import validate_manifest_evaluation
+
+    validate_manifest_evaluation(_ncnn_manifest(dict(NCNN_SMOKE)))
+
+    bad_cases = [
+        # Thieu .ncnn.param di kem
+        _ncnn_manifest(dict(NCNN_SMOKE), files={
+            'recognition_dinov2_small.ncnn.bin': 'b' * 64,
+            'smoke/recognition_image.npy': 'c' * 64,
+            'smoke/recognition_geometry.npy': 'd' * 64,
+            'smoke/recognition_expected.npy': 'e' * 64,
+        }),
+        # Runtime ncnn nhung tro vao .onnx
+        _ncnn_manifest(dict(NCNN_SMOKE, model='recognition.onnx')),
+        # Runtime la
+        _ncnn_manifest(dict(NCNN_SMOKE, runtime='tflite')),
+        # Input phu khong phai .npy / khong co trong goi
+        _ncnn_manifest(dict(NCNN_SMOKE, extra_inputs=['smoke/geo.bin'])),
+        _ncnn_manifest(dict(NCNN_SMOKE, expected_output='smoke/missing.npy')),
+        _ncnn_manifest(dict(NCNN_SMOKE, atol=-1)),
+    ]
+    for manifest in bad_cases:
+        with pytest.raises(ValueError):
+            validate_manifest_evaluation(manifest)
+
+
+def test_package_bundle_validates_ncnn_smoke_tests():
+    package = _load('package_bundle_ncnn', REPO_ROOT / 'model' / 'scripts' / 'package_model_bundle.py')
+    files = set(_ncnn_manifest(NCNN_SMOKE)['files'])
+    assert package._validate_smoke_tests([dict(NCNN_SMOKE)], files) == [NCNN_SMOKE]
+    with pytest.raises(ValueError):
+        package._validate_smoke_tests([dict(NCNN_SMOKE)], files - {'recognition_dinov2_small.ncnn.param'})
+    with pytest.raises(ValueError):
+        package._validate_smoke_tests([dict(NCNN_SMOKE)], files - {'smoke/recognition_geometry.npy'})
+    with pytest.raises(ValueError):
+        package._validate_smoke_tests([dict(NCNN_SMOKE, runtime='tflite')], files)
+
+
+def test_worker_passes_selected_recognizer_to_train_command_and_rejects_unsafe_names(tmp_path):
+    worker = _load('train_worker_recognizer', REPO_ROOT / 'model' / 'scripts' / 'train_worker.py')
+
+    class _StubClient:
+        def __init__(self, recognizer):
+            self.recognizer = recognizer
+            self.failed_log = None
+
+        def claim_next(self):
+            job = {
+                'id': 11,
+                'target_version': '11.0.0',
+                'note': None,
+                'dataset_url': '/api/training-jobs/11/dataset.zip',
+                'complete_url': '/api/training-jobs/11/complete',
+                'fail_url': '/api/training-jobs/11/fail',
+                'targets': [{'code': 'MC-REC', 'recognition_label': 'rec_1'}],
+            }
+            if self.recognizer is not None:
+                job['recognizer'] = self.recognizer
+            return job
+
+        def download_dataset(self, _url, dest_zip):
+            dest_zip.parent.mkdir(parents=True, exist_ok=True)
+            with zipfile.ZipFile(dest_zip, 'w') as zf:
+                zf.writestr('dataset_manifest.json', json.dumps({'images': []}))
+
+        def complete_job(self, *_args, **_kwargs):
+            return {}
+
+        def fail_job(self, _url, log):
+            self.failed_log = log
+
+    seen = tmp_path / 'seen.txt'
+    fake_train = tmp_path / 'fake_train.py'
+    fake_train.write_text(
+        'import os, pathlib, sys\n'
+        f'pathlib.Path({str(seen)!r}).write_text(os.environ["RECOGNIZER"])\n'
+        'sys.exit(3)\n',
+        encoding='utf-8',
+    )
+    command = f'"{sys.executable}" "{fake_train}"'
+
+    for recognizer, expected in (('convnext_femto', 'convnext_femto'), (None, 'dinov2_small')):
+        seen.unlink(missing_ok=True)
+        stub = _StubClient(recognizer)
+        worker.process_one_job(client=stub, work_root=tmp_path / 'jobs', demo=False, train_cmd=command)
+        assert seen.read_text() == expected
+        assert stub.failed_log is not None  # lenh train gia thoat ma 3
+
+    seen.unlink(missing_ok=True)
+    stub = _StubClient('x; touch /tmp/pwned')
+    worker.process_one_job(client=stub, work_root=tmp_path / 'jobs', demo=False, train_cmd=command)
+    assert not seen.exists()
+    assert 'Model nhan dien khong hop le' in stub.failed_log
