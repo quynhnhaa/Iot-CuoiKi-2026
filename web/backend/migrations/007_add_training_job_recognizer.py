@@ -27,7 +27,8 @@ def run_migration(target_engine=engine) -> None:
         else:
             columns = {
                 row[0] for row in connection.execute(text(
-                    "SELECT column_name FROM information_schema.columns WHERE table_name = 'training_jobs'"
+                    "SELECT column_name FROM information_schema.columns "
+                    "WHERE table_name = 'training_jobs' AND table_schema = current_schema()"
                 ))
             }
             if not columns:

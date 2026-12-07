@@ -311,3 +311,67 @@ def test_delete_release_rules(client, session_factory, tmp_path, monkeypatch):
     # Nguoi khong phai admin khong xoa duoc
     op_hdrs = auth_headers(client, 'rel-del-op', 'operator')
     assert client.delete(f'/api/model-releases/{ids["5.1.0"]}', headers=op_hdrs).status_code == 403
+
+
+def test_delete_blocked_while_pi_downloads_that_release(client, session_factory, tmp_path, monkeypatch):
+    """Pi dang tai/kiem tra ban da luu tru (vd vua quay lai ban khac giua chung): chua cho xoa."""
+    from app.config import get_settings
+    from app.models import DeviceOtaStatus, ModelRelease
+
+    monkeypatch.setattr(get_settings(), 'model_releases_dir', tmp_path)
+    admin_hdrs = auth_headers(client, 'rel-dl-admin', 'admin')
+    machine_id, _ = make_user(client, 'rel-dl-pi', 'machine')
+    testing_session, _ = session_factory
+    with testing_session() as session:
+        (tmp_path / '6.1.0.tar.gz').write_bytes(b'x')
+        rel = ModelRelease(version='6.1.0', status='archived', filename='f', stored_name='6.1.0.tar.gz',
+                           sha256='0' * 64, size_bytes=1, manifest_json='{}')
+        session.add(rel)
+        status_row = DeviceOtaStatus(machine_user_id=machine_id, current_version='6.0.0',
+                                     target_version='6.1.0', state='downloading')
+        session.add(status_row)
+        session.commit()
+        rid = rel.id
+
+    blocked = client.delete(f'/api/model-releases/{rid}', headers=admin_hdrs)
+    assert blocked.status_code == 409 and 'đang tải' in blocked.json()['detail']
+
+    with testing_session() as session:
+        session.query(DeviceOtaStatus).update({'state': 'failed'})
+        session.commit()
+    assert client.delete(f'/api/model-releases/{rid}', headers=admin_hdrs).status_code == 204
+
+
+def test_delete_still_succeeds_when_file_cannot_be_removed(client, session_factory, tmp_path, monkeypatch):
+    from pathlib import Path as _Path
+
+    from app.config import get_settings
+    from app.models import ModelRelease
+
+    monkeypatch.setattr(get_settings(), 'model_releases_dir', tmp_path)
+    admin_hdrs = auth_headers(client, 'rel-unlink-admin', 'admin')
+    testing_session, _ = session_factory
+    with testing_session() as session:
+        rel = ModelRelease(version='6.2.0', status='draft', filename='f', stored_name='6.2.0.tar.gz',
+                           sha256='0' * 64, size_bytes=1, manifest_json='{}')
+        session.add(rel)
+        session.commit()
+        rid = rel.id
+
+    def deny(self, missing_ok=False):  # noqa: ARG001
+        raise PermissionError('khong co quyen')
+
+    monkeypatch.setattr(_Path, 'unlink', deny)
+    assert client.delete(f'/api/model-releases/{rid}', headers=admin_hdrs).status_code == 204
+
+
+def test_unknown_recognizer_value_does_not_break_job_list(client, session_factory):
+    from app.models import TrainingJob
+
+    admin_hdrs = auth_headers(client, 'rec-unknown-admin', 'admin')
+    testing_session, _ = session_factory
+    with testing_session() as session:
+        session.add(TrainingJob(target_version='9.0.0', status='pending', recognizer='mo_hinh_la'))
+        session.commit()
+    response = client.get('/api/training-jobs', headers=admin_hdrs)
+    assert response.status_code == 200 and response.json()[0]['recognizer'] == 'dinov2_small'

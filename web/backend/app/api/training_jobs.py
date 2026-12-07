@@ -65,7 +65,11 @@ def _as_utc(value: datetime | None) -> datetime | None:
 
 def _job_recognizer(job: TrainingJob) -> TrainingRecognizer:
     # Job tao truoc migration 007 khong co gia tri -> dung model mac dinh cua goi Pi 4.
-    return TrainingRecognizer(job.recognizer or DEFAULT_TRAINING_RECOGNIZER.value)
+    # Gia tri la (sua tay, phien ban moi hon ghi) -> dung mac dinh, khong lam hong ca danh sach.
+    try:
+        return TrainingRecognizer(job.recognizer or DEFAULT_TRAINING_RECOGNIZER.value)
+    except ValueError:
+        return DEFAULT_TRAINING_RECOGNIZER
 
 
 def _release_summaries(session: Session, jobs: list[TrainingJob]) -> dict[int, TrainingJobReleaseSummary]:

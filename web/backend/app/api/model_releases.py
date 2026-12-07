@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 import gzip
 import hashlib
 import json
+import logging
 import os
 import re
 import tarfile
@@ -49,6 +50,7 @@ CHUNK_BYTES = 1024 * 1024
 MAX_MANIFEST_BYTES = 1 * 1024 * 1024
 MAX_UNCOMPRESSED_MULTIPLIER = 4
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix='/model-releases', tags=['model-releases'])
 device_router = APIRouter(prefix='/device/model', tags=['device-ota'])
 
@@ -567,6 +569,17 @@ def delete_release(
             status.HTTP_409_CONFLICT,
             f'Raspberry Pi đang chạy v{release.version}; đợi máy cập nhật xong rồi mới xoá',
         )
+    downloading_on = session.scalar(
+        select(DeviceOtaStatus.id).where(
+            DeviceOtaStatus.target_version == release.version,
+            DeviceOtaStatus.state.in_([DeviceOtaState.DOWNLOADING.value, DeviceOtaState.VERIFYING.value]),
+        )
+    )
+    if downloading_on is not None:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            f'Raspberry Pi đang tải v{release.version}; đợi máy tải xong rồi mới xoá',
+        )
 
     was_archived = ReleaseStatus(release.status) is ReleaseStatus.ARCHIVED
     archive_path = get_settings().model_releases_dir / release.stored_name
@@ -585,7 +598,11 @@ def delete_release(
     )
     session.commit()
     # Xoa file sau khi commit: loi CSDL thi file van con, khong mat goi cua ban ghi con ton tai.
-    archive_path.unlink(missing_ok=True)
+    # Ban ghi da xoa xong: loi xoa file (quyen, o dia) chi ghi log, khong tra 500.
+    try:
+        archive_path.unlink(missing_ok=True)
+    except OSError as error:
+        logger.warning('Da xoa ban ghi v%s nhung khong xoa duoc file %s: %s', version, archive_path, error)
 
 
 @router.get('/devices', response_model=list[DeviceOtaStatusRead], dependencies=[Depends(require_admin)])
