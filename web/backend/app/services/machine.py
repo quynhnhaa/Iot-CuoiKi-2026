@@ -251,5 +251,7 @@ def update_model() -> dict[str, Any]:
     if code in (200, 202) and body.get('ok'):
         return {'state': 'started', 'message': message}
     if code == 409:
-        return {'state': 'busy', 'message': message}
+        # reason: 'updating' (Pi dang cap nhat ban khac) | 'batch' (dang chay me). Pi cu khong gui -> 'batch'.
+        reason = 'updating' if body.get('reason') == 'updating' else 'batch'
+        return {'state': 'busy', 'message': message, 'reason': reason}
     return {'state': 'error', 'message': message}

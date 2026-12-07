@@ -388,6 +388,10 @@ export type ModelRelease = {
 export type PiUpdateResult = {
   state: 'started' | 'busy' | 'offline' | 'disabled' | 'error'
   message: string
+  /** Chỉ khi busy: Pi đang cập nhật bản khác hay đang chạy mẻ. */
+  reason?: 'updating' | 'batch'
+  /** Web đang tự gọi lại Pi ở nền (khi busy hoặc offline). */
+  retrying?: boolean
 }
 
 export type DeviceOtaStatus = {

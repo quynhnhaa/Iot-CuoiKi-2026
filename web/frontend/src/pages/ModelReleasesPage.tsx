@@ -163,16 +163,23 @@ export function ModelReleasesPage() {
   }
 
   function showPiUpdate(prefix: string, result: PiUpdateResult | null | undefined) {
+    const lead = prefix ? `${prefix} ` : ''
     const state = result?.state
     if (state === 'started') {
-      toast.success(`${prefix} Máy đếm đang tải và nạp model mới (vài phút).`)
+      toast.success(`${lead}Máy đếm đang tải và nạp model mới (vài phút).`)
+    } else if (state === 'busy' && result?.reason === 'updating') {
+      toast.info(`${lead}Máy đếm đang cập nhật bản trước; web sẽ tự báo lại khi máy cập nhật xong.`)
     } else if (state === 'busy') {
-      toast.info(`${prefix} Máy đếm đang bận (${result?.message}); sẽ tự cập nhật khi mẻ kết thúc.`)
+      toast.info(`${lead}Máy đếm đang bận (${result?.message}); sẽ tự cập nhật khi mẻ kết thúc.`)
     } else if (state === 'disabled') {
-      toast.info(`${prefix} Web chưa nối máy đếm (WEB_MACHINE_URL); Pi sẽ cập nhật khi khởi động lại.`)
+      toast.info(`${lead}Web chưa nối máy đếm (WEB_MACHINE_URL); Pi sẽ cập nhật khi khởi động lại.`)
+    } else if (state === 'offline' && result?.retrying) {
+      toast.warning(
+        `${lead}Chưa kết nối được máy đếm; web sẽ thử lại trong ~10 phút. Máy tắt lâu hơn thì Pi tự cập nhật khi khởi động lại.`,
+      )
     } else {
       toast.warning(
-        `${prefix} Không báo được máy đếm (${result?.message ?? 'không rõ'}). Bấm "Cập nhật lại máy" khi máy bật lại, hoặc khởi động lại Pi.`,
+        `${lead}Không báo được máy đếm (${result?.message ?? 'không rõ'}). Bấm "Cập nhật lại máy" khi máy bật lại, hoặc khởi động lại Pi.`,
       )
     }
   }

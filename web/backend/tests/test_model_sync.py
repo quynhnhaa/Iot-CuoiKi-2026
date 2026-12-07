@@ -44,7 +44,8 @@ def pi(monkeypatch):
     monkeypatch.setattr(
         model_sync,
         'request_update_in_background',
-        lambda: model_sync.request_update_with_retry(sleep=lambda _s: None),
+        lambda **kw: bool(model_sync.request_update_with_retry(
+            attempts=kw.get('attempts', model_sync.RETRY_ATTEMPTS), sleep=lambda _s: None)),
     )
     yield fake
     machine.set_transport(old)
@@ -105,9 +106,14 @@ def test_publish_tells_pi_to_update_immediately(client, tmp_path, setup, pi):
 def test_pi_busy_at_publish_then_updates_when_batch_ends(client, tmp_path, setup, pi):
     _device_on(client, '6.0.0')
     rid = _release(client, tmp_path, '7.0.0')
-    pi.update_replies = [(409, {'ok': False, 'error': 'Máy đang chạy mẻ 3'})]
+    # Pi dang chay me: tu choi lan dau va ca dot goi lai o nen (me con chay).
+    pi.update_replies = [(409, {'ok': False, 'error': 'Máy đang chạy mẻ 3', 'reason': 'batch'})] * 41
     published = client.post(f'/api/model-releases/{rid}/publish', headers=setup).json()
-    assert published['pi_update'] == {'state': 'busy', 'message': 'Máy đang chạy mẻ 3'}
+    assert published['pi_update'] == {
+        'state': 'busy', 'message': 'Máy đang chạy mẻ 3', 'reason': 'batch', 'retrying': True,
+    }
+    assert pi.update_calls == 1 + model_sync.PUBLISH_RETRY_ATTEMPTS
+    pi.update_calls = 1
 
     # Ngay luc ket thuc me Pi con ban 2 lan (dang dung dong co, gui ket qua) roi moi nhan.
     pi.update_replies = [(409, {'ok': False, 'error': 'ban'}), (409, {'ok': False, 'error': 'ban'})]
@@ -143,3 +149,50 @@ def test_manual_update_button_and_publish_without_machine(client, tmp_path, setu
     rid = _release(client, tmp_path, '7.1.0')
     published = client.post(f'/api/model-releases/{rid}/publish', headers=setup).json()
     assert published['pi_update']['state'] == 'disabled'
+
+
+def test_publish_while_pi_is_updating_another_version_retries_until_pi_accepts(client, tmp_path, setup, pi):
+    """Xuat ban luc Pi dang cap nhat ban truoc: truoc day khong ai goi lai (chi goi khi het me)."""
+    rid = _release(client, tmp_path, '7.2.0')
+    pi.update_replies = [(409, {'ok': False, 'error': 'Máy đang cập nhật model', 'reason': 'updating'})] * 3
+    published = client.post(f'/api/model-releases/{rid}/publish', headers=setup).json()
+    assert published['pi_update']['reason'] == 'updating' and published['pi_update']['retrying'] is True
+    assert pi.update_calls == 4                              # 1 lan ngay + 2 lan bi tu choi + 1 lan nhan
+
+
+def test_publish_while_pi_is_off_retries_in_background(client, tmp_path, setup, pi):
+    rid = _release(client, tmp_path, '7.3.0')
+    pi.down = True
+    published = client.post(f'/api/model-releases/{rid}/publish', headers=setup).json()
+    assert published['pi_update']['state'] == 'offline' and published['pi_update']['retrying'] is True
+
+
+def test_old_pi_without_reason_is_treated_as_batch(pi):
+    pi.update_replies = [(409, {'ok': False, 'error': 'Máy đang chạy mẻ 1'})]
+    assert machine.update_model()['reason'] == 'batch'
+
+
+def test_background_retry_runs_one_thread_at_a_time(monkeypatch):
+    """Nhieu lan ket thuc me / xuat ban lien tiep: khong mo chong nhieu luong cung goi Pi."""
+    import threading
+
+    monkeypatch.setattr(machine, 'is_enabled', lambda: True)
+    gate = threading.Event()
+    calls = []
+
+    def fake_update():
+        calls.append(threading.current_thread().name)
+        gate.wait(5)
+        return {'state': 'started'}
+
+    monkeypatch.setattr(machine, 'update_model', fake_update)
+    assert model_sync.request_update_in_background(sleep=lambda _s: None) is True
+    for _ in range(5):
+        assert model_sync.request_update_in_background(sleep=lambda _s: None) is False
+    gate.set()
+    for _ in range(100):
+        if model_sync._worker is None:
+            break
+        threading.Event().wait(0.05)
+    assert model_sync._worker is None
+    assert len(calls) == 2                                   # dot dau + dung 1 dot gom cac yeu cau den sau

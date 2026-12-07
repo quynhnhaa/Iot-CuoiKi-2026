@@ -150,12 +150,12 @@ journalctl -u pill-ota.service -f
 Từ lúc này, **Web chủ động báo Pi cập nhật**, Pi không hỏi server định kỳ nữa:
 
 1. Admin bấm **Xuất bản** (hoặc **Quay lại bản này**) → Web gọi `POST http://<pi>:5000/api/update_model` (`WEB_MACHINE_URL`).
-2. Pi đang chạy mẻ → trả `409`, không làm gì. Khi mẻ kết thúc (Pi gọi `/finish`, hoặc người vận hành bấm Kết thúc / Huỷ), Web gọi lại (thử lại vài lần trong ~1 phút vì Pi còn đang dừng động cơ, gửi kết quả).
+2. Pi đang chạy mẻ → trả `409` (`reason: batch`), không làm gì. Khi mẻ kết thúc (Pi gọi `/finish`, hoặc người vận hành bấm Kết thúc / Huỷ), Web gọi lại (thử lại vài lần trong ~1 phút vì Pi còn đang dừng động cơ, gửi kết quả). Pi đang cập nhật bản trước (`reason: updating`) hoặc không kết nối được → Web tự gọi lại ở nền, 15 giây một lần trong ~10 phút (mỗi lúc chỉ một luồng gọi lại).
 3. Pi rảnh → trả `202` ngay, rồi chạy nền `sudo -n systemctl start pill-ota.service` (`install_pi.sh` chỉ cho phép đúng lệnh này). Trong lúc này Pi từ chối bắt đầu mẻ mới.
 4. `ota_updater.py --once`: hỏi `GET /api/device/model/latest`, tải gói, kiểm `SHA-256`, giải nén vào `releases/v<version>/`, dùng chung file trùng với bản cũ (hard link), chạy `self_test.py` (đủ tệp, `SHA-256`, smoke test NCNN), rồi đổi symlink `current`.
 5. Chương trình máy đếm thấy `current` đổi → bỏ model cũ, lần predict tới nạp bản mới. Trước mỗi lần predict và lúc bắt đầu mẻ nó cũng so model đang nạp với `current`, nên bản do OTA lúc khởi động máy đổi cũng được nạp. Tiến trình xem ở `model` trong `GET /api/status` của Pi (`version` = bản `current`, `loaded_version` = bản đang nạp thật).
 6. Chương trình máy đếm ghi tệp khoá `/run/pill-counter/batch.running` suốt lúc chạy mẻ, nên cả lần OTA chạy lúc khởi động (`pill-ota.timer`, 90 giây sau khi bật máy, để bắt kịp bản xuất bản lúc Pi tắt) cũng không đổi model giữa mẻ.
-7. Pi tắt hoặc mất mạng lúc xuất bản → bấm **Cập nhật lại máy** trên trang Phiên bản AI, hoặc khởi động lại Pi.
+7. Pi tắt hoặc mất mạng lâu hơn ~10 phút sau khi xuất bản → bấm **Cập nhật lại máy** trên trang Phiên bản AI, hoặc khởi động lại Pi (OTA lúc khởi động tự lấy bản đang phát hành).
 
 > **Cơ chế cách ly bản hỏng (`staging/v<version>.failed`) và cách gỡ thủ công:**
 > - Khi một gói model gặp lỗi xác định của chính gói đó (cấu trúc `.tar.gz`/`manifest.json` không hợp lệ, trượt kiểm tra toàn vẹn/smoke-test trong `self_test.py` với mã thoát `10`, sai `SHA-256` 3 chu kỳ liên tiếp, ), `ota_updater.py` ghi mã băm của gói lỗi vào `/opt/pill-counter/models/staging/v<version>.failed` để các lần OTA tiếp theo bỏ qua mã `SHA-256` đó.

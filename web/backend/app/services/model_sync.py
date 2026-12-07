@@ -21,6 +21,14 @@ logger = logging.getLogger(__name__)
 
 RETRY_ATTEMPTS = 6
 RETRY_DELAY_SECONDS = 10.0
+# Xuat ban luc Pi dang cap nhat ban khac / dang tat: thu lai lau hon (OTA tai + self-test mat vai phut).
+PUBLISH_RETRY_ATTEMPTS = 40
+PUBLISH_RETRY_DELAY_SECONDS = 15.0
+RETRY_STATES = frozenset({'busy', 'offline'})
+
+_lock = threading.Lock()
+_worker: threading.Thread | None = None
+_pending: tuple[int, float] | None = None
 
 
 def needs_update(session: Session) -> bool:
@@ -34,30 +42,66 @@ def needs_update(session: Session) -> bool:
     return not running or any(version != published for version in running)
 
 
-def request_update() -> dict[str, Any]:
-    """Goi Pi mot lan; tra ve ket qua cho giao dien."""
-    return machine.update_model()
-
-
 def request_update_with_retry(
     *,
     attempts: int = RETRY_ATTEMPTS,
     delay: float = RETRY_DELAY_SECONDS,
     sleep: Callable[[float], None] = time.sleep,
 ) -> dict[str, Any]:
-    """Goi lai khi Pi con ban (vua xong me). Dung khi da bat dau, may tat hoac loi khac."""
+    """Goi lai khi Pi con ban hoac chua ket noi duoc. Dung khi da bat dau, bi tat (disabled) hoac loi khac."""
     result: dict[str, Any] = {'state': 'busy'}
     for attempt in range(attempts):
         if attempt:
             sleep(delay)
         result = machine.update_model()
-        if result['state'] != 'busy':
+        if result['state'] not in RETRY_STATES:
             break
-    logger.info('Cap nhat model sau khi ket thuc me: %s', result)
+    logger.info('Cap nhat model (thu lai): %s', result)
     return result
 
 
-def request_update_in_background() -> None:
+def _run_worker(attempts: int, delay: float, sleep: Callable[[float], None]) -> None:
+    global _worker, _pending
+    while True:
+        try:
+            request_update_with_retry(attempts=attempts, delay=delay, sleep=sleep)
+        except Exception:  # noqa: BLE001 - luong nen khong duoc chet lang
+            logger.exception('Loi khi goi Pi cap nhat model')
+        with _lock:
+            if _pending is None:
+                _worker = None
+                return
+            attempts, delay = _pending
+            _pending = None
+
+
+def request_update_in_background(
+    *,
+    attempts: int = RETRY_ATTEMPTS,
+    delay: float = RETRY_DELAY_SECONDS,
+    sleep: Callable[[float], None] = time.sleep,
+) -> bool:
+    """Goi Pi o luong nen, chi 1 luong mot luc. Dang co luong chay thi ghi nhan de chay them 1 dot
+    sau khi no xong (khong mo them luong). True neu vua mo luong moi."""
+    global _worker, _pending
     if not machine.is_enabled():
-        return
-    threading.Thread(target=request_update_with_retry, daemon=True, name='model-sync').start()
+        return False
+    with _lock:
+        if _worker is not None:
+            if _pending is None or _pending[0] * _pending[1] < attempts * delay:
+                _pending = (attempts, delay)
+            return False
+        _worker = threading.Thread(
+            target=_run_worker, args=(attempts, delay, sleep), daemon=True, name='model-sync'
+        )
+        _worker.start()
+        return True
+
+
+def request_update_now_or_later() -> dict[str, Any]:
+    """Xuat ban / quay lai / nut "Cap nhat lai may": goi Pi ngay; Pi ban hoac tat thi tu goi lai o nen."""
+    result = machine.update_model()
+    if result['state'] in RETRY_STATES:
+        request_update_in_background(attempts=PUBLISH_RETRY_ATTEMPTS, delay=PUBLISH_RETRY_DELAY_SECONDS)
+        result['retrying'] = True
+    return result

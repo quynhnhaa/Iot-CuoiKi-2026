@@ -114,4 +114,4 @@ def write_machine_config(
 @router.post('/update-model', dependencies=[Depends(require_admin)])
 def update_model() -> dict[str, Any]:
     """Nut "Cap nhat lai may": nho Pi tai ban dang phat hanh ngay (vd Pi tat may luc xuat ban)."""
-    return model_sync.request_update()
+    return model_sync.request_update_now_or_later()

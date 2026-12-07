@@ -519,7 +519,7 @@ def publish_release(
         title='Đã xuất bản phiên bản AI mới',
         message=(
             f'{admin.username} đã xuất bản model v{release.version}. '
-            'Web đã báo máy đếm cập nhật; máy đang chạy mẻ thì cập nhật khi mẻ kết thúc.'
+            'Web đã báo máy đếm cập nhật; máy đang chạy mẻ thì cập nhật khi mẻ kết thúc, máy bận hoặc tắt thì web tự báo lại.'
         ),
         actor_id=admin.id,
     )
@@ -537,8 +537,9 @@ def publish_release(
         _resolve_usernames(session, [release]),
         published_release=release,
     )
-    # Bao Pi cap nhat ngay. Pi ban (dang chay me) -> cap nhat khi me ket thuc (batch_state).
-    read.pi_update = model_sync.request_update()
+    # Bao Pi cap nhat ngay. Pi dang cap nhat ban khac / dang tat -> tu goi lai o nen;
+    # Pi dang chay me -> goi lai khi me ket thuc (batch_state).
+    read.pi_update = model_sync.request_update_now_or_later()
     return read
 
 
