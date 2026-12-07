@@ -1,10 +1,20 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
+import { MachinePanel } from '../components/MachinePanel'
 import { Alert, Badge, BatchStatusBadge, Card, EmptyState, PageHeader, RouteBadge, Tile } from '../components/ui'
-import { api, type BatchDetail, type BatchStatus, type PillEvent, type Target, type TrayCount, type TrayResult } from '../lib/api'
+import { api, type BatchDetail, type BatchStatus, type MachineStatus, type PillEvent, type Target, type TrayCount, type TrayResult } from '../lib/api'
 import { RoleGate } from '../lib/auth'
+import { useToast } from '../lib/toast'
 
 const TRAYS = [1, 2, 3] as const
+/** Câu báo sau khi đổi trạng thái thành công. */
+const STATUS_DONE: Record<BatchStatus, string> = {
+  pending: 'Mẻ đã về trạng thái chờ chạy.',
+  running: 'Đã bắt đầu mẻ.',
+  paused: 'Đã tạm dừng mẻ.',
+  done: 'Đã kết thúc mẻ.',
+  aborted: 'Đã huỷ mẻ.',
+}
 const STATUS_ACTIONS: { status: BatchStatus; label: string; variant?: string }[] = [
   { status: 'running', label: 'Bắt đầu' },
   { status: 'paused', label: 'Tạm dừng', variant: 'secondary' },
@@ -14,6 +24,10 @@ const STATUS_ACTIONS: { status: BatchStatus; label: string; variant?: string }[]
 const ALLOWED_TRANSITIONS: Record<BatchStatus, BatchStatus[]> = {
   pending: ['running', 'aborted'], running: ['paused', 'done', 'aborted'], paused: ['running', 'done', 'aborted'], done: [], aborted: [],
 }
+
+/** Hỏi lại máy và mẻ bao lâu một lần (ms). Mẻ chạy cần nhanh; chờ chạy chỉ để biết máy sẵn sàng. */
+const POLL_RUNNING = 2500
+const POLL_PENDING = 8000
 
 type TraySummary = { correct: number; wrong: number; broken: number; total: number }
 
@@ -44,6 +58,7 @@ function countLabel(counts: TrayCount[]) {
 
 export function BatchDetailPage() {
   const { batchId } = useParams()
+  const toast = useToast()
   const id = Number(batchId)
   const [batch, setBatch] = useState<BatchDetail | null>(null)
   const [events, setEvents] = useState<PillEvent[]>([])
@@ -51,6 +66,7 @@ export function BatchDetailPage() {
   const [target, setTarget] = useState<Target | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [selectedTray, setSelectedTray] = useState<'all' | number>('all')
+  const [machine, setMachine] = useState<MachineStatus | null>(null)
   const reload = useCallback(async () => {
     const [nextBatch, nextEvents, nextTrayResults, targets] = await Promise.all([
       api.getBatch(id), api.listEvents(id), api.listTrayResults(id), api.listTargets(),
@@ -62,9 +78,29 @@ export function BatchDetailPage() {
   }, [id])
 
   useEffect(() => { reload().catch((err: Error) => setError(err.message)) }, [reload])
-  async function run(action: () => Promise<unknown>) {
-    try { await action(); setError(null); await reload() } catch (err) { setError((err as Error).message) }
+
+  const loadMachine = useCallback(() => api.getMachine().then(setMachine).catch(() => setMachine(null)), [])
+  useEffect(() => { void loadMachine() }, [loadMachine])
+
+  // Mẻ đang chạy: hỏi máy và tải lại mẻ (kết quả khay mới, máy tự kết thúc mẻ).
+  // Mẻ chờ chạy: chỉ hỏi máy. Mẻ đã xong / huỷ: không hỏi nữa. Tab ẩn thì nghỉ.
+  const batchStatus = batch?.status
+  useEffect(() => {
+    if (batchStatus !== 'running' && batchStatus !== 'pending') return
+    if (machine && !machine.enabled) return
+    const timer = window.setInterval(() => {
+      if (document.hidden) return
+      void loadMachine()
+      if (batchStatus === 'running') reload().catch(() => undefined)
+    }, batchStatus === 'running' ? POLL_RUNNING : POLL_PENDING)
+    return () => window.clearInterval(timer)
+  }, [batchStatus, machine?.enabled, loadMachine, reload])
+  async function run(action: () => Promise<unknown>, success: string) {
+    try { await action(); setError(null); toast.success(success); await reload() } catch (err) { toast.error((err as Error).message) }
+    void loadMachine()
   }
+  // Máy đếm chưa tạm dừng giữa chu trình được: có nối máy thì bỏ nút Tạm dừng (backend cũng chặn).
+  const actions = machine?.enabled ? STATUS_ACTIONS.filter((action) => action.status !== 'paused') : STATUS_ACTIONS
   if (!batch) return error ? <Alert variant="critical"><p>{error}</p></Alert> : <div className="empty"><span className="spinner" /></div>
 
   const visibleEvents = events.filter(
@@ -87,9 +123,11 @@ export function BatchDetailPage() {
       <PageHeader title={`Mẻ #${batch.id}`} description={`Tạo ${new Date(batch.created_at).toLocaleString('vi-VN')}`} actions={<BatchStatusBadge status={batch.status} />} />
       <p><Link to="/batches" className="hint">← Về danh sách mẻ</Link></p>
       {error && <Alert variant="critical"><p>{error}</p></Alert>}
-      <RoleGate roles={['admin', 'operator']}><div className="actions">{STATUS_ACTIONS.map((action) => (
-        <button key={action.status} className={`btn ${action.variant ?? ''}`} disabled={!ALLOWED_TRANSITIONS[batch.status].includes(action.status)} onClick={() => void run(() => api.setBatchStatus(id, action.status))}>{action.label}</button>
+      <RoleGate roles={['admin', 'operator']}><div className="actions">{actions.map((action) => (
+        <button key={action.status} className={`btn ${action.variant ?? ''}`} disabled={!ALLOWED_TRANSITIONS[batch.status].includes(action.status)} onClick={() => void run(() => api.setBatchStatus(id, action.status), STATUS_DONE[action.status])}>{action.label}</button>
       ))}</div></RoleGate>
+
+      <MachinePanel batchId={batch.id} batchStatus={batch.status} status={machine} />
 
       <Card title="Thông tin mẻ"><dl className="meta-grid">
         <div><dt>Mẫu chuẩn</dt><dd>{target ? `${target.code} — ${target.name}` : `#${batch.target_id}`}</dd></div>

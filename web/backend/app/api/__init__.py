@@ -6,6 +6,8 @@ from app.api import (
     batches,
     health,
     model_releases,
+    machine,
+    notifications,
     pill_events,
     stats,
     targets,
@@ -29,5 +31,7 @@ api_router.include_router(thingsboard.router)
 api_router.include_router(model_releases.router)
 api_router.include_router(model_releases.device_router)
 api_router.include_router(training_jobs.router)
+api_router.include_router(machine.router)
+api_router.include_router(notifications.router)
 
 __all__ = ['api_router']

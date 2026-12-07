@@ -23,6 +23,9 @@ export type IconName =
   | 'inbox'
   | 'chart'
   | 'download'
+  | 'bell'
+  | 'info'
+  | 'sliders'
 
 const PATHS: Record<IconName, JSX.Element> = {
   batches: (
@@ -126,6 +129,26 @@ const PATHS: Record<IconName, JSX.Element> = {
     <>
       <path d="M3 13l2.6-7.2A2 2 0 0 1 7.5 4.5h9a2 2 0 0 1 1.9 1.3L21 13v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
       <path d="M3 13h5l1 2.5h6L16 13h5" />
+    </>
+  ),
+  bell: (
+    <>
+      <path d="M6 16.5V11a6 6 0 0 1 12 0v5.5l1.5 2h-15z" />
+      <path d="M10 20.5a2.2 2.2 0 0 0 4 0" />
+    </>
+  ),
+  info: (
+    <>
+      <circle cx="12" cy="12" r="8.5" />
+      <path d="M12 11v5.5M12 7.8v.2" />
+    </>
+  ),
+  sliders: (
+    <>
+      <path d="M4 7h9M17 7h3M4 12h3M11 12h9M4 17h11M19 17h1" />
+      <circle cx="15" cy="7" r="2" />
+      <circle cx="9" cy="12" r="2" />
+      <circle cx="17" cy="17" r="2" />
     </>
   ),
 }

@@ -28,6 +28,8 @@ export class ApiError extends Error {
   constructor(
     message: string,
     readonly status: number,
+    /** Lỗi theo từng ô nhập (khoá -> lý do), khi backend có gửi kèm. */
+    readonly fieldErrors: Record<string, string> = {},
   ) {
     super(message)
   }
@@ -60,7 +62,7 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
   }
   if (!response.ok) {
     const body = await response.json().catch(() => null)
-    throw new ApiError(body?.detail ?? `Lỗi ${response.status}`, response.status)
+    throw new ApiError(body?.detail ?? `Lỗi ${response.status}`, response.status, body?.field_errors ?? {})
   }
   if (response.status === 204) return undefined as T
   return response.json() as Promise<T>
@@ -83,7 +85,7 @@ async function requestFile(path: string): Promise<{ blob: Blob; filename: string
   }
   if (!response.ok) {
     const body = await response.json().catch(() => null)
-    throw new ApiError(body?.detail ?? `Lỗi ${response.status}`, response.status)
+    throw new ApiError(body?.detail ?? `Lỗi ${response.status}`, response.status, body?.field_errors ?? {})
   }
 
   const disposition = response.headers.get('content-disposition') ?? ''
@@ -104,7 +106,7 @@ async function requestForm<T>(path: string, formData: FormData): Promise<T> {
   }
   if (!response.ok) {
     const body = await response.json().catch(() => null)
-    throw new ApiError(body?.detail ?? `Lỗi ${response.status}`, response.status)
+    throw new ApiError(body?.detail ?? `Lỗi ${response.status}`, response.status, body?.field_errors ?? {})
   }
   return response.json() as Promise<T>
 }
@@ -209,6 +211,98 @@ export type TrayResult = {
   created_at: string
   updated_at: string
 }
+
+/** Giai đoạn chu trình của máy đếm (Pi), xem hardware-pi4/API.md. */
+export type MachinePhase = 'idle' | 'prepare' | 'tray1' | 'move' | 'tray2' | 'finishing' | 'done' | 'aborted' | 'error'
+
+/** Gửi một khay lên web: pending đang gửi, ok đã gửi, error lỗi, skip không gửi. */
+export type MachineUpload = 'pending' | 'ok' | 'error' | 'skip'
+
+export type MachineTray = {
+  tray: number
+  count: number
+  defective: number
+  counts: TrayCount[]
+  web: MachineUpload
+  web_msg: string
+}
+
+export type MachineStatus = {
+  /** false = web không nối máy (WEB_MACHINE_URL trống). */
+  enabled: boolean
+  online: boolean
+  message?: string
+  running?: boolean
+  batch_id?: number | null
+  phase?: MachinePhase
+  step?: string
+  error?: string | null
+  /** Máy báo web kết thúc mẻ: null chưa tới bước này. */
+  finish?: 'pending' | 'ok' | 'error' | 'skip' | null
+  finish_msg?: string
+  progress?: { shake_s: number; tmin: number; still_s: number; need_still: number; temp_count: number | null }
+  results?: MachineTray[]
+}
+
+// --- Cấu hình máy đếm -------------------------------------------------------
+
+/** 4 chân GPIO (IN1–IN4) cho từng động cơ bước. */
+export type StepperPins = Record<string, number[]>
+export type MachineConfigValue = number | boolean | null | StepperPins
+
+/** Mô tả một ô nhập. Do Pi gửi lên: nhãn và giới hạn chỉ có một bản, nằm trên máy. */
+export type MachineConfigField = {
+  key: string
+  label: string
+  kind: 'int' | 'float' | 'bool' | 'pins'
+  min: number | null
+  max: number | null
+  step: number | null
+  unit: string
+  group: string
+  nullable: boolean
+  hint: string
+}
+
+export type MachineConfigSection = {
+  name: 'hardware' | 'process'
+  title: string
+  /** restart = lưu xong phải chạy lại chương trình trên Pi; live = có hiệu lực ngay. */
+  apply: 'restart' | 'live'
+  fields: MachineConfigField[]
+  values: Record<string, MachineConfigValue>
+  defaults: Record<string, MachineConfigValue>
+}
+
+export type MachineConfig =
+  | { enabled: false }
+  | {
+      enabled: true
+      sections: MachineConfigSection[]
+      /** File hardware.json đã lưu khác với cấu hình chương trình đang chạy. */
+      restart_required: boolean
+      running: boolean
+    }
+
+// --- Thông báo --------------------------------------------------------------
+
+export type NotificationLevel = 'info' | 'success' | 'warning' | 'error'
+
+export type AppNotification = {
+  id: number
+  kind: string
+  level: NotificationLevel
+  title: string
+  message: string
+  /** Đường dẫn trong giao diện, ví dụ '/model-releases'. */
+  link: string | null
+  created_at: string
+  is_read: boolean
+  /** Chính người đang xem gây ra sự kiện này. */
+  is_own: boolean
+}
+
+export type NotificationList = { items: AppNotification[]; unread_count: number }
 
 export type User = {
   id: number
@@ -448,6 +542,28 @@ export const api = {
       method: 'PATCH',
       body: JSON.stringify({ status }),
     }),
+
+  getMachine: () => request<MachineStatus>('/machine'),
+  getMachineConfig: () => request<MachineConfig>('/machine/config'),
+  saveMachineConfig: (
+    section: MachineConfigSection['name'],
+    payload: { values: Record<string, MachineConfigValue> } | { reset: true },
+  ) =>
+    request<MachineConfig>(`/machine/config/${section}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
+  listNotifications: (params: { after_id?: number; limit?: number } = {}) => {
+    const query = new URLSearchParams()
+    if (params.after_id !== undefined) query.set('after_id', String(params.after_id))
+    if (params.limit !== undefined) query.set('limit', String(params.limit))
+    const suffix = query.toString()
+    return request<NotificationList>(`/notifications${suffix ? `?${suffix}` : ''}`)
+  },
+  markNotificationRead: (id: number) =>
+    request<void>(`/notifications/${id}/read`, { method: 'POST' }),
+  markAllNotificationsRead: () => request<void>('/notifications/read-all', { method: 'POST' }),
 
   listEvents: (batchId: number) => request<PillEvent[]>(`/batches/${batchId}/events`),
   listTrayResults: (batchId: number) => request<TrayResult[]>(`/batches/${batchId}/tray-results`),
