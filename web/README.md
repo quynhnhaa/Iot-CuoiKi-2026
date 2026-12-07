@@ -78,17 +78,23 @@ Lúc phát triển, có thể đặt `WEB_MFA_ENABLED=false` trong `web/.env` r�
 
 ### Tài khoản máy dùng API key, không dùng TOTP
 
-Thiết bị đẩy kết quả soi viên (Raspberry Pi) không gõ được mã luân phiên. Nên vai trò `machine` xác thực bằng `X-API-Key` thay vì hai lớp. Đánh đổi được bù lại bằng phạm vi hẹp: **tài khoản máy chỉ ghi được kết quả soi viên**, không đọc danh sách mẻ, không tạo mẻ, không vào quản trị. Key chỉ hiện một lần lúc phát; phát key mới làm key cũ hết hiệu lực ngay.
+Thiết bị đẩy kết quả soi viên / tải OTA (Raspberry Pi, vai trò `machine`) và máy GPU huấn luyện tự động (vai trò `trainer`) không gõ được mã luân phiên. Nên hai vai trò này xác thực bằng `X-API-Key` thay vì hai lớp. Đánh đổi được bù lại bằng phạm vi hẹp:
+- **`machine` (Raspberry Pi):** chỉ ghi sự kiện đếm/kết quả khay, hỏi bản model mới nhất (`/api/device/model/latest`), tải gói `.tar.gz` và báo cáo trạng thái OTA (`/api/device/model/report`).
+- **`trainer` (Máy train GPU):** chỉ nhận yêu cầu train (`/api/training-jobs/claim`), tải `dataset.zip`, và nộp gói `.tar.gz` đã đóng gói (tự lưu ở trạng thái `draft`, không thể tự xuất bản).
+
+Key chỉ hiện một lần lúc phát; phát key mới làm key cũ hết hiệu lực ngay.
 
 ## Phân quyền
 
-| | viewer | operator | machine | admin |
-|---|:--:|:--:|:--:|:--:|
-| Xem mẻ, mẫu chuẩn, lần chạy AI | ✅ | ✅ | ❌ | ✅ |
-| Tạo mẻ, đổi trạng thái mẻ | ❌ | ✅ | ❌ | ✅ |
-| Ghi kết quả soi viên, xác nhận cảm biến rơi | ❌ | ✅ | ✅ | ❌ |
-| Tạo mẫu chuẩn | ❌ | ❌ | ❌ | ✅ |
-| Quản trị tài khoản | ❌ | ❌ | ❌ | ✅ |
+| | viewer | operator | machine | trainer | admin |
+|---|:--:|:--:|:--:|:--:|:--:|
+| Xem mẻ, mẫu chuẩn, lần chạy AI | ✅ | ✅ | ❌ | ❌ | ✅ |
+| Tạo mẻ, đổi trạng thái mẻ | ❌ | ✅ | ❌ | ❌ | ✅ |
+| Ghi kết quả soi viên, kết quả khay, xác nhận cảm biến rơi | ❌ | ✅ | ✅ | ❌ | ❌ |
+| Tải gói model OTA đã xuất bản & báo cáo trạng thái Pi | ❌ | ❌ | ✅ | ❌ | ❌ |
+| Nhận job train GPU, tải `dataset.zip` & nộp gói `.tar.gz` (draft) | ❌ | ❌ | ❌ | ✅ | ❌ |
+| Tạo mẫu chuẩn (kèm ảnh), tạo/hủy yêu cầu train, tải lên/xuất bản OTA | ❌ | ❌ | ❌ | ❌ | ✅ |
+| Quản trị tài khoản | ❌ | ❌ | ❌ | ❌ | ✅ |
 
 Admin **không** mặc định đi qua mọi cổng: admin quản trị tài khoản, không phải người ghi kết quả soi viên. Giao diện có ẩn nút theo vai trò, nhưng đó chỉ để bớt rối mắt — quyết định thật nằm ở guard của từng route trong backend.
 
@@ -200,14 +206,14 @@ web/
 │   ├── app/
 │   │   ├── api/        routes + deps.py (xác định người gọi, guard theo vai trò)
 │   │   ├── core/       security.py: bcrypt, JWT, TOTP, API key
-│   │   ├── models/     ORM: User, RecoveryCode, Target, Batch, PillEvent
+│   │   ├── models/     ORM: User, RecoveryCode, Target, TargetImage, Batch, PillEvent, TrayResult, ModelRelease, DeviceOtaStatus, TrainingJob
 │   │   ├── schemas/    pydantic request/response
-│   │   ├── services/   auth, decision (nạp từ nhánh AI), counters, stats, ai_runs
+│   │   ├── services/   auth, decision (nạp từ nhánh AI), counters, stats, ai_runs, quality_gate
 │   │   ├── config.py
 │   │   ├── db.py
 │   │   └── main.py
 │   ├── scripts/        create_admin.py, seed_demo.py
-│   ├── migrations/     001_requested_count_optional.py; thêm Alembic khi schema ổn định
+│   ├── migrations/     001..006 (khởi tạo bảng & chỉ mục bổ sung OTA/Training); thêm Alembic khi schema ổn định
 │   └── tests/
 └── frontend/           Vite + React + TypeScript
     └── src/
@@ -216,7 +222,7 @@ web/
         ├── components/ Icon, UserMenu, ui.tsx (Card, Badge, Tile, Alert…)
         ├── lib/        api.ts, auth.tsx (AuthProvider, RoleGate)
         └── pages/      LoginPage, BatchesPage, BatchDetailPage, StatsPage,
-                        TargetsPage, UsersPage
+                        TargetsPage, ModelReleasesPage, UsersPage
 ```
 
 ## Giao diện
@@ -341,17 +347,32 @@ Các kiểm thử bám vào những ràng buộc dễ bị phá khi sửa về s
 | POST | `/api/users/{id}/rotate-api-key` | admin | phát API key mới cho tài khoản máy |
 | GET | `/api/targets` | đã đăng nhập | danh sách mẫu chuẩn |
 | POST | `/api/targets` | admin | thêm mẫu chuẩn |
+| POST | `/api/targets/with-images` | admin | thêm mẫu chuẩn kèm ảnh mẫu để train |
 | GET POST | `/api/batches` | xem / operator | danh sách / tạo mẻ |
 | GET | `/api/batches/{id}` | đã đăng nhập | chi tiết mẻ kèm hai bộ đếm |
 | PATCH | `/api/batches/{id}/status` | operator | start / pause / done / abort |
 | GET | `/api/batches/{id}/events` | đã đăng nhập | kết quả từng viên |
 | POST | `/api/batches/{id}/events` | machine / operator | ghi quan sát; chạy `decide` |
 | PATCH | `/api/batches/{id}/events/{event_id}/drop` | machine / operator | cảm biến xác nhận viên đã rơi |
+| GET PUT | `/api/batches/{id}/tray-results` | xem / recorder | xem / cập nhật snapshot AI theo khay |
 | POST | `/api/thingsboard/commands` | bí mật chia sẻ | lệnh start/pause/stop từ dashboard |
 | GET | `/api/stats` | đã đăng nhập | gộp theo ngày / tuần / tháng |
 | GET | `/api/stats/export.csv` | đã đăng nhập | cùng bảng đó, tải về dạng CSV |
 | GET | `/api/ai-runs` | đã đăng nhập | các lần chạy trong `model/runs/pipeline/` |
 | GET | `/api/ai-runs/{name}/events` | đã đăng nhập | `events.jsonl` của một lần chạy |
+| GET POST | `/api/training-jobs` | admin | danh sách (phân trang `before_id`) / gửi yêu cầu train GPU |
+| POST | `/api/training-jobs/{id}/cancel` | admin | hủy yêu cầu train đang `pending`/`running` |
+| POST | `/api/training-jobs/claim` | trainer | worker GPU nhận yêu cầu train kế tiếp |
+| GET | `/api/training-jobs/{id}/status` | trainer (sở hữu job) | kiểm tra trạng thái job (dừng tiến trình GPU khi bị hủy) |
+| GET | `/api/training-jobs/{id}/dataset.zip` | trainer (sở hữu job) | tải bộ ảnh mẫu & `dataset_manifest.json` |
+| POST | `/api/training-jobs/{id}/complete` | trainer (sở hữu job) | nộp gói `.tar.gz` tạo bản nháp OTA |
+| POST | `/api/training-jobs/{id}/fail` | trainer (sở hữu job) | báo lỗi huấn luyện kèm nhật ký |
+| GET POST | `/api/model-releases` | admin | danh sách phiên bản (phân trang `before_id`) / tải lên thủ công |
+| POST | `/api/model-releases/{id}/publish` | admin | xuất bản / rollback (qua Publish Quality Gate) |
+| GET | `/api/model-releases/devices` | admin | trạng thái cập nhật OTA của các Raspberry Pi |
+| GET | `/api/device/model/latest` | machine | Pi kiểm tra bản model đang xuất bản |
+| GET | `/api/device/model/{version}/download` | machine | Pi tải gói `.tar.gz` kèm header `X-Model-SHA256` |
+| POST | `/api/device/model/report` | machine | Pi báo cáo trạng thái OTA (`applied`/`failed`/`rolled_back`…) |
 
 `/api/ai-runs` **không có trang giao diện** — hai endpoint này còn đó để gọi trực tiếp khi cần, nhưng không hiện trong menu. Chúng đọc `model/runs/`, thư mục không commit lên Git, nên trên máy chưa chạy thí nghiệm kết quả sẽ trống.
 

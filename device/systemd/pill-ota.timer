@@ -1,0 +1,10 @@
+[Unit]
+Description=Kiem tra cap nhat Model AI dinh ky moi 2 phut
+
+[Timer]
+OnBootSec=30s
+OnUnitActiveSec=2min
+Unit=pill-ota.service
+
+[Install]
+WantedBy=timers.target

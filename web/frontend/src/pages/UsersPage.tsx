@@ -49,14 +49,14 @@ export function UsersPage() {
     }
   }
 
-  const isMachine = form.role === 'machine'
+  const isApiKeyRole = form.role === 'machine' || form.role === 'trainer'
 
   const createUser = () =>
     run(async () => {
       const created = await api.createUser({
         username: form.username,
         role: form.role,
-        password: isMachine ? null : form.password,
+        password: isApiKeyRole ? null : form.password,
       })
       if (created.api_key) setIssuedKey({ username: created.username, apiKey: created.api_key })
       setForm(EMPTY_FORM)
@@ -113,10 +113,11 @@ export function UsersPage() {
                 <option value="admin">Quản trị — tài khoản và mẫu chuẩn</option>
                 <option value="operator">Vận hành — mẻ đếm và ghi kết quả</option>
                 <option value="viewer">Chỉ xem</option>
-                <option value="machine">Thiết bị — dùng API key</option>
+                <option value="machine">Thiết bị (Pi) — ghi sự kiện &amp; tải OTA</option>
+                <option value="trainer">Máy train GPU — nhận job train &amp; nộp gói model</option>
               </select>
             </Field>
-            {!isMachine && (
+            {!isApiKeyRole && (
               <Field label="Mật khẩu ban đầu" hint={`Tối thiểu ${MIN_PASSWORD_LENGTH} ký tự.`}>
                 <input
                   name="create-password"
@@ -131,11 +132,11 @@ export function UsersPage() {
             )}
           </div>
 
-          {isMachine && (
+          {isApiKeyRole && (
             <Alert variant="info" icon="shield">
               <p>
-                Tài khoản thiết bị không có mật khẩu và không dùng xác thực hai lớp — thiết bị không gõ
-                được mã luân phiên. Đổi lại nó chỉ được ghi kết quả soi viên, không đọc được gì khác.
+                Tài khoản thiết bị / máy train không có mật khẩu và không dùng 2FA — xác thực bằng API
+                key với phạm vi hẹp (Pi chỉ ghi kết quả &amp; tải OTA; máy train chỉ nhận job train).
               </p>
             </Alert>
           )}
@@ -145,7 +146,7 @@ export function UsersPage() {
               className="btn"
               type="button"
               onClick={() => void createUser()}
-              disabled={!form.username || (!isMachine && form.password.length < MIN_PASSWORD_LENGTH)}
+              disabled={!form.username || (!isApiKeyRole && form.password.length < MIN_PASSWORD_LENGTH)}
             >
               Tạo tài khoản
             </button>
@@ -188,7 +189,7 @@ export function UsersPage() {
                         <Badge outline>{ROLE_LABEL[row.role]}</Badge>
                       </td>
                       <td>
-                        {row.role === 'machine' ? (
+                        {row.role === 'machine' || row.role === 'trainer' ? (
                           <Badge outline icon="key">
                             API key
                           </Badge>
@@ -221,7 +222,7 @@ export function UsersPage() {
                               Đặt lại 2FA
                             </button>
                           )}
-                          {row.role === 'machine' && (
+                          {(row.role === 'machine' || row.role === 'trainer') && (
                             <button
                               className="btn secondary sm"
                               onClick={() =>

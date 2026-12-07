@@ -1,0 +1,441 @@
+import { useEffect, useRef, useState } from 'react'
+import { Link } from 'react-router-dom'
+
+import { Alert, Badge, Card, EmptyState, Field, PageHeader, type Status } from '../components/ui'
+import {
+  api,
+  type DeviceOtaState,
+  type DeviceOtaStatus,
+  type ModelRelease,
+  type QualityGateStatus,
+  type ReleaseStatus,
+} from '../lib/api'
+import { useAuth } from '../lib/auth'
+import { formatUtcTime } from '../lib/date'
+
+const RELEASE_BADGE: Record<ReleaseStatus, { status: Status; label: string }> = {
+  draft: { status: 'neutral', label: 'Bản nháp (chờ xuất bản)' },
+  published: { status: 'good', label: 'Đang xuất bản' },
+  archived: { status: 'warning', label: 'Lưu trữ' },
+}
+
+const QUALITY_GATE_BADGE: Record<QualityGateStatus, { status: Status; label: string }> = {
+  passed: { status: 'good', label: 'Đạt cổng' },
+  failed: { status: 'critical', label: 'Chưa đạt' },
+  demo: { status: 'warning', label: 'Bản Demo' },
+}
+
+const VERIFIER_LABEL: Record<string, string> = {
+  validated: 'Verifier: Đạt',
+  not_included: 'Verifier: Không kèm',
+  missing_evaluation: 'Verifier: Thiếu đánh giá',
+  incompatible: 'Verifier: Không tương thích',
+}
+
+function formatPercent(value: number | null): string {
+  if (value === null || value === undefined) return '—'
+  return `${(value * 100).toFixed(2)}%`
+}
+
+function formatDelta(value: number | null): string {
+  if (value === null || value === undefined) return ''
+  const points = value * 100
+  const sign = points > 0 ? '+' : ''
+  return `${sign}${points.toFixed(2)} điểm %`
+}
+
+const DEVICE_STATE_BADGE: Record<DeviceOtaState, { status: Status; label: string }> = {
+  idle: { status: 'neutral', label: 'Chờ' },
+  downloading: { status: 'warning', label: 'Đang tải' },
+  verifying: { status: 'warning', label: 'Đang kiểm tra' },
+  applied: { status: 'good', label: 'Đã áp dụng' },
+  rolled_back: { status: 'serious', label: 'Đã rollback' },
+  failed: { status: 'critical', label: 'Lỗi' },
+}
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`
+}
+
+const PAGE_SIZE = 50
+
+export function ModelReleasesPage() {
+  const { can } = useAuth()
+  const [releases, setReleases] = useState<ModelRelease[]>([])
+  const [hasMore, setHasMore] = useState(false)
+  const [loadingMore, setLoadingMore] = useState(false)
+  const [devices, setDevices] = useState<DeviceOtaStatus[]>([])
+  const [file, setFile] = useState<File | null>(null)
+  const [changelog, setChangelog] = useState('')
+  const [showManualUpload, setShowManualUpload] = useState(false)
+  const [loading, setLoading] = useState(true)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [notice, setNotice] = useState<string | null>(null)
+  const fileInputRef = useRef<HTMLInputElement | null>(null)
+
+  async function reload() {
+    const [relList, devList] = await Promise.all([
+      api.listModelReleases({ limit: PAGE_SIZE }),
+      api.listDeviceOtaStatuses(),
+    ])
+    setReleases(relList)
+    setHasMore(relList.length === PAGE_SIZE)
+    setDevices(devList)
+  }
+
+  async function loadMore() {
+    const oldestId = releases.length > 0 ? releases[releases.length - 1].id : undefined
+    if (oldestId === undefined) return
+    setLoadingMore(true)
+    setError(null)
+    try {
+      const nextPage = await api.listModelReleases({ limit: PAGE_SIZE, before_id: oldestId })
+      setReleases((prev) => {
+        const seen = new Set(prev.map((item) => item.id))
+        return [...prev, ...nextPage.filter((item) => !seen.has(item.id))]
+      })
+      setHasMore(nextPage.length === PAGE_SIZE)
+    } catch (err) {
+      setError((err as Error).message)
+    } finally {
+      setLoadingMore(false)
+    }
+  }
+
+  const isAdmin = can('admin')
+
+  useEffect(() => {
+    if (!isAdmin) {
+      setLoading(false)
+      return
+    }
+    reload()
+      .catch((err: Error) => setError(err.message))
+      .finally(() => setLoading(false))
+  }, [isAdmin])
+
+  async function upload() {
+    if (!file) return
+    setBusy(true)
+    setError(null)
+    setNotice(null)
+    try {
+      const created = await api.uploadModelRelease(file, changelog)
+      setFile(null)
+      setChangelog('')
+      if (fileInputRef.current) fileInputRef.current.value = ''
+      setNotice(`Đã tải lên thủ công bản v${created.version}. Bấm "Xuất bản" để Raspberry Pi tự tải về.`)
+      await reload()
+    } catch (err) {
+      setError((err as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function publish(release: ModelRelease) {
+    setBusy(true)
+    setError(null)
+    setNotice(null)
+    try {
+      await api.publishModelRelease(release.id)
+      setNotice(`Đã xuất bản v${release.version}. Các máy Raspberry Pi sẽ tự tải về ở chu kỳ kiểm tra kế tiếp.`)
+      await reload()
+    } catch (err) {
+      setError((err as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  if (!can('admin')) {
+    return (
+      <Alert variant="caution">
+        <p>Chỉ quản trị viên mới có quyền quản lý và xuất bản phiên bản model AI.</p>
+      </Alert>
+    )
+  }
+
+  return (
+    <div className="stack">
+      <PageHeader
+        title="Phiên bản AI (OTA tự động)"
+        description="Các gói model do máy GPU tự động train và gửi về từ mục Mẫu chuẩn sẽ hiển thị tại đây. Bấm Xuất bản để Raspberry Pi tự tải và cập nhật không cần SSH."
+        actions={
+          <div className="actions">
+            <Link className="btn" to="/targets">
+              Gửi lệnh Train tự động
+            </Link>
+            <button className="btn secondary" onClick={() => void reload()} disabled={busy}>
+              Làm mới
+            </button>
+          </div>
+        }
+      />
+
+      <Alert variant="caution" icon="shield">
+        <p>
+          <strong>Phạm vi thử nghiệm đồ án:</strong> Nút <strong>Xuất bản</strong> chỉ đẩy gói model
+          (cập nhật mô hình Nhận diện Recognition, giữ cố định Detector &amp; Defect) xuống Raspberry Pi
+          để kiểm thử OTA và đánh giá nhận diện. Thiết bị vẫn giữ cơ chế an toàn không tự cấp phát thuốc
+          thực tế khi chưa xác minh đầy đủ cổng open-set và phần cứng.
+        </p>
+      </Alert>
+
+      {error && (
+        <Alert variant="critical">
+          <p>{error}</p>
+        </Alert>
+      )}
+      {notice && (
+        <Alert variant="info">
+          <p>{notice}</p>
+        </Alert>
+      )}
+
+      <section className="card">
+        <div className="card-header">
+          <h2>Danh sách phiên bản model (từ máy GPU tự động gửi về)</h2>
+        </div>
+        {loading ? (
+          <div className="empty">
+            <span className="spinner" />
+          </div>
+        ) : releases.length === 0 ? (
+          <EmptyState icon="layers" title="Chưa có phiên bản model nào">
+            Vào mục <strong>Mẫu chuẩn</strong> tải ảnh mẫu và bấm <strong>Gửi lệnh Train</strong> — máy GPU sẽ tự động huấn luyện, đóng gói và gửi bản mới về đây.
+          </EmptyState>
+        ) : (
+          <div className="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Phiên bản</th>
+                  <th>Trạng thái</th>
+                  <th>Cổng chất lượng</th>
+                  <th>Đánh giá Recognition &amp; Chênh lệch</th>
+                  <th>Dung lượng / SHA-256</th>
+                  <th>Tạo lúc / Xuất bản</th>
+                  <th>Ghi chú / Lý do</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody>
+                {releases.map((rel) => {
+                  const look = RELEASE_BADGE[rel.status]
+                  const gate = rel.quality_gate
+                  const gateLook = QUALITY_GATE_BADGE[gate.status]
+                  const m = gate.metrics
+                  const hasMetrics = m.accuracy !== null && m.macro_f1 !== null
+                  const extraWarnings = gate.warnings.filter(
+                    (item) => !item.startsWith('Xuất bản OTA chỉ phục vụ thử nghiệm đồ án'),
+                  )
+                  return (
+                    <tr key={rel.id}>
+                      <td className="cell-strong">v{rel.version}</td>
+                      <td>
+                        <Badge status={look.status}>{look.label}</Badge>
+                      </td>
+                      <td>
+                        <Badge status={gateLook.status}>{gateLook.label}</Badge>
+                        {gate.is_rollback && gate.publishable && (
+                          <div className="hint gate-subnote">Cho phép rollback</div>
+                        )}
+                      </td>
+                      <td className="nums">
+                        {hasMetrics ? (
+                          <>
+                            <div>
+                              Acc: <strong>{formatPercent(m.accuracy)}</strong>
+                              {gate.delta && (
+                                <span className="hint"> ({formatDelta(gate.delta.accuracy)})</span>
+                              )}
+                            </div>
+                            <div>
+                              Macro F1: <strong>{formatPercent(m.macro_f1)}</strong>
+                              {gate.delta && (
+                                <span className="hint">
+                                  {' '}
+                                  ({formatDelta(gate.delta.macro_f1)} so với v{gate.delta.baseline_version})
+                                </span>
+                              )}
+                            </div>
+                            <div className="muted">
+                              Min F1 lớp: {formatPercent(m.min_per_class_f1)}
+                              {m.min_per_class_label ? ` (${m.min_per_class_label})` : ''}
+                            </div>
+                            <div className="muted">
+                              {VERIFIER_LABEL[m.verifier_status] ?? `Verifier: ${m.verifier_status}`}
+                              {m.fixed_components_compatible !== null &&
+                                ` · Detector/Defect: ${m.fixed_components_compatible ? 'Khớp' : 'Lỗi'}`}
+                            </div>
+                            {gate.comparison_comparable === false && (
+                              <div className="hint">Khác tập kiểm thử — không tính delta</div>
+                            )}
+                          </>
+                        ) : (
+                          <span className="muted">Chưa có báo cáo đánh giá</span>
+                        )}
+                      </td>
+                      <td className="nums">
+                        <div>{formatBytes(rel.size_bytes)}</div>
+                        <div className="muted" title={rel.sha256}>
+                          <code>{rel.sha256.slice(0, 12)}…</code>
+                        </div>
+                      </td>
+                      <td className="nums">
+                        <div>{formatUtcTime(rel.created_at)}</div>
+                        <div className="muted">{rel.uploaded_by_username ?? '—'}</div>
+                        {rel.published_at && (
+                          <div className="hint">
+                            XB: {formatUtcTime(rel.published_at)} ({rel.published_by_username ?? '—'})
+                          </div>
+                        )}
+                      </td>
+                      <td className="cell-reason">
+                        <div>{rel.changelog ?? '—'}</div>
+                        {gate.reasons.length > 0 && (
+                          <ul className="gate-reasons">
+                            {gate.reasons.map((reason) => (
+                              <li key={reason}>{reason}</li>
+                            ))}
+                          </ul>
+                        )}
+                        {extraWarnings.length > 0 && (
+                          <div className="hint gate-subnote">{extraWarnings.join(' · ')}</div>
+                        )}
+                      </td>
+                      <td>
+                        {rel.status !== 'published' && (
+                          <button
+                            className="btn secondary"
+                            disabled={busy || !gate.publishable}
+                            title={
+                              gate.publishable
+                                ? 'Xuất bản cho thiết bị Raspberry Pi thử nghiệm đồ án'
+                                : gate.reasons.join(' | ')
+                            }
+                            onClick={() => void publish(rel)}
+                          >
+                            {rel.status === 'archived' ? 'Quay lại bản này' : 'Xuất bản'}
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  )
+                })}
+              </tbody>
+            </table>
+            {hasMore && (
+              <div className="table-footer">
+                <button
+                  className="btn secondary sm"
+                  onClick={() => void loadMore()}
+                  disabled={loadingMore || busy}
+                >
+                  {loadingMore ? 'Đang tải thêm…' : 'Xem thêm phiên bản cũ'}
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+      </section>
+
+      <section className="card">
+        <div className="card-header">
+          <h2>Trạng thái cập nhật của Raspberry Pi</h2>
+        </div>
+        {loading ? (
+          <div className="empty">
+            <span className="spinner" />
+          </div>
+        ) : devices.length === 0 ? (
+          <EmptyState icon="shield" title="Chưa có tài khoản thiết bị nào">
+            Tạo tài khoản vai trò "Thiết bị" (machine) ở mục Tài khoản để cấp API key cho Raspberry Pi.
+          </EmptyState>
+        ) : (
+          <div className="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Thiết bị</th>
+                  <th>Đang chạy</th>
+                  <th>Mục tiêu</th>
+                  <th>Trạng thái OTA</th>
+                  <th>Lỗi gần nhất</th>
+                  <th>Cập nhật lúc</th>
+                </tr>
+              </thead>
+              <tbody>
+                {devices.map((dev) => {
+                  const look = DEVICE_STATE_BADGE[dev.state]
+                  return (
+                    <tr key={dev.machine_user_id}>
+                      <td className="cell-strong">{dev.machine_username}</td>
+                      <td className="nums">{dev.current_version ? `v${dev.current_version}` : '—'}</td>
+                      <td className="nums">{dev.target_version ? `v${dev.target_version}` : '—'}</td>
+                      <td>
+                        <Badge status={look.status}>{look.label}</Badge>
+                      </td>
+                      <td className="cell-reason">{dev.last_error ?? '—'}</td>
+                      <td className="nums">{formatUtcTime(dev.updated_at)}</td>
+                    </tr>
+                  )
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+
+      <Card
+        title="Tải lên gói .tar.gz thủ công (tùy chọn dự phòng)"
+        actions={
+          <button
+            className="btn secondary"
+            onClick={() => setShowManualUpload((open) => !open)}
+          >
+            {showManualUpload ? 'Thu gọn' : 'Mở tải lên thủ công'}
+          </button>
+        }
+      >
+        {!showManualUpload ? (
+          <p className="muted">
+            Bình thường bạn không cần dùng mục này vì máy GPU tự động gửi bản mới về sau khi train xong. Chỉ mở khi bạn tự train ngoài hệ thống (ví dụ trên Google Colab) và muốn nạp tay tệp <code>.tar.gz</code>.
+          </p>
+        ) : (
+          <>
+            <div className="field-grid">
+              <Field
+                label="Tệp gói model (.tar.gz)"
+                hint="Đóng gói bằng model/scripts/package_model_bundle.py (bắt buộc có manifest.json)."
+              >
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept=".tar.gz,.tgz,application/gzip"
+                  onChange={(e) => setFile(e.target.files?.[0] ?? null)}
+                />
+              </Field>
+              <Field label="Ghi chú thay đổi">
+                <input
+                  value={changelog}
+                  placeholder="Ví dụ: Bổ sung mẫu thuốc MC-107, tối ưu ONNX"
+                  onChange={(e) => setChangelog(e.target.value)}
+                />
+              </Field>
+            </div>
+            <div className="actions">
+              <button className="btn" onClick={() => void upload()} disabled={!file || busy}>
+                {busy ? 'Đang xử lý…' : 'Tải lên gói model'}
+              </button>
+            </div>
+          </>
+        )}
+      </Card>
+    </div>
+  )
+}

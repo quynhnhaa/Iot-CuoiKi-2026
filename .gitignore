@@ -1,3 +1,7 @@
+# AI Agent Skills & Rules
+/.agents/
+/skills-lock.json
+
 # Local Python environment and caches
 .venv/
 venv/
@@ -55,4 +59,7 @@ web/backend/.venv/
 web/backend/*.db
 web/backend/*.sqlite3
 web/backend/instance/
+web/backend/storage/
+data/target-images/
 web/frontend/*.tsbuildinfo
+tmp-pi-models/
