@@ -62,11 +62,19 @@ Các tính chất được ràng buộc bằng kiểm thử:
 
 - **Bước mật khẩu không bao giờ trả access token.** Nó trả `mfa_token` mang `kind="mfa"`, và `mfa_token` bị từ chối ở mọi API nghiệp vụ. Ngược lại access token không dùng được cho bước ghi danh.
 - **Một mã TOTP chỉ dùng được một lần.** Backend lưu *bước thời gian mà mã thật sự thuộc về* (không phải bước của đồng hồ hiện tại), nên mã bị nhìn thấy không phát lại được, mà mã kế tiếp trong cùng 30 giây vẫn dùng bình thường.
-- **Chưa ghi danh 2FA thì không vào được gì.** Tài khoản mới đăng nhập lần đầu bị đưa vào luồng ghi danh; không có đường nào phát access token trước khi `totp_enabled` bật.
+- **Chưa ghi danh 2FA thì không vào được gì.** Tài khoản mới đăng nhập lần đầu bị đưa vào luồng ghi danh; không có đường nào phát access token trước khi `totp_enabled` bật (trừ khi tắt 2FA để chạy thử, xem dưới).
 - **8 mã dự phòng**, mỗi mã một lần, chỉ hiện đúng một lần lúc ghi danh, trong DB chỉ lưu dạng bcrypt.
 - **Sai mật khẩu 5 lần** → khoá tạm 15 phút (HTTP 423).
 - **Đổi mật khẩu hoặc bị vô hiệu → token cũ hết hiệu lực ngay**, không đợi hết hạn (`token_version` được ký vào token).
 - Mất thiết bị và hết mã dự phòng: admin khác gọi `POST /api/users/{id}/reset-totp`. Admin **không tự** đặt lại 2FA, tự hạ vai trò hay tự vô hiệu tài khoản của mình — để không ai khoá hết đường vào hệ thống.
+
+### Tắt 2FA khi chạy thử (`WEB_MFA_ENABLED`)
+
+Lúc phát triển, có thể đặt `WEB_MFA_ENABLED=false` trong `web/.env` rồi khởi động lại backend: đăng nhập chỉ cần mật khẩu, `POST /api/auth/login` trả `stage: "authenticated"` kèm `access_token`. **Bản chạy thật phải để `true`** (mặc định, kể cả khi không có dòng này).
+
+- Mật khẩu, khoá tạm sau 5 lần sai và thu hồi token vẫn như cũ. Tài khoản máy vẫn không đăng nhập bằng mật khẩu được.
+- Backend ghi cảnh báo vào log lúc khởi động khi 2FA đang tắt.
+- Token cấp lúc tắt được ký `mfa: false`. Bật lại 2FA thì mọi token đó bị từ chối ngay (401), người dùng phải đăng nhập lại đủ hai lớp. Token đã qua hai lớp thì vẫn dùng được khi tắt.
 
 ### Tài khoản máy dùng API key, không dùng TOTP
 

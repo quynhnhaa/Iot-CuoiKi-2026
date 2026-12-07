@@ -96,9 +96,11 @@ async function requestFile(path: string): Promise<{ blob: Blob; filename: string
 export type Role = 'admin' | 'operator' | 'viewer' | 'machine'
 
 export type LoginChallenge = {
-  stage: 'totp_required' | 'enrollment_required'
+  /** 'authenticated' = backend tắt xác thực hai lớp (WEB_MFA_ENABLED=false), có access_token luôn. */
+  stage: 'totp_required' | 'enrollment_required' | 'authenticated'
   mfa_token: string
   expires_in_seconds: number
+  access_token?: string | null
 }
 
 export type TokenResponse = {

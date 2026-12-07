@@ -11,11 +11,15 @@ class LoginRequest(BaseModel):
 
 
 class LoginChallenge(BaseModel):
-    """Buoc mot da qua. Chua phai access token."""
+    """Buoc mot da qua. Chua phai access token (tru khi tat 2FA: stage='authenticated')."""
 
-    stage: str  # 'totp_required' hoac 'enrollment_required'
+    stage: str  # 'totp_required', 'enrollment_required', hoac 'authenticated' (da tat 2FA)
     mfa_token: str
     expires_in_seconds: int
+    # Chi co khi WEB_MFA_ENABLED=false: dang nhap xong luon, khong co buoc hai.
+    access_token: str | None = None
+    role: str | None = None
+    username: str | None = None
 
 
 class TokenResponse(BaseModel):

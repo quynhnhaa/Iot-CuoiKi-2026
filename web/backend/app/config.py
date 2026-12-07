@@ -29,6 +29,10 @@ class Settings(BaseSettings):
     # Token trung gian giua buoc mat khau va buoc ma TOTP; co doi song ngan.
     mfa_token_minutes: int = 5
 
+    # Bat / tat buoc ma TOTP khi dang nhap. Tat (false) CHI de chay thu khi lam:
+    # dang nhap bang mat khau la vao luon. Ban chay that phai de true.
+    mfa_enabled: bool = True
+
     # Ten hien o ung dung sinh ma (Google Authenticator, Aegis...).
     totp_issuer: str = 'May dem vien thuoc'
     # So buoc thoi gian 30 giay chap nhan lech dong ho hai phia.

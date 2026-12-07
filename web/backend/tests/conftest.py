@@ -9,6 +9,9 @@ os.environ.setdefault('WEB_SECRET_KEY', 'khoa-chi-dung-cho-kiem-thu-dai-hon-32-b
 # Ha chi phi bcrypt de bo test khong cham; ban chay that dung mac dinh 12.
 os.environ.setdefault('WEB_BCRYPT_ROUNDS', '4')
 os.environ.setdefault('WEB_DATABASE_URL', 'sqlite://')
+# Test khong phu thuoc web/.env cua may dang chay: 2FA luon bat, khong goi may dem that.
+os.environ['WEB_MFA_ENABLED'] = 'true'
+os.environ['WEB_MACHINE_URL'] = ''
 
 import pyotp  # noqa: E402
 import pytest  # noqa: E402

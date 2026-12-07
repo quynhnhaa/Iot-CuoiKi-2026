@@ -126,7 +126,10 @@ def find_totp_timestep(secret: str, code: str) -> int | None:
 
 # --- JWT ------------------------------------------------------------------
 
-def create_token(*, user_id: int, role: str, token_version: int, kind: TokenKind) -> str:
+def create_token(
+    *, user_id: int, role: str, token_version: int, kind: TokenKind, mfa: bool = True
+) -> str:
+    """mfa=False: access token cap khi WEB_MFA_ENABLED=false (chi qua mat khau)."""
     settings = get_settings()
     minutes = settings.access_token_minutes if kind == 'access' else settings.mfa_token_minutes
     now = datetime.now(timezone.utc)
@@ -135,6 +138,7 @@ def create_token(*, user_id: int, role: str, token_version: int, kind: TokenKind
         'role': role,
         'ver': token_version,
         'kind': kind,
+        'mfa': mfa,
         'iat': int(now.timestamp()),
         'exp': int((now + timedelta(minutes=minutes)).timestamp()),
     }
