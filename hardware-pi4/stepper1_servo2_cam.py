@@ -15,6 +15,7 @@ Sơ đồ nối dây (số BCM, trong ngoặc là chân vật lý) - xem HUONG_D
 Chạy:  python3 stepper1_servo2_cam.py      rồi mở  http://<ip-pi>:5000   (đừng chạy cùng lúc với bản cũ)
 """
 import json
+import math
 import os
 import queue
 import signal
@@ -163,7 +164,15 @@ MODE_TEXT = {"stop": "đang dừng", "cw": "quay thuận", "ccw": "quay ngược
 
 
 def clamp(v, lo, hi):
+    """Giới hạn v trong [lo, hi]. NaN / vô cực / chữ -> ValueError (trước đây NaN thành giá trị LỚN NHẤT)."""
+    v = float(v)
+    if not math.isfinite(v):
+        raise ValueError(f"giá trị không hợp lệ: {v}")
     return max(lo, min(hi, v))
+
+
+MOVE_LIMIT = 3600              # "Quay thêm" tối đa ±3600° (10 vòng) mỗi lệnh
+GOTO_LIMIT = 36000             # "Tới góc" trong khoảng ±36000°
 
 
 def deg2steps(deg):
@@ -201,20 +210,26 @@ class Stepper:
         return max(MIN_STEP_DELAY, 60.0 / (self.rpm * STEPS_PER_REV))
 
     def command(self, mode=None, rpm=None, swing=None, angle=None, zero=False, move=None):
+        # Kiểm tra HẾT giá trị trước rồi mới đổi gì (sai 1 giá trị -> ValueError, không đổi nửa vời)
+        rpm = None if rpm is None else clamp(rpm, 1, MAX_RPM)
+        swing = None if swing is None else deg2steps(clamp(swing, 5, 3600))
+        move = None if move is None else deg2steps(clamp(move, -MOVE_LIMIT, MOVE_LIMIT))
+        if move is None and mode == "goto":
+            angle = deg2steps(clamp(angle or 0, -GOTO_LIMIT, GOTO_LIMIT))
         with self.lock:
             if rpm is not None:
-                self.rpm = clamp(float(rpm), 1, MAX_RPM)
+                self.rpm = rpm
             if swing is not None:
-                self.swing = deg2steps(clamp(float(swing), 5, 3600))
+                self.swing = swing
             if zero:
                 self.position = 0
             if move is not None:
                 # Quay tương đối: thêm `move` độ (âm = quay ngược). Bấm liên tiếp khi đang quay thì cộng dồn.
                 base = self.target if self.mode == "goto" else self.position
-                self.target = base + deg2steps(float(move))
+                self.target = base + move
                 mode = "goto"
             elif mode == "goto":
-                self.target = deg2steps(float(angle or 0))
+                self.target = angle
             elif mode == "swing":
                 # đi về phía đầu xa hơn trước, sau đó lắc 0 ⇄ swing
                 self.target = self.swing if self.position < self.swing else 0
@@ -269,8 +284,13 @@ class Stepper:
     def _write(self, values):
         self.energized = any(values)
         if self.dev:
-            for pin, v in zip(self.dev, values):
-                pin.value = v
+            # Chỉ ghi chân thay đổi: half-step mỗi bước đổi 1 chân -> 1 lần ghi thay vì 4,
+            # luồng động cơ giữ GIL ít hơn -> bước đều hơn
+            last = getattr(self, "_last_out", None)
+            for i, (pin, v) in enumerate(zip(self.dev, values)):
+                if last is None or last[i] != v:
+                    pin.value = v
+            self._last_out = tuple(values)
 
     def release(self):
         """Ngắt điện cuộn dây để động cơ và ULN2003 không nóng khi đứng yên."""
@@ -481,7 +501,10 @@ class Camera:
         except Exception as e:
             print(f"[Camera] Không mở được camera ({e})")
             self.picam = None
-        threading.Thread(target=self._loop, daemon=True).start()
+        self.loop_error = None
+        self.cmd_running = False
+        self._thread = threading.Thread(target=self._loop, daemon=True)
+        self._thread.start()
 
     # ---------- khung hình: chế độ, lật, zoom ----------
     def _mode(self):
@@ -796,28 +819,43 @@ class Camera:
         self.focus_peak = 0.0
 
     def _loop(self):
+        """Luồng camera. Một lỗi (camera trục trặc, lỗi đo màu...) chỉ bỏ qua khung đó, không giết luồng:
+        luồng chết thì không còn khung mới và chu trình tự động đứng đợi mãi."""
+        last_msg, last_t = None, 0.0
         while self._running:
-            self._run_cmds()
-            if self.picam is None:
-                vw, vh = self.view_size
-                img = np.full((vh, vw, 3), 40, np.uint8)
-                cv2.putText(img, "NO CAMERA", (vw // 2 - 120, vh // 2),
-                            cv2.FONT_HERSHEY_SIMPLEX, 1.2, (0, 0, 255), 2)
-                time.sleep(0.5)
-            else:
-                img = self._grab_view()
-                if img is None:
-                    continue
-            if self.encoder is not None:
-                secs = int(time.time() - self.rec_start)   # chỉ vẽ lên ảnh xem, không vào video
-                cv2.circle(img, (22, 22), 9, (0, 0, 255), -1)
-                cv2.putText(img, f"REC {secs // 60:02d}:{secs % 60:02d}", (38, 30),
-                            cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 0, 255), 2)
-            ok, jpg = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, JPEG_QUALITY])
-            if ok:
-                with self.cond:
-                    self.frame = jpg.tobytes()
-                    self.cond.notify_all()
+            try:
+                self._loop_once()
+                self.loop_error = None
+            except Exception as e:
+                msg = f"{type(e).__name__}: {e}"
+                self.loop_error = msg
+                if msg != last_msg or time.monotonic() - last_t > 10:   # không in tràn log
+                    print(f"[Camera] Lỗi luồng camera (bỏ qua khung này): {msg}")
+                    last_msg, last_t = msg, time.monotonic()
+                time.sleep(0.1)
+
+    def _loop_once(self):
+        self._run_cmds()
+        if self.picam is None:
+            vw, vh = self.view_size
+            img = np.full((vh, vw, 3), 40, np.uint8)
+            cv2.putText(img, "NO CAMERA", (vw // 2 - 120, vh // 2),
+                        cv2.FONT_HERSHEY_SIMPLEX, 1.2, (0, 0, 255), 2)
+            time.sleep(0.5)
+        else:
+            img = self._grab_view()
+            if img is None:
+                return
+        if self.encoder is not None:
+            secs = int(time.time() - self.rec_start)   # chỉ vẽ lên ảnh xem, không vào video
+            cv2.circle(img, (22, 22), 9, (0, 0, 255), -1)
+            cv2.putText(img, f"REC {secs // 60:02d}:{secs % 60:02d}", (38, 30),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 0, 255), 2)
+        ok, jpg = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, JPEG_QUALITY])
+        if ok:
+            with self.cond:
+                self.frame = jpg.tobytes()
+                self.cond.notify_all()
 
     def frames(self):
         """Luồng MJPEG cho 1 trình duyệt. Đóng tab -> lần gửi sau lỗi -> finally giảm số người xem."""
@@ -837,18 +875,29 @@ class Camera:
     # ---------- chạy lệnh trên luồng camera ----------
     def _run_cmds(self):
         while not self.cmds.empty():
-            fn, box, done = self.cmds.get_nowait()
+            fn, box, done, cancel, started = self.cmds.get_nowait()
+            if cancel.is_set():                  # người gọi đã hết chờ (đã báo lỗi) -> không chạy muộn
+                continue
+            started.set()
+            self.cmd_running = True              # vd khoá giấy trắng: không có khung mới tới ~40 s
             try:
                 box.append(fn())
             except Exception as e:
                 box.append((False, str(e)))
+            finally:
+                self.cmd_running = False
             done.set()
 
     def _call(self, fn, timeout=5):
-        box, done = [], threading.Event()
-        self.cmds.put((fn, box, done))
+        box, done, cancel, started = [], threading.Event(), threading.Event(), threading.Event()
+        self.cmds.put((fn, box, done, cancel, started))
         if not done.wait(timeout=timeout):
-            return False, "Camera không phản hồi"
+            cancel.set()                         # vd bấm quay video lúc đang khoá giấy trắng: không tự quay 35 s sau
+            if done.is_set():                    # vừa xong đúng lúc hết hạn
+                return box[0]
+            if started.is_set():                 # đã bắt đầu chạy thì không huỷ được, nó vẫn chạy cho xong
+                return False, "Camera đang chạy lệnh này, chưa xong - đợi rồi xem lại"
+            return False, "Camera đang bận (lệnh đã huỷ) - thử lại sau"
         return box[0]
 
     # ---------- quay video / chụp ảnh ----------
@@ -906,7 +955,7 @@ class Camera:
         if self.encoder is not None:
             self.stop_record()
         self._running = False
-        time.sleep(0.2)
+        self._thread.join(timeout=5)             # đợi luồng camera dừng hẳn rồi mới tắt camera
         if self.picam:
             self.picam.stop()
             self.picam.close()
@@ -996,7 +1045,7 @@ class PillAnalyzer:
             last_bgr = bgr
             trigger = "every_frame"
             if gate is not None:
-                trigger = gate.update(bgr, time.monotonic())
+                trigger = gate.update(gate_view(bgr), time.monotonic())
                 self.waiting = trigger is None
                 if trigger is None:             # cảnh đang động hoặc không đổi -> bỏ qua
                     continue
@@ -1055,6 +1104,12 @@ class PillAnalyzer:
                 self.predictor.close()
 
 
+def gate_view(bgr):
+    """Ảnh đưa vào MotionGate: lấy 1 điểm mỗi 3 (1080 -> 360). MotionGate chỉ thu nhỏ về 160x120 xám,
+    nên kết quả gần như y hệt (41/42 cặp khung thật cho cùng quyết định) mà nhanh hơn ~2.6 lần (10.8 -> 4.2 ms)."""
+    return bgr[::3, ::3]
+
+
 def draw_pill_overlay(bgr, res, status_text=""):
     """Vẽ kết quả predict lên ảnh ở ĐỘ PHÂN GIẢI GỐC (infer.annotate thu nhỏ về 960 px nên không dùng)."""
     img = bgr.copy()
@@ -1082,7 +1137,7 @@ def draw_pill_overlay(bgr, res, status_text=""):
     if lines:
         lh = int(30 * k)
         band = img[:lh * len(lines) + int(12 * k)]
-        band[:] = (band * 0.4).astype(band.dtype)        # nền tối mờ cho dễ đọc
+        cv2.convertScaleAbs(band, dst=band, alpha=0.4)    # nền tối mờ cho dễ đọc (tại chỗ, không tạo mảng float)
         for i, line in enumerate(lines):
             cv2.putText(img, line, (int(10 * k), lh * (i + 1)), cv2.FONT_HERSHEY_SIMPLEX,
                         0.8 * k, (255, 255, 255), th, cv2.LINE_AA)
@@ -1164,7 +1219,7 @@ class PillRecorder:
                 secs = int(time.time() - self.start_t)
                 st = (f"REC {secs // 60:02d}:{secs % 60:02d}  " + st).strip()
                 img = draw_pill_overlay(frame, p.last_result if p.on else None, st)
-                self.proc.stdin.write(np.ascontiguousarray(img).tobytes())
+                self.proc.stdin.write(memoryview(np.ascontiguousarray(img)))   # không chép thêm 1 lần
         except (BrokenPipeError, OSError) as e:
             self.error = f"Lỗi ghi video: {e}"
             print(f"[PillRec] {self.error}")
@@ -1467,6 +1522,8 @@ class AutoCycle:
         self.finish = None            # báo web kết thúc mẻ: None, "pending", "ok", "error", "skip"
         self.finish_msg = ""
         self._uploads = []
+        self.warnings = []
+        self.start_lock = threading.Lock()
         self._thread = None
 
     # ---------- điều khiển ----------
@@ -1490,6 +1547,12 @@ class AutoCycle:
 
     def start(self, cfg=None, batch_id=None):
         """batch_id: mã mẻ trên web -> gửi kết quả 2 khay lên mẻ đó. None -> chỉ lưu vào results/."""
+        # Khoá: 2 lệnh Bắt đầu tới cùng lúc (bấm đúp, web gọi /api/start đúng lúc bấm trên trang)
+        # không thể cùng qua bước kiểm tra -> chỉ 1 chu trình chạy, lệnh sau nhận "đang chạy".
+        with self.start_lock:
+            return self._start(cfg, batch_id)
+
+    def _start(self, cfg, batch_id):
         if self.running:
             return False, "Chu trình đang chạy"
         if cfg:
@@ -1503,6 +1566,7 @@ class AutoCycle:
         self.phase = "prepare"
         self.finish, self.finish_msg = None, ""
         self._uploads = []
+        self.warnings = []
         self.running = True
         self._thread = threading.Thread(target=self._run, daemon=True)
         self._thread.start()
@@ -1526,30 +1590,54 @@ class AutoCycle:
             raise Aborted()
 
     def _gray(self, bgr):
-        g = cv2.cvtColor(cv2.resize(bgr, self.pill.gate_module.SMALL, interpolation=cv2.INTER_AREA),
+        g = cv2.cvtColor(cv2.resize(gate_view(bgr), self.pill.gate_module.SMALL, interpolation=cv2.INTER_AREA),
                          cv2.COLOR_BGR2GRAY)
         return cv2.GaussianBlur(g, (3, 3), 0)
 
-    def _frame(self, last=None):
-        """Đợi khung camera mới (khác `last`)."""
+    def _frame(self, last=None, timeout=10.0):
+        """Đợi khung camera mới (khác `last`). Quá `timeout` s không có khung -> lỗi (dừng chu trình),
+        không đứng đợi mãi với động cơ còn lắc."""
+        end = time.monotonic() + timeout
         while True:
             self._check()
             bgr = self.camera.last_raw
             if bgr is not None and bgr is not last:
                 return bgr
+            if self.camera.cmd_running:          # camera đang chạy lệnh (khoá giấy trắng...) -> đợi tiếp
+                end = time.monotonic() + timeout
+            elif time.monotonic() > end:
+                err = self.camera.loop_error
+                raise RuntimeError(f"Camera không có khung hình mới quá {timeout:g} s"
+                                   + (f" ({err})" if err else ""))
             time.sleep(0.02)
 
-    def _servo(self, angle):
-        self.robot.set_servo(angle=angle)
-        while abs(self.robot.servo.angle - angle) > 0.5:
+    def _warn(self, text):
+        """Cảnh báo (vd có chỉnh tay) - hiện trên web, chu trình vẫn chạy tiếp."""
+        self.warnings.append(text)
+        print(f"[Auto] CẢNH BÁO: {text}")
+
+    def _wait_servo(self, servo, set_angle, angle, name):
+        """Ra lệnh servo tới `angle` rồi đợi tới nơi.
+        Bị chỉnh tay (đích đổi) -> thôi đợi, cảnh báo, chạy tiếp. Lưới an toàn: thời gian quay cần + 30 s."""
+        set_angle(angle=angle)
+        want = servo.target                       # góc sau khi đã giới hạn
+        end = time.monotonic() + abs(want - servo.angle) / max(servo.speed, 1) + 30
+        while abs(servo.angle - want) > 0.5:
+            if abs(servo.target - want) > 0.01:
+                self._warn(f"{name} được chỉnh tay sang {servo.target:.0f}° (chu trình cần {want:.0f}°) "
+                           "- chu trình chạy tiếp")
+                return
+            if time.monotonic() > end:
+                self._warn(f"{name} chưa tới {want:.0f}° sau thời gian chờ - chu trình chạy tiếp")
+                return
             self._sleep(0.05)
         self._sleep(0.3)
 
+    def _servo(self, angle):
+        self._wait_servo(self.robot.servo, self.robot.set_servo, angle, "Servo")
+
     def _servo2(self, angle):
-        self.robot.set_servo2(angle=angle)
-        while abs(self.robot.servo2.angle - angle) > 0.5:
-            self._sleep(0.05)
-        self._sleep(0.3)
+        self._wait_servo(self.robot.servo2, self.robot.set_servo2, angle, "Servo 2")
 
     def _watch(self, done, count_live=True):
         """Theo dõi khay từng khung cho tới khi done(gate, now) đúng.
@@ -1561,7 +1649,7 @@ class AutoCycle:
         while True:
             bgr = self._frame(bgr)
             now = time.monotonic()
-            trig = gate.update(bgr, now)
+            trig = gate.update(gate_view(bgr), now)
             self.still_s = now - gate.still_since
             if trig and count_live:
                 res = self.pill.run_predict(bgr, f"đếm nhanh ({trig})", count_only=True)
@@ -1666,6 +1754,10 @@ class AutoCycle:
             self.phase = "tray1"
             self._set_step(f"Servo về {c['servo_home']}°")
             self._servo(c["servo_home"])
+            # Servo 2 về khay 1: chu trình trước để nó ở khay 2 (172°) -> không về thì thuốc khay 1
+            # rơi vào khay 2 và kết quả gửi đi sai
+            self._set_step(f"Servo 2 về khay 1 ({SERVO2_START_ANGLE}°)")
+            self._servo2(SERVO2_START_ANGLE)
             self._set_step(f"Khay 1: lắc động cơ 1 (±{c['swing']}°), đợi thuốc lọt xuống")
             r.command_stepper("1", zero=True, mode="swing", swing=c["swing"])
             t0 = time.monotonic()
@@ -1701,12 +1793,12 @@ class AutoCycle:
             self._servo(c["servo_home"])
             finished = True
         except Aborted:
-            r.command_stepper("1", mode="stop")
+            r.command_stepper("all", mode="stop")
             self.phase = "aborted"
             self._set_step("Đã huỷ chu trình")
             finished = False
         except Exception as e:
-            r.command_stepper("1", mode="stop")
+            r.command_stepper("all", mode="stop")
             self.error = f"{type(e).__name__}: {e}"
             self.phase = "error"
             self._set_step("Lỗi: " + self.error)
@@ -1745,7 +1837,8 @@ class AutoCycle:
                 "batch_id": self.batch_id, "phase": self.phase, "finish": self.finish,
                 "finish_msg": self.finish_msg, "cfg": self.cfg, "tmin": self.cfg["tmin"],
                 "shake_s": round(self.shake_s), "still_s": round(self.still_s, 1),
-                "need_still": self.need_still, "temp_count": self.temp_count, "results": self.results}
+                "need_still": self.need_still, "temp_count": self.temp_count, "results": self.results,
+                "warnings": self.warnings}
 
     def close(self):
         self.stop()
@@ -1794,19 +1887,23 @@ class Robot:
         print(f"[Stepper {name}] {kw}")
 
     def set_servo(self, angle=None, speed=None):
+        speed = None if speed is None else clamp(speed, 5, 600)      # kiểm tra hết trước khi đổi
+        angle = None if angle is None else clamp(angle, 0, 180)
         with self.lock:
             if speed is not None:
-                self.servo.speed = clamp(float(speed), 5, 600)
+                self.servo.speed = speed
             if angle is not None:
-                self.servo.target = clamp(float(angle), 0, 180)
+                self.servo.target = angle
         print(f"[Servo] góc -> {self.servo.target:.0f}°  tốc độ {self.servo.speed:.0f}°/s")
 
     def set_servo2(self, angle=None, speed=None):
+        speed = None if speed is None else clamp(speed, 5, 600)      # kiểm tra hết trước khi đổi
+        angle = None if angle is None else clamp(angle, SERVO2_MIN_ANGLE, SERVO2_MAX_ANGLE)
         with self.lock:
             if speed is not None:
-                self.servo2.speed = clamp(float(speed), 5, 600)
+                self.servo2.speed = speed
             if angle is not None:
-                self.servo2.target = clamp(float(angle), SERVO2_MIN_ANGLE, SERVO2_MAX_ANGLE)
+                self.servo2.target = angle
         print(f"[Servo2] góc -> {self.servo2.target:.0f}°  tốc độ {self.servo2.speed:.0f}°/s")
 
     def stop_all(self):
@@ -1917,11 +2014,18 @@ def servo():
 
 @app.route("/pill/toggle", methods=["POST"])
 def pill_toggle():
-    if auto.running:
-        pill.error = "Chu trình tự động đang chạy - không bật predict tay được"
-    else:
-        pill.set_on(not pill.on)
+    with auto.start_lock:                # cùng khoá với Bắt đầu: không bật predict tay chen vào lúc chu trình vừa chạy
+        if auto.running:
+            pill.error = "Chu trình tự động đang chạy - không bật predict tay được"
+        else:
+            pill.set_on(not pill.on)
     return jsonify(full_state())
+
+
+@app.errorhandler(ValueError)
+def bad_value(e):
+    """Số không hợp lệ (NaN, vô cực, chữ) gửi tới các nút điều khiển -> báo lỗi 400, không làm gì."""
+    return jsonify(ok=False, error=f"Giá trị không hợp lệ: {e}"), 400
 
 
 @app.route("/auto/start", methods=["POST"])

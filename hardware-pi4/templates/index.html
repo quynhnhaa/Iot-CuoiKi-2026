@@ -241,6 +241,7 @@ function showAuto(a,w){
  if(autoOn){t+='<br>Đã lắc: '+a.shake_s+'s / tối thiểu '+a.tmin+'s — Khay yên: '+a.still_s+'s / cần '+a.need_still+'s';
   if(a.temp_count!==null)t+='<br>Đếm tạm: <b>'+a.temp_count+'</b> viên';}
  if(a.error)t+='<br><span class="red">'+a.error+'</span>';
+ for(const x of (a.warnings||[]))t+='<br><span style="color:#ffb300">⚠ '+x+'</span>';
  for(const r of a.results)t+='<br>Khay '+r.tray+': '+r.count+' viên, lỗi '+r.defective+
   ' — '+(WEBST[r.web]||'')+' <span'+(r.web==='error'?' class="red"':'')+'>'+r.web_msg+'</span>';
  t+='<br><small>'+webLine(w)+'</small>';
