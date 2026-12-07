@@ -65,3 +65,24 @@ def test_constraints_between_keys_use_the_merged_config():
 def test_error_text_uses_labels():
     _, errors = check({"servo_pin": 99})
     assert config.error_text(config.HARDWARE_FIELDS, errors).startswith("Chân GPIO servo: ")
+
+
+# --- Ô chọn (choice), dùng cho nhóm Camera ---------------------------------------
+
+CHOICE = [config.field("mode", "Khung hình", "choice",
+                       options=[{"value": "16:9", "label": "16:9"}, {"value": "4:3", "label": "4:3"}])]
+
+
+def test_choice_accepts_listed_value():
+    clean, errors = config.validate(CHOICE, {"mode": "4:3"})
+    assert errors == {} and clean == {"mode": "4:3"}
+
+
+def test_choice_rejects_unlisted_value():
+    clean, errors = config.validate(CHOICE, {"mode": "21:9"})
+    assert clean == {} and "16:9" in errors["mode"]
+
+
+def test_field_carries_options_for_web():
+    assert CHOICE[0]["options"][1] == {"value": "4:3", "label": "4:3"}
+    assert config.HARDWARE_FIELDS[0]["options"] is None

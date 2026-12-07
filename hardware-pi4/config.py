@@ -188,10 +188,12 @@ def update(name, cfg, values):
 GPIO_MIN, GPIO_MAX = 2, 27          # chân BCM dùng được trên header 40 chân (0, 1 dành cho EEPROM HAT)
 
 
-def field(key, label, kind, lo=None, hi=None, step=None, unit="", group="", nullable=False, hint=""):
-    """kind: "int" | "float" | "bool" | "pins" (4 chân GPIO cho mỗi động cơ bước)."""
+def field(key, label, kind, lo=None, hi=None, step=None, unit="", group="", nullable=False, hint="",
+          options=None):
+    """kind: "int" | "float" | "bool" | "pins" (4 chân GPIO cho mỗi động cơ bước)
+    | "choice" (chọn một trong options: [{"value": ..., "label": ...}])."""
     return {"key": key, "label": label, "kind": kind, "min": lo, "max": hi, "step": step,
-            "unit": unit, "group": group, "nullable": nullable, "hint": hint}
+            "unit": unit, "group": group, "nullable": nullable, "hint": hint, "options": options}
 
 
 HARDWARE_FIELDS = [
@@ -287,6 +289,13 @@ def validate(fields, values):
                 clean[key] = raw
             else:
                 errors[key] = "phải là bật hoặc tắt"
+            continue
+        if spec["kind"] == "choice":
+            allowed = [opt["value"] for opt in spec["options"] or []]
+            if raw in allowed:
+                clean[key] = raw
+            else:
+                errors[key] = "phải chọn một trong: " + ", ".join(str(v) for v in allowed)
             continue
         value, error = (_pins if spec["kind"] == "pins" else _number)(spec, raw)
         if error:
