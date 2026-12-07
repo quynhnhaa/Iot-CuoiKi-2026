@@ -1,6 +1,10 @@
 # Chạy thử pipeline AI bằng CPU, không điều khiển cơ cấu
 
-Script `model/scripts/replay_ai_pipeline_cpu.py` phát lại ảnh VAIPE validation qua YOLOv7 → crop ROI → FGVC-PIM → verifier (chỉ để chẩn đoán) → EfficientNetV2-S defect → bộ quyết định. Mọi kết quả nhận diện đều bị chặn ở `identity_verified=False` vì cổng open-set chưa đạt. Không có giao tiếp động cơ, cảm biến hoặc bộ đếm thật.
+Script `model/scripts/replay_ai_pipeline_cpu.py` phát lại ảnh VAIPE validation qua pipeline 3 tầng Closed-Set:
+1. **Tầng 1 (Detector):** YOLOv7 phát hiện vị trí viên → crop ROI.
+2. **Tầng 2 (Recognition):** FGVC-PIM phân loại 7 lớp thuốc đã biết trong database, đối chiếu với `target-id` của mẻ đếm. Nếu khác target hoặc độ tin cậy thấp → định tuyến `WRONG_DRUG`.
+3. **Tầng 3 (Defect):** EfficientNetV2-S kiểm tra bề mặt viên thuốc (`normal` → `ACCEPTED`, `defective` → `DEFECTIVE`).
+4. **Bộ quyết định:** `decision_simulator.py` mô phỏng định tuyến ra 3 ô hứng. Không có giao tiếp động cơ, cảm biến hoặc bộ đếm thật (`hardware_ready=False`).
 
 ## Lệnh chạy
 

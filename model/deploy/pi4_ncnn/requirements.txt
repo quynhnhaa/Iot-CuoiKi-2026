@@ -1,0 +1,5 @@
+# Bản thử NCNN. Raspberry Pi OS 64-bit (aarch64), Python >= 3.11. Không cần onnxruntime.
+ncnn==1.0.20261020
+numpy>=1.26,<3
+Pillow>=10,<14
+opencv-python-headless>=4.8,<5

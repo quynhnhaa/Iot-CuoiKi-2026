@@ -1,0 +1,40 @@
+{
+  "selection_split": "validation",
+  "objective": "max exact_objects, then exact_count, then min missed+extra, then nearest .25/.45",
+  "selected": {
+    "split": "validation",
+    "confidence": 0.7,
+    "nms_iou": 0.45,
+    "images": 1421,
+    "gt_objects": 5794,
+    "predicted_objects": 5800,
+    "exact_count_rate": 0.9831104855735397,
+    "exact_objects_rate": 0.9739619985925405,
+    "mae": 0.019704433497536946,
+    "undercount_images": 11,
+    "overcount_images": 13,
+    "missed_objects": 24,
+    "extra_objects": 30,
+    "precision": 0.9948275862068966,
+    "recall": 0.9958577839143942,
+    "count_correct_but_localization_wrong": 13
+  },
+  "grid_sha256": "f6a20450bcda4ca74f8b66cf90a793bdeb78f8fdf00fd647f9532c3463878d01",
+  "validation_annotations_sha256": "0bd3eb96a419b8d5970d799942ff30a1a722762b61ed90b8c06892dfff3bf19f",
+  "cache_meta": {
+    "split": "validation",
+    "annotations_sha256": "0bd3eb96a419b8d5970d799942ff30a1a722762b61ed90b8c06892dfff3bf19f",
+    "checkpoint_sha256": "b57bdcb6aca39e2d97738da7302b3618dbdf4b77ed3cb90a5ca3bee531509d0c",
+    "weights_field": "model",
+    "score_rule": "yolov7_nc1_objectness_only_v2",
+    "image_size": 640,
+    "candidate_floor": 0.01,
+    "coordinate_format": "unclipped original xyxy+score",
+    "nms_applied": false,
+    "device": "cuda",
+    "nms_backend": "torchvision.ops.nms CPU during sweep",
+    "images": 1421,
+    "seconds": 127.20478896796703
+  },
+  "scope": "VAIPE only. bbox proxies are NOT manually verified touching or fragment labels."
+}

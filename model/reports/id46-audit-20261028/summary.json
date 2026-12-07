@@ -1,0 +1,179 @@
+{
+  "test_used": false,
+  "validation_previously_inspected": true,
+  "train_count": 373,
+  "train_groups": 65,
+  "temperature": 1.1351064443588257,
+  "by_partition": {
+    "calibration": {
+      "id46_count": 23,
+      "id46_groups": 8,
+      "pim_correct": 21,
+      "fused_positive_min_median_max": [
+        -0.839633584022522,
+        0.7709900140762329,
+        0.8340001106262207
+      ],
+      "largest_unknown_score": 0.8489415645599365,
+      "highest_scoring_unknowns": [
+        {
+          "true_id": 7,
+          "image_id": "VAIPE_P_569_15",
+          "annotation_index": 6,
+          "score": 0.8489415645599365
+        },
+        {
+          "true_id": 7,
+          "image_id": "VAIPE_P_45_27",
+          "annotation_index": 1,
+          "score": 0.8473952412605286
+        },
+        {
+          "true_id": 7,
+          "image_id": "VAIPE_P_803_0",
+          "annotation_index": 3,
+          "score": 0.8470566272735596
+        },
+        {
+          "true_id": 7,
+          "image_id": "VAIPE_P_569_15",
+          "annotation_index": 5,
+          "score": 0.8462896943092346
+        },
+        {
+          "true_id": 7,
+          "image_id": "VAIPE_P_45_33",
+          "annotation_index": 0,
+          "score": 0.8407652378082275
+        },
+        {
+          "true_id": 7,
+          "image_id": "VAIPE_P_569_7",
+          "annotation_index": 1,
+          "score": 0.8406083583831787
+        },
+        {
+          "true_id": 7,
+          "image_id": "VAIPE_P_569_14",
+          "annotation_index": 5,
+          "score": 0.8385913372039795
+        },
+        {
+          "true_id": 7,
+          "image_id": "VAIPE_P_45_27",
+          "annotation_index": 0,
+          "score": 0.837172269821167
+        },
+        {
+          "true_id": 7,
+          "image_id": "VAIPE_P_569_12",
+          "annotation_index": 1,
+          "score": 0.8355913162231445
+        },
+        {
+          "true_id": 7,
+          "image_id": "VAIPE_P_569_6",
+          "annotation_index": 3,
+          "score": 0.8348387479782104
+        },
+        {
+          "true_id": 7,
+          "image_id": "VAIPE_P_45_17",
+          "annotation_index": 1,
+          "score": 0.8339312672615051
+        },
+        {
+          "true_id": 7,
+          "image_id": "VAIPE_P_45_19",
+          "annotation_index": 0,
+          "score": 0.8331092596054077
+        }
+      ]
+    },
+    "evaluation": {
+      "id46_count": 28,
+      "id46_groups": 6,
+      "pim_correct": 28,
+      "fused_positive_min_median_max": [
+        0.57732093334198,
+        0.7880043089389801,
+        0.8290289640426636
+      ],
+      "largest_unknown_score": 0.8757734298706055,
+      "highest_scoring_unknowns": [
+        {
+          "true_id": 30,
+          "image_id": "VAIPE_P_724_15",
+          "annotation_index": 0,
+          "score": 0.8757734298706055
+        },
+        {
+          "true_id": 5,
+          "image_id": "VAIPE_P_483_12",
+          "annotation_index": 6,
+          "score": 0.8600015044212341
+        },
+        {
+          "true_id": 70,
+          "image_id": "VAIPE_P_1162_6",
+          "annotation_index": 2,
+          "score": 0.8470500111579895
+        },
+        {
+          "true_id": 59,
+          "image_id": "VAIPE_P_1161_9",
+          "annotation_index": 1,
+          "score": 0.8444629907608032
+        },
+        {
+          "true_id": 5,
+          "image_id": "VAIPE_P_483_18",
+          "annotation_index": 7,
+          "score": 0.8351922035217285
+        },
+        {
+          "true_id": 30,
+          "image_id": "VAIPE_P_306_17",
+          "annotation_index": 1,
+          "score": 0.8289093375205994
+        },
+        {
+          "true_id": 70,
+          "image_id": "VAIPE_P_495_6",
+          "annotation_index": 1,
+          "score": 0.82789546251297
+        },
+        {
+          "true_id": 59,
+          "image_id": "VAIPE_P_139_7",
+          "annotation_index": 8,
+          "score": 0.827745258808136
+        },
+        {
+          "true_id": 59,
+          "image_id": "VAIPE_P_139_6",
+          "annotation_index": 4,
+          "score": 0.8250864148139954
+        },
+        {
+          "true_id": 70,
+          "image_id": "VAIPE_P_219_5",
+          "annotation_index": 0,
+          "score": 0.8248590230941772
+        },
+        {
+          "true_id": 59,
+          "image_id": "VAIPE_P_99_6",
+          "annotation_index": 4,
+          "score": 0.8237884044647217
+        },
+        {
+          "true_id": 30,
+          "image_id": "VAIPE_P_306_5",
+          "annotation_index": 1,
+          "score": 0.8234046101570129
+        }
+      ]
+    }
+  }
+}

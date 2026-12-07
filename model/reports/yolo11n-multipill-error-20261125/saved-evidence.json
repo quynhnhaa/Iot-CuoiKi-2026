@@ -1,0 +1,138 @@
+{
+  "record": {
+    "image_path": "/home/nhantq/Documents/Mine/CuoiKi-IoT/data/captured/multipill/9-vien/original 2026-11-24 162155FC572D8D09FD.JPG",
+    "gt_count": 9,
+    "baseline": 8,
+    "selected": 8,
+    "dust": 8,
+    "needs_dust_review": false,
+    "detections": [
+      {
+        "bbox": [
+          1308.1256103515625,
+          905.6934204101562,
+          524.35791015625,
+          448.74676513671875
+        ],
+        "score": 0.8831331729888916
+      },
+      {
+        "bbox": [
+          1825.9105224609375,
+          351.83062744140625,
+          443.2296142578125,
+          566.260009765625
+        ],
+        "score": 0.8759074807167053
+      },
+      {
+        "bbox": [
+          1096.5631103515625,
+          632.111083984375,
+          606.083251953125,
+          325.26043701171875
+        ],
+        "score": 0.8602136373519897
+      },
+      {
+        "bbox": [
+          1718.6346435546875,
+          1398.5963134765625,
+          328.0858154296875,
+          577.0328369140625
+        ],
+        "score": 0.8555002212524414
+      },
+      {
+        "bbox": [
+          1759.779296875,
+          949.4779663085938,
+          247.6737060546875,
+          470.05657958984375
+        ],
+        "score": 0.8167390823364258
+      },
+      {
+        "bbox": [
+          1990.3739013671875,
+          1576.67822265625,
+          401.9959716796875,
+          243.235595703125
+        ],
+        "score": 0.8117892742156982
+      },
+      {
+        "bbox": [
+          318.7440490722656,
+          1024.8680419921875,
+          431.0694274902344,
+          341.7989501953125
+        ],
+        "score": 0.7748630046844482
+      },
+      {
+        "bbox": [
+          1219.88232421875,
+          2421.175537109375,
+          229.0128173828125,
+          250.513671875
+        ],
+        "score": 0.622203528881073
+      },
+      {
+        "bbox": [
+          504.5160217285156,
+          1029.5887451171875,
+          238.65548706054688,
+          250.7957763671875
+        ],
+        "score": 0.07813354581594467
+      },
+      {
+        "bbox": [
+          1148.874267578125,
+          2327.3798828125,
+          348.355712890625,
+          388.00927734375
+        ],
+        "score": 0.0019611846655607224
+      }
+    ]
+  },
+  "diagnostic_thresholds": {
+    "0.25": {
+      "images": 14,
+      "gt_objects": 139,
+      "predicted_objects": 138,
+      "exact_count_rate": 0.9285714285714286,
+      "mae": 0.07142857142857142,
+      "undercount_images": 1,
+      "overcount_images": 0,
+      "missing_count_total": 1,
+      "extra_count_total": 0
+    },
+    "0.3": {
+      "images": 14,
+      "gt_objects": 139,
+      "predicted_objects": 138,
+      "exact_count_rate": 0.9285714285714286,
+      "mae": 0.07142857142857142,
+      "undercount_images": 1,
+      "overcount_images": 0,
+      "missing_count_total": 1,
+      "extra_count_total": 0
+    },
+    "0.05": {
+      "images": 14,
+      "gt_objects": 139,
+      "predicted_objects": 139,
+      "exact_count_rate": 1.0,
+      "mae": 0.0,
+      "undercount_images": 0,
+      "overcount_images": 0,
+      "missing_count_total": 0,
+      "extra_count_total": 0
+    }
+  },
+  "note": "Threshold .05 is a diagnostic on an already viewed development set, not deployment selection."
+}

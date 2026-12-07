@@ -1,0 +1,244 @@
+{
+  "configs": {
+    "baseline": {
+      "confidence": 0.25,
+      "nms_iou": 0.45
+    },
+    "validation_selected": {
+      "confidence": 0.7,
+      "nms_iou": 0.45
+    }
+  },
+  "selection_sha256": "bd262fb079b6e18085a1ed1fbff49527fcc3cf6394574cd7489ab4a81102903a",
+  "checkpoint_sha256": "b57bdcb6aca39e2d97738da7302b3618dbdf4b77ed3cb90a5ca3bee531509d0c",
+  "input_dir": "/home/nhantq/Documents/Mine/CuoiKi-IoT/data/captured/multipill",
+  "label_rule": "N-vien means N objects per image, explicitly confirmed by user.",
+  "count_rule": "Whole pill OR separated fragment = 1; two separate pieces = 2.",
+  "unique_file_hashes": 14,
+  "scene_annotation_status": "No object bbox, touching/small-fragment tags or independent capture-session labels yet.",
+  "scope": "14-image scale is not proof of 99% deployment accuracy; no tuning or training on this evaluation.",
+  "summary": {
+    "baseline": {
+      "images": 14,
+      "gt_objects": 139,
+      "predicted_objects": 140,
+      "exact_count_rate": 0.9285714285714286,
+      "mae": 0.07142857142857142,
+      "undercount_images": 0,
+      "overcount_images": 1,
+      "missing_count_total": 0,
+      "extra_count_total": 1
+    },
+    "validation_selected": {
+      "images": 14,
+      "gt_objects": 139,
+      "predicted_objects": 135,
+      "exact_count_rate": 0.7142857142857143,
+      "mae": 0.2857142857142857,
+      "undercount_images": 4,
+      "overcount_images": 0,
+      "missing_count_total": 4,
+      "extra_count_total": 0
+    }
+  },
+  "by_folder": {
+    "baseline": {
+      "10-vien": {
+        "images": 5,
+        "gt_objects": 50,
+        "predicted_objects": 50,
+        "exact_count_rate": 1.0,
+        "mae": 0.0,
+        "undercount_images": 0,
+        "overcount_images": 0,
+        "missing_count_total": 0,
+        "extra_count_total": 0
+      },
+      "11-vien": {
+        "images": 4,
+        "gt_objects": 44,
+        "predicted_objects": 44,
+        "exact_count_rate": 1.0,
+        "mae": 0.0,
+        "undercount_images": 0,
+        "overcount_images": 0,
+        "missing_count_total": 0,
+        "extra_count_total": 0
+      },
+      "9-vien": {
+        "images": 5,
+        "gt_objects": 45,
+        "predicted_objects": 46,
+        "exact_count_rate": 0.8,
+        "mae": 0.2,
+        "undercount_images": 0,
+        "overcount_images": 1,
+        "missing_count_total": 0,
+        "extra_count_total": 1
+      }
+    },
+    "validation_selected": {
+      "10-vien": {
+        "images": 5,
+        "gt_objects": 50,
+        "predicted_objects": 48,
+        "exact_count_rate": 0.6,
+        "mae": 0.4,
+        "undercount_images": 2,
+        "overcount_images": 0,
+        "missing_count_total": 2,
+        "extra_count_total": 0
+      },
+      "11-vien": {
+        "images": 4,
+        "gt_objects": 44,
+        "predicted_objects": 43,
+        "exact_count_rate": 0.75,
+        "mae": 0.25,
+        "undercount_images": 1,
+        "overcount_images": 0,
+        "missing_count_total": 1,
+        "extra_count_total": 0
+      },
+      "9-vien": {
+        "images": 5,
+        "gt_objects": 45,
+        "predicted_objects": 44,
+        "exact_count_rate": 0.8,
+        "mae": 0.2,
+        "undercount_images": 1,
+        "overcount_images": 0,
+        "missing_count_total": 1,
+        "extra_count_total": 0
+      }
+    }
+  },
+  "records": [
+    {
+      "image_path": "/home/nhantq/Documents/Mine/CuoiKi-IoT/data/captured/multipill/10-vien/original 2026-11-24 162125F9A65B1C277F.JPG",
+      "folder": "10-vien",
+      "gt_count": 10,
+      "baseline": 10,
+      "baseline_error": 0,
+      "validation_selected": 9,
+      "validation_selected_error": -1
+    },
+    {
+      "image_path": "/home/nhantq/Documents/Mine/CuoiKi-IoT/data/captured/multipill/10-vien/original 2026-11-24 162128F4975730E727.JPG",
+      "folder": "10-vien",
+      "gt_count": 10,
+      "baseline": 10,
+      "baseline_error": 0,
+      "validation_selected": 10,
+      "validation_selected_error": 0
+    },
+    {
+      "image_path": "/home/nhantq/Documents/Mine/CuoiKi-IoT/data/captured/multipill/10-vien/original 2026-11-24 1621311E4F07995A49.JPG",
+      "folder": "10-vien",
+      "gt_count": 10,
+      "baseline": 10,
+      "baseline_error": 0,
+      "validation_selected": 10,
+      "validation_selected_error": 0
+    },
+    {
+      "image_path": "/home/nhantq/Documents/Mine/CuoiKi-IoT/data/captured/multipill/10-vien/original 2026-11-24 1621330CE4EB539896.JPG",
+      "folder": "10-vien",
+      "gt_count": 10,
+      "baseline": 10,
+      "baseline_error": 0,
+      "validation_selected": 10,
+      "validation_selected_error": 0
+    },
+    {
+      "image_path": "/home/nhantq/Documents/Mine/CuoiKi-IoT/data/captured/multipill/10-vien/original 2026-11-24 16213651AB95E0A88A.JPG",
+      "folder": "10-vien",
+      "gt_count": 10,
+      "baseline": 10,
+      "baseline_error": 0,
+      "validation_selected": 9,
+      "validation_selected_error": -1
+    },
+    {
+      "image_path": "/home/nhantq/Documents/Mine/CuoiKi-IoT/data/captured/multipill/11-vien/original 2026-11-24 1621067BDD38470948.JPG",
+      "folder": "11-vien",
+      "gt_count": 11,
+      "baseline": 11,
+      "baseline_error": 0,
+      "validation_selected": 10,
+      "validation_selected_error": -1
+    },
+    {
+      "image_path": "/home/nhantq/Documents/Mine/CuoiKi-IoT/data/captured/multipill/11-vien/original 2026-11-24 1621107F172E42E52A.JPG",
+      "folder": "11-vien",
+      "gt_count": 11,
+      "baseline": 11,
+      "baseline_error": 0,
+      "validation_selected": 11,
+      "validation_selected_error": 0
+    },
+    {
+      "image_path": "/home/nhantq/Documents/Mine/CuoiKi-IoT/data/captured/multipill/11-vien/original 2026-11-24 162112303464F3B477.JPG",
+      "folder": "11-vien",
+      "gt_count": 11,
+      "baseline": 11,
+      "baseline_error": 0,
+      "validation_selected": 11,
+      "validation_selected_error": 0
+    },
+    {
+      "image_path": "/home/nhantq/Documents/Mine/CuoiKi-IoT/data/captured/multipill/11-vien/original 2026-11-24 162117319A8B5E3CFE.JPG",
+      "folder": "11-vien",
+      "gt_count": 11,
+      "baseline": 11,
+      "baseline_error": 0,
+      "validation_selected": 11,
+      "validation_selected_error": 0
+    },
+    {
+      "image_path": "/home/nhantq/Documents/Mine/CuoiKi-IoT/data/captured/multipill/9-vien/original 2026-11-24 162146A531496E8C14.JPG",
+      "folder": "9-vien",
+      "gt_count": 9,
+      "baseline": 9,
+      "baseline_error": 0,
+      "validation_selected": 9,
+      "validation_selected_error": 0
+    },
+    {
+      "image_path": "/home/nhantq/Documents/Mine/CuoiKi-IoT/data/captured/multipill/9-vien/original 2026-11-24 1621490B4E2C1DB628.JPG",
+      "folder": "9-vien",
+      "gt_count": 9,
+      "baseline": 9,
+      "baseline_error": 0,
+      "validation_selected": 9,
+      "validation_selected_error": 0
+    },
+    {
+      "image_path": "/home/nhantq/Documents/Mine/CuoiKi-IoT/data/captured/multipill/9-vien/original 2026-11-24 162151AEF2F88D95C9.JPG",
+      "folder": "9-vien",
+      "gt_count": 9,
+      "baseline": 9,
+      "baseline_error": 0,
+      "validation_selected": 8,
+      "validation_selected_error": -1
+    },
+    {
+      "image_path": "/home/nhantq/Documents/Mine/CuoiKi-IoT/data/captured/multipill/9-vien/original 2026-11-24 162155FC572D8D09FD.JPG",
+      "folder": "9-vien",
+      "gt_count": 9,
+      "baseline": 9,
+      "baseline_error": 0,
+      "validation_selected": 9,
+      "validation_selected_error": 0
+    },
+    {
+      "image_path": "/home/nhantq/Documents/Mine/CuoiKi-IoT/data/captured/multipill/9-vien/original 2026-11-24 162159CA80523E0C9E.JPG",
+      "folder": "9-vien",
+      "gt_count": 9,
+      "baseline": 10,
+      "baseline_error": 1,
+      "validation_selected": 9,
+      "validation_selected_error": 0
+    }
+  ]
+}
