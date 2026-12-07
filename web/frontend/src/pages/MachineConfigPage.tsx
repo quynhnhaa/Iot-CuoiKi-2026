@@ -48,8 +48,10 @@ function toDraft(section: MachineConfigSection): Draft {
     else if (field.kind === 'choice') draft[field.key] = value === null || value === undefined ? '' : String(value)
     else if (field.kind === 'pins') {
       const pins = isPins(value) ? value : {}
+      // Pi nói ô này có những động cơ nào (bản servo 2 chỉ có động cơ 1).
+      const motors = field.motors ?? Object.keys(MOTOR_LABEL)
       draft[field.key] = Object.fromEntries(
-        Object.keys(MOTOR_LABEL).map((motor) => [
+        motors.map((motor) => [
           motor,
           PIN_LABEL.map((_, index) => String(pins[motor]?.[index] ?? '')),
         ]),
