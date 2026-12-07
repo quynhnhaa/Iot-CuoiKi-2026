@@ -18,10 +18,13 @@ class Role(str, Enum):
     OPERATOR = 'operator'
     VIEWER = 'viewer'
     MACHINE = 'machine'
+    TRAINER = 'trainer'
 
 
 # Vai tro la nguoi that thi buoc phai co lop thu hai.
 HUMAN_ROLES = frozenset({Role.ADMIN, Role.OPERATOR, Role.VIEWER})
+# Vai tro dich vu / thiet bi dung X-API-Key thay vi mat khau + TOTP.
+API_KEY_ROLES = frozenset({Role.MACHINE, Role.TRAINER})
 
 
 class User(Base):

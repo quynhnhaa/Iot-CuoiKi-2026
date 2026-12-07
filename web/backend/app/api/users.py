@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 from app.api.deps import require_admin
 from app.core import security
 from app.db import get_session
-from app.models import Role, User
+from app.models import API_KEY_ROLES, Role, User
 from app.schemas.user import UserCreate, UserCreated, UserRead, UserUpdate
 from app.services import auth as auth_service
 
@@ -31,9 +31,9 @@ def create_user(payload: UserCreate, session: Session = Depends(get_session)) ->
     )
     api_key: str | None = None
 
-    if payload.role is Role.MACHINE:
+    if payload.role in API_KEY_ROLES:
         if payload.password:
-            raise HTTPException(status.HTTP_400_BAD_REQUEST, 'Tài khoản máy không dùng mật khẩu')
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, 'Tài khoản thiết bị/máy train không dùng mật khẩu')
         api_key = security.generate_api_key()
         user.api_key_hash = security.hash_api_key(api_key)
     else:
@@ -116,8 +116,8 @@ def reset_totp(
 def rotate_api_key(user_id: int, session: Session = Depends(get_session)) -> UserCreated:
     """Phat API key moi cho tai khoan may; key cu het hieu luc ngay."""
     user = _get_user_or_404(user_id, session)
-    if Role(user.role) is not Role.MACHINE:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, 'Chỉ tài khoản máy có API key')
+    if Role(user.role) not in API_KEY_ROLES:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, 'Chỉ tài khoản thiết bị hoặc máy train có API key')
     api_key = security.generate_api_key()
     user.api_key_hash = security.hash_api_key(api_key)
     session.commit()

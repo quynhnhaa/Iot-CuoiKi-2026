@@ -1,19 +1,83 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { Link } from 'react-router-dom'
 
-import { Alert, Card, EmptyState, Field, PageHeader } from '../components/ui'
-import { api, type Target } from '../lib/api'
-import { RoleGate } from '../lib/auth'
+import { Alert, Badge, Card, EmptyState, Field, PageHeader, type Status } from '../components/ui'
+import { api, type Target, type TrainingJob, type TrainingJobStatus } from '../lib/api'
+import { RoleGate, useAuth } from '../lib/auth'
+import { formatUtcTime, parseUtcDate } from '../lib/date'
 
 const EMPTY_FORM = { code: '', name: '', recognition_label: '', note: '' }
 
+const JOB_STATUS_BADGE: Record<TrainingJobStatus, { status: Status; label: string }> = {
+  pending: { status: 'neutral', label: 'Chờ máy GPU' },
+  running: { status: 'warning', label: 'Đang train' },
+  done: { status: 'good', label: 'Hoàn thành' },
+  failed: { status: 'critical', label: 'Lỗi' },
+  cancelled: { status: 'neutral', label: 'Đã hủy' },
+}
+
+const STALE_PENDING_MINUTES = 5
+const STALE_RUNNING_MINUTES = 5
+const JOB_PAGE_SIZE = 50
+
+function isStalePending(job: TrainingJob): boolean {
+  if (job.status !== 'pending') return false
+  const ageMs = Date.now() - parseUtcDate(job.created_at).getTime()
+  return ageMs > STALE_PENDING_MINUTES * 60 * 1000
+}
+
+function isStaleRunning(job: TrainingJob): boolean {
+  if (job.status !== 'running') return false
+  const refIso = job.last_seen_at ?? job.started_at ?? job.created_at
+  const ageMs = Date.now() - parseUtcDate(refIso).getTime()
+  return ageMs > STALE_RUNNING_MINUTES * 60 * 1000
+}
+
 export function TargetsPage() {
+  const { can } = useAuth()
   const [targets, setTargets] = useState<Target[]>([])
+  const [jobs, setJobs] = useState<TrainingJob[]>([])
+  const [hasMoreJobs, setHasMoreJobs] = useState(false)
+  const [loadingMoreJobs, setLoadingMoreJobs] = useState(false)
+  const [expandedLogs, setExpandedLogs] = useState<Record<number, string>>({})
   const [form, setForm] = useState(EMPTY_FORM)
+  const [images, setImages] = useState<File[]>([])
+  const [trainVersion, setTrainVersion] = useState('')
+  const [trainNote, setTrainNote] = useState('')
+  const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [notice, setNotice] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
+  const imageInputRef = useRef<HTMLInputElement | null>(null)
 
   async function reload() {
-    setTargets(await api.listTargets())
+    const isAdmin = can('admin')
+    const [targetList, jobList] = await Promise.all([
+      api.listTargets(),
+      isAdmin ? api.listTrainingJobs({ limit: JOB_PAGE_SIZE }) : Promise.resolve([]),
+    ])
+    setTargets(targetList)
+    setJobs(jobList)
+    setHasMoreJobs(isAdmin && jobList.length === JOB_PAGE_SIZE)
+  }
+
+  async function loadMoreJobs() {
+    const oldestId = jobs.length > 0 ? jobs[jobs.length - 1].id : undefined
+    if (oldestId === undefined) return
+    setLoadingMoreJobs(true)
+    setError(null)
+    try {
+      const nextPage = await api.listTrainingJobs({ limit: JOB_PAGE_SIZE, before_id: oldestId })
+      setJobs((prev) => {
+        const seen = new Set(prev.map((item) => item.id))
+        return [...prev, ...nextPage.filter((item) => !seen.has(item.id))]
+      })
+      setHasMoreJobs(nextPage.length === JOB_PAGE_SIZE)
+    } catch (err) {
+      setError((err as Error).message)
+    } finally {
+      setLoadingMoreJobs(false)
+    }
   }
 
   useEffect(() => {
@@ -22,17 +86,82 @@ export function TargetsPage() {
       .finally(() => setLoading(false))
   }, [])
 
-  async function submit() {
+  async function submitTarget() {
+    setBusy(true)
+    setError(null)
+    setNotice(null)
     try {
-      await api.createTarget({
-        code: form.code,
-        name: form.name,
-        recognition_label: form.recognition_label || null,
-        note: form.note || null,
-      })
+      if (images.length > 0) {
+        await api.createTargetWithImages({
+          code: form.code,
+          name: form.name,
+          recognition_label: form.recognition_label || null,
+          note: form.note || null,
+          images,
+        })
+        setNotice(`Đã thêm mẫu "${form.code}" kèm ${images.length} ảnh mẫu để phục vụ train.`)
+      } else {
+        await api.createTarget({
+          code: form.code,
+          name: form.name,
+          recognition_label: form.recognition_label || null,
+          note: form.note || null,
+        })
+        setNotice(`Đã thêm mẫu "${form.code}".`)
+      }
       setForm(EMPTY_FORM)
-      setError(null)
+      setImages([])
+      if (imageInputRef.current) imageInputRef.current.value = ''
       await reload()
+    } catch (err) {
+      setError((err as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function submitTrainJob() {
+    if (!trainVersion.trim()) return
+    setBusy(true)
+    setError(null)
+    setNotice(null)
+    try {
+      const created = await api.createTrainingJob({
+        target_version: trainVersion.trim(),
+        note: trainNote.trim() || null,
+      })
+      setTrainVersion('')
+      setTrainNote('')
+      setNotice(
+        `Đã tạo yêu cầu train #${created.id} (v${created.target_version}). Máy GPU chạy train_worker.py sẽ tự động tải ảnh về, train và gửi gói .tar.gz trả về mục Phiên bản AI.`,
+      )
+      await reload()
+    } catch (err) {
+      setError((err as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function cancelTrainJob(job: TrainingJob) {
+    setBusy(true)
+    setError(null)
+    setNotice(null)
+    try {
+      const updated = await api.cancelTrainingJob(job.id)
+      setNotice(`Đã hủy yêu cầu train #${updated.id} (v${updated.target_version}).`)
+      await reload()
+    } catch (err) {
+      setError((err as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function expandJobLog(jobId: number) {
+    try {
+      const detail = await api.getTrainingJob(jobId)
+      setExpandedLogs((prev) => ({ ...prev, [jobId]: detail.log ?? '' }))
     } catch (err) {
       setError((err as Error).message)
     }
@@ -42,7 +171,7 @@ export function TargetsPage() {
     <div className="stack">
       <PageHeader
         title="Mẫu chuẩn"
-        description="Loại viên mà một mẻ đếm đối chiếu từng viên với nó."
+        description="Loại viên mà một mẻ đếm đối chiếu từng viên với nó; có thể tải ảnh mẫu để máy GPU train lại."
       />
 
       {error && (
@@ -50,9 +179,14 @@ export function TargetsPage() {
           <p>{error}</p>
         </Alert>
       )}
+      {notice && (
+        <Alert variant="info">
+          <p>{notice}</p>
+        </Alert>
+      )}
 
       <RoleGate roles={['admin']}>
-        <Card title="Thêm mẫu chuẩn">
+        <Card title="Thêm mẫu chuẩn (kèm ảnh để train)">
           <div className="field-grid">
             <Field label="Mã">
               <input
@@ -84,10 +218,60 @@ export function TargetsPage() {
                 onChange={(e) => setForm({ ...form, note: e.target.value })}
               />
             </Field>
+            <Field
+              label="Ảnh mẫu (tùy chọn — từ 2 ảnh trở lên để train)"
+              hint="Chọn nhiều ảnh JPG/PNG/WebP ở các góc/mặt khác nhau của viên thuốc."
+            >
+              <input
+                ref={imageInputRef}
+                type="file"
+                accept="image/jpeg,image/png,image/webp"
+                multiple
+                onChange={(e) => setImages(Array.from(e.target.files ?? []))}
+              />
+            </Field>
           </div>
           <div className="actions">
-            <button className="btn" onClick={() => void submit()} disabled={!form.code || !form.name}>
-              Thêm mẫu chuẩn
+            <button
+              className="btn"
+              onClick={() => void submitTarget()}
+              disabled={!form.code || !form.name || busy}
+            >
+              {images.length > 0 ? `Thêm mẫu kèm ${images.length} ảnh` : 'Thêm mẫu chuẩn'}
+            </button>
+          </div>
+        </Card>
+
+        <Card title="Gửi yêu cầu Train cho máy GPU">
+          <div className="field-grid">
+            <Field
+              label="Phiên bản model mới"
+              hint="Ví dụ: 1.1.0 (chưa trùng phiên bản đã có ở mục Phiên bản AI)."
+            >
+              <input
+                value={trainVersion}
+                placeholder="1.1.0"
+                onChange={(e) => setTrainVersion(e.target.value)}
+              />
+            </Field>
+            <Field label="Ghi chú yêu cầu train">
+              <input
+                value={trainNote}
+                placeholder="Ví dụ: Bổ sung mẫu thuốc mới vừa chụp"
+                onChange={(e) => setTrainNote(e.target.value)}
+              />
+            </Field>
+          </div>
+          <div className="actions">
+            <button
+              className="btn"
+              onClick={() => void submitTrainJob()}
+              disabled={!trainVersion.trim() || busy}
+            >
+              Gửi lệnh Train
+            </button>
+            <button className="btn secondary" onClick={() => void reload()} disabled={busy}>
+              Làm mới trạng thái
             </button>
           </div>
         </Card>
@@ -95,7 +279,7 @@ export function TargetsPage() {
 
       <section className="card">
         <div className="card-header">
-          <h2>Danh sách</h2>
+          <h2>Danh sách mẫu chuẩn</h2>
         </div>
         {loading ? (
           <div className="empty">
@@ -130,6 +314,115 @@ export function TargetsPage() {
           </div>
         )}
       </section>
+
+      <RoleGate roles={['admin']}>
+        <section className="card">
+          <div className="card-header">
+            <h2>Lịch sử yêu cầu Train</h2>
+          </div>
+          {jobs.some(isStalePending) && (
+            <Alert variant="caution">
+              <p>
+                Có yêu cầu train đã chờ hơn {STALE_PENDING_MINUTES} phút chưa được nhận — hãy kiểm tra xem
+                máy GPU đã bật <code>train_worker.py</code> (dùng API key vai trò{' '}
+                <strong>Máy train GPU</strong>) hay chưa.
+              </p>
+            </Alert>
+          )}
+          {jobs.some(isStaleRunning) && (
+            <Alert variant="caution">
+              <p>
+                Có yêu cầu đang ở trạng thái <strong>Đang train</strong> nhưng không nhận được tín hiệu
+                sống từ máy GPU hơn {STALE_RUNNING_MINUTES} phút — nếu máy GPU bị tắt hoặc mất kết nối,
+                bạn có thể bấm <strong>Hủy</strong> để giải phóng phiên bản.
+              </p>
+            </Alert>
+          )}
+          {jobs.length === 0 ? (
+            <EmptyState icon="layers" title="Chưa có yêu cầu train nào">
+              Sau khi tải ít nhất 2 ảnh mẫu, bấm "Gửi lệnh Train" để máy GPU tự động lấy ảnh về huấn luyện.
+            </EmptyState>
+          ) : (
+            <div className="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>#</th>
+                    <th>Phiên bản</th>
+                    <th>Trạng thái</th>
+                    <th>Ghi chú / Nhật ký</th>
+                    <th>Tạo lúc</th>
+                    <th>Xong lúc</th>
+                    <th></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {jobs.map((job) => {
+                    const look = JOB_STATUS_BADGE[job.status]
+                    return (
+                      <tr key={job.id}>
+                        <td className="nums">#{job.id}</td>
+                        <td className="cell-strong">v{job.target_version}</td>
+                        <td>
+                          <Badge status={isStaleRunning(job) ? 'serious' : look.status}>
+                            {isStaleRunning(job) ? 'Mất tín hiệu GPU' : look.label}
+                          </Badge>
+                        </td>
+                        <td className="cell-reason">
+                          {expandedLogs[job.id] ?? job.log ?? job.note ?? '—'}
+                          {job.log_truncated && !(job.id in expandedLogs) && (
+                            <>
+                              {' '}
+                              <button
+                                type="button"
+                                className="btn secondary sm"
+                                onClick={() => void expandJobLog(job.id)}
+                              >
+                                Xem đầy đủ
+                              </button>
+                            </>
+                          )}
+                        </td>
+                        <td className="nums">{formatUtcTime(job.created_at)}</td>
+                        <td className="nums">{formatUtcTime(job.finished_at)}</td>
+                        <td>
+                          <div className="row-actions">
+                            {job.status === 'done' && job.release_id && (
+                              <Link className="btn secondary sm" to="/model-releases">
+                                Xem &amp; Xuất bản
+                              </Link>
+                            )}
+                            {(job.status === 'pending' || job.status === 'running') && (
+                              <button
+                                className="btn danger sm"
+                                disabled={busy}
+                                onClick={() => void cancelTrainJob(job)}
+                              >
+                                Hủy
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    )
+                  })}
+                </tbody>
+              </table>
+              {hasMoreJobs && (
+                <div className="table-footer">
+                  <button
+                    className="btn secondary sm"
+                    onClick={() => void loadMoreJobs()}
+                    disabled={loadingMoreJobs || busy}
+                  >
+                    {loadingMoreJobs ? 'Đang tải thêm…' : 'Xem thêm yêu cầu cũ'}
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+        </section>
+      </RoleGate>
     </div>
   )
 }

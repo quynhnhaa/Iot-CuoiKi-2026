@@ -59,15 +59,23 @@ class Settings(BaseSettings):
     min_target_images: int = 2
     max_target_image_bytes: int = 10 * 1024 * 1024
 
-    # Email yeu cau train lai. De trong SMTP host hoac danh sach nguoi nhan
-    # thi nut yeu cau train se bao loi cau hinh, khong gia lap da gui email.
-    smtp_host: str = ''
-    smtp_port: int = 587
-    smtp_username: str = ''
-    smtp_password: str = ''
-    smtp_from: str = ''
-    smtp_use_tls: bool = True
-    train_notification_emails: str = ''
+    # Kho luu goi model OTA (.tar.gz) de phat hanh cho Raspberry Pi.
+    model_releases_dir: Path = BACKEND_DIR / 'storage' / 'releases'
+    max_model_bundle_bytes: int = 500 * 1024 * 1024
+
+    # Cong chat luong xuat ban model Recognition (Publish Quality Gate).
+    # Tat ca co the cau hinh qua web/.env voi tien to WEB_.
+    quality_gate_min_recognition_accuracy: float = 0.95
+    quality_gate_min_recognition_macro_f1: float = 0.95
+    quality_gate_min_per_class_f1: float = 0.90
+    # Dao dong toi da 0.5 diem phan tram (= 0.005) cho Macro F1 khi cung tap test.
+    quality_gate_max_macro_f1_drop: float = 0.005
+    # Tuy chon: nguong toi da unknown_false_accept_rate khi goi co kem Verifier.
+    quality_gate_max_unknown_far: float | None = None
+    # Mac dinh chan xuat ban goi Demo; chi bat khi test LAN co lap.
+    quality_gate_allow_demo_publish: bool = False
+    # Bat buoc goi production phai co it nhat 1 ca smoke_tests (.onnx + .npy) de Pi tu kiem thu suy luan.
+    quality_gate_require_smoke_tests: bool = True
 
     @property
     def cors_origin_list(self) -> list[str]:
@@ -76,10 +84,6 @@ class Settings(BaseSettings):
     @property
     def decision_simulator_path(self) -> Path:
         return self.model_dir / 'src' / 'common' / 'decision_simulator.py'
-
-    @property
-    def train_notification_recipients(self) -> list[str]:
-        return [email.strip() for email in self.train_notification_emails.split(',') if email.strip()]
 
 
 @lru_cache

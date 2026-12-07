@@ -5,10 +5,12 @@ from app.api import (
     auth,
     batches,
     health,
+    model_releases,
     pill_events,
     stats,
     targets,
     thingsboard,
+    training_jobs,
     tray_results,
     users,
 )
@@ -24,5 +26,8 @@ api_router.include_router(tray_results.router)
 api_router.include_router(stats.router)
 api_router.include_router(ai_runs.router)
 api_router.include_router(thingsboard.router)
+api_router.include_router(model_releases.router)
+api_router.include_router(model_releases.device_router)
+api_router.include_router(training_jobs.router)
 
 __all__ = ['api_router']
