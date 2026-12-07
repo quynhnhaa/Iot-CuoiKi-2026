@@ -396,7 +396,7 @@ export function TargetsPage() {
                           </Badge>
                         </td>
                         <td className="nums">
-                          <JobResult release={job.release} />
+                          <JobResult job={job} />
                         </td>
                         <td className="cell-reason">
                           {expandedLogs[job.id] ?? job.log ?? job.note ?? '—'}
@@ -464,8 +464,9 @@ function gateLook(release: TrainingJobRelease): { status: Status; label: string 
   return { status: 'good', label: 'Đạt' }
 }
 
-function JobResult({ release }: { release: TrainingJobRelease | null }) {
-  if (!release) return <span className="muted">—</span>
+function JobResult({ job }: { job: TrainingJob }) {
+  const release = job.release
+  if (!release) return <span className="muted">{job.status === 'done' ? 'Gói đã xoá' : '—'}</span>
   const look = gateLook(release)
   return (
     <>

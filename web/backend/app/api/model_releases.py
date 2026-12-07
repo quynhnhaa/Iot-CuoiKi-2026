@@ -30,6 +30,7 @@ from app.models import (
     NotificationLevel,
     ReleaseStatus,
     Role,
+    TrainingJob,
     User,
 )
 from app.models.base import utcnow
@@ -535,6 +536,51 @@ def publish_release(
         _resolve_usernames(session, [release]),
         published_release=release,
     )
+
+
+@router.delete('/{release_id}', status_code=status.HTTP_204_NO_CONTENT)
+def delete_release(
+    release_id: int,
+    admin: User = Depends(require_admin),
+    session: Session = Depends(get_session),
+) -> None:
+    """Xoa goi model (file .tar.gz va ban ghi) de giai phong o dia server.
+
+    Khong xoa ban dang phat hanh, cung khong xoa ban ma mot Pi dang bao la dang chay:
+    Pi co the chua kip len ban moi va con can tai lai ban do.
+    """
+    release = session.get(ModelRelease, release_id)
+    if release is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, 'Không tìm thấy phiên bản model')
+    if ReleaseStatus(release.status) is ReleaseStatus.PUBLISHED:
+        raise HTTPException(status.HTTP_409_CONFLICT, 'Không thể xoá bản đang phát hành cho Raspberry Pi')
+    running_on = session.scalar(
+        select(DeviceOtaStatus.id).where(DeviceOtaStatus.current_version == release.version)
+    )
+    if running_on is not None:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            f'Raspberry Pi đang chạy v{release.version}; đợi máy cập nhật xong rồi mới xoá',
+        )
+
+    was_archived = ReleaseStatus(release.status) is ReleaseStatus.ARCHIVED
+    archive_path = get_settings().model_releases_dir / release.stored_name
+    version = release.version
+    session.execute(update(TrainingJob).where(TrainingJob.release_id == release.id).values(release_id=None))
+    session.delete(release)
+    notify(
+        session,
+        kind='model.deleted',
+        title='Đã xoá gói model',
+        message=(
+            f'{admin.username} đã xoá gói model v{version}.'
+            + (' Không thể quay lại bản này nữa.' if was_archived else '')
+        ),
+        actor_id=admin.id,
+    )
+    session.commit()
+    # Xoa file sau khi commit: loi CSDL thi file van con, khong mat goi cua ban ghi con ton tai.
+    archive_path.unlink(missing_ok=True)
 
 
 @router.get('/devices', response_model=list[DeviceOtaStatusRead], dependencies=[Depends(require_admin)])

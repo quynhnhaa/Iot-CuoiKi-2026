@@ -1677,3 +1677,7 @@ tfoot td {
 }
 
 .tray-image .retry-image { margin-bottom: var(--space-3); }
+
+.release-delete {
+  margin-left: var(--space-2);
+}

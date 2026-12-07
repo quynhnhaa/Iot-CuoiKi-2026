@@ -671,4 +671,5 @@ export const api = {
   publishModelRelease: (id: number) =>
     request<ModelRelease>(`/model-releases/${id}/publish`, { method: 'POST' }),
   listDeviceOtaStatuses: () => request<DeviceOtaStatus[]>('/model-releases/devices'),
+  deleteModelRelease: (id: number) => request<void>(`/model-releases/${id}`, { method: 'DELETE' }),
 }

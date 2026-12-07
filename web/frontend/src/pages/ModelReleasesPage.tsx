@@ -161,6 +161,28 @@ export function ModelReleasesPage() {
     }
   }
 
+  async function remove(release: ModelRelease) {
+    const warning =
+      release.status === 'archived'
+        ? `\n\nBản này đã từng chạy trên máy. Xoá rồi thì không thể bấm "Quay lại bản này" về v${release.version} nữa.`
+        : ''
+    if (!window.confirm(`Xoá gói model v${release.version} khỏi server?${warning}`)) return
+    setBusy(true)
+    try {
+      await api.deleteModelRelease(release.id)
+      notifications.refresh()
+      toast.success(`Đã xoá gói model v${release.version}.`)
+      await reload()
+    } catch (err) {
+      toast.error((err as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  // Ban Pi dang chay that (co the chua kip len ban vua xuat ban): khong cho xoa.
+  const runningVersions = new Set(devices.map((d) => d.current_version).filter(Boolean))
+
   if (!can('admin')) {
     return (
       <Alert variant="caution">
@@ -335,6 +357,20 @@ export function ModelReleasesPage() {
                             onClick={() => void publish(rel)}
                           >
                             {rel.status === 'archived' ? 'Quay lại bản này' : 'Xuất bản'}
+                          </button>
+                        )}
+                        {rel.status !== 'published' && (
+                          <button
+                            className="btn danger sm release-delete"
+                            disabled={busy || runningVersions.has(rel.version)}
+                            title={
+                              runningVersions.has(rel.version)
+                                ? 'Raspberry Pi đang chạy bản này — đợi máy cập nhật xong rồi mới xoá'
+                                : 'Xoá gói khỏi server để giải phóng ổ đĩa'
+                            }
+                            onClick={() => void remove(rel)}
+                          >
+                            Xoá
                           </button>
                         )}
                       </td>

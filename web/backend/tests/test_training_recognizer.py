@@ -269,3 +269,45 @@ def test_job_list_shows_release_metrics_and_gate_summary(client, session_factory
     assert isinstance(summary['warning_count'], int)
     detail = client.get(f'/api/training-jobs/{jobs["4.0.0"]["id"]}', headers=admin_hdrs).json()
     assert detail['release']['id'] == release_id
+
+
+def test_delete_release_rules(client, session_factory, tmp_path, monkeypatch):
+    """Xoa duoc goi nhap va ban da luu tru; khong xoa ban dang phat hanh hay ban Pi dang chay."""
+    from app.config import get_settings
+    from app.models import DeviceOtaStatus, ModelRelease, TrainingJob
+
+    settings = get_settings()
+    monkeypatch.setattr(settings, 'model_releases_dir', tmp_path)
+    admin_hdrs = auth_headers(client, 'rel-del-admin', 'admin')
+    machine_id, _ = make_user(client, 'rel-del-pi', 'machine')
+    testing_session, _ = session_factory
+    ids = {}
+    with testing_session() as session:
+        for version, status in (('5.0.0', 'archived'), ('5.1.0', 'archived'), ('5.2.0', 'published'), ('5.3.0', 'draft')):
+            (tmp_path / f'{version}.tar.gz').write_bytes(b'x')
+            rel = ModelRelease(version=version, status=status, filename='f', stored_name=f'{version}.tar.gz',
+                               sha256='0' * 64, size_bytes=1, manifest_json='{}')
+            session.add(rel)
+            session.flush()
+            ids[version] = rel.id
+        session.add(TrainingJob(target_version='5.3.0', status='done', release_id=ids['5.3.0']))
+        # Pi chua kip len 5.2.0, van dang chay 5.1.0
+        session.add(DeviceOtaStatus(machine_user_id=machine_id, current_version='5.1.0', state='idle'))
+        session.commit()
+
+    assert client.delete(f'/api/model-releases/{ids["5.2.0"]}', headers=admin_hdrs).status_code == 409
+    blocked = client.delete(f'/api/model-releases/{ids["5.1.0"]}', headers=admin_hdrs)
+    assert blocked.status_code == 409 and 'đang chạy' in blocked.json()['detail']
+    assert client.delete(f'/api/model-releases/{ids["5.0.0"]}', headers=admin_hdrs).status_code == 204
+    assert client.delete(f'/api/model-releases/{ids["5.3.0"]}', headers=admin_hdrs).status_code == 204
+    assert client.delete(f'/api/model-releases/{ids["5.3.0"]}', headers=admin_hdrs).status_code == 404
+
+    left = {r['version'] for r in client.get('/api/model-releases', headers=admin_hdrs).json()}
+    assert left == {'5.1.0', '5.2.0'}
+    assert sorted(p.name for p in tmp_path.iterdir()) == ['5.1.0.tar.gz', '5.2.0.tar.gz']
+    job = client.get('/api/training-jobs', headers=admin_hdrs).json()[0]
+    assert job['release_id'] is None and job['release'] is None and job['status'] == 'done'
+
+    # Nguoi khong phai admin khong xoa duoc
+    op_hdrs = auth_headers(client, 'rel-del-op', 'operator')
+    assert client.delete(f'/api/model-releases/{ids["5.1.0"]}', headers=op_hdrs).status_code == 403
