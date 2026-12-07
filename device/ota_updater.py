@@ -680,6 +680,23 @@ def _clear_current_release(models_dir: Path) -> None:
     (models_dir / 'current.txt').unlink(missing_ok=True)
 
 
+OUTCOME_FILE_NAME = 'last-ota.json'
+
+
+def _write_outcome(models_dir: Path, outcome: str, version: str | None) -> None:
+    """Ghi ket qua lan OTA cho chuong trinh may dem (systemctl start khong tra ve stdout/ma thoat rieng).
+
+    Hien chi ghi 'deferred' (hoan vi dang chay me): may dem khong bao nham la 'khong co ban moi'.
+    """
+    try:
+        _atomic_write_text(
+            models_dir / OUTCOME_FILE_NAME,
+            json.dumps({'outcome': outcome, 'version': version, 'at': time.time()}),
+        )
+    except OSError as error:
+        print(f'[OTA] Khong ghi duoc {OUTCOME_FILE_NAME}: {error}')
+
+
 def switch_release(models_dir: Path, new_release_dir: Path) -> Path | None:
     resolved_models = models_dir.resolve()
     resolved_new = new_release_dir.resolve()
@@ -702,6 +719,11 @@ def switch_release(models_dir: Path, new_release_dir: Path) -> Path | None:
 
     _atomic_point_symlink(current_link, resolved_new)
     _atomic_write_text(resolved_models / 'current.txt', resolved_new.name.removeprefix('v'))
+    # prune_old_releases xep theo mtime: ban vua dung (ke ca thu muc giai nen tu chu ky truoc) la moi nhat.
+    try:
+        os.utime(resolved_new)
+    except OSError:
+        pass
     return old_target
 
 
@@ -1028,6 +1050,7 @@ def _run_once_locked(
     if _is_batch_running(batch_lock_file, max_age_seconds=batch_lock_max_age_seconds):
         print(f'[OTA] May dang chay me ({batch_lock_file} ton tai). Hoan cap nhat ban v{target_version}.')
         client.report(state='idle', current_version=current_version, target_version=target_version)
+        _write_outcome(models_dir, 'deferred', target_version)
         return 0
 
     already_extracted = new_release_dir.is_dir() and (
@@ -1119,6 +1142,7 @@ def _run_once_locked(
     if _is_batch_running(batch_lock_file, max_age_seconds=batch_lock_max_age_seconds):
         print(f'[OTA] May dang chay me ({batch_lock_file} ton tai). Hoan chuyen ban v{target_version}.')
         client.report(state='idle', current_version=current_version, target_version=target_version)
+        _write_outcome(models_dir, 'deferred', target_version)
         return 0
 
     # Kiem tra lai sat thoi diem chuyen de giam cua so TOCTOU (va giu khoa dong bo neu co).
@@ -1132,10 +1156,12 @@ def _run_once_locked(
             except BlockingIOError:
                 print(f'[OTA] May dang giu khoa me dem. Hoan chuyen ban v{target_version}.')
                 client.report(state='idle', current_version=current_version, target_version=target_version)
+                _write_outcome(models_dir, 'deferred', target_version)
                 return 0
             if _is_batch_running(batch_lock_file, max_age_seconds=batch_lock_max_age_seconds):
                 print(f'[OTA] May vua bat dau me dem. Hoan chuyen ban v{target_version}.')
                 client.report(state='idle', current_version=current_version, target_version=target_version)
+                _write_outcome(models_dir, 'deferred', target_version)
                 return 0
 
         old_target = switch_release(models_dir, new_release_dir)

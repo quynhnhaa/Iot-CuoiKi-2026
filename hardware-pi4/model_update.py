@@ -13,6 +13,10 @@ from __future__ import annotations
 
 import json
 import os
+try:
+    import fcntl
+except ImportError:  # Windows: khong co flock, chi con tep khoa JSON
+    fcntl = None
 import shlex
 import subprocess
 import threading
@@ -74,17 +78,36 @@ class BatchLock:
 
     def __init__(self, path: str = BATCH_LOCK_FILE):
         self.path = path
+        self._gate = None
 
-    def acquire(self):
+    def acquire(self) -> bool:
+        """Ghi tệp khoá và giữ flock trên <tệp>.ota-gate suốt mẻ (ota_updater kiểm flock này ngay trước
+        khi đổi current). False nếu không ghi được: mẻ vẫn chạy, nhưng OTA lúc khởi động không biết."""
         try:
+            if fcntl is not None:
+                # Mở chỉ đọc: tệp có thể do OTA (root, quyền 644) tạo trước; flock không cần quyền ghi.
+                self._gate = os.open(self.path + ".ota-gate", os.O_RDONLY | os.O_CREAT, 0o664)
+                # Chờ nếu OTA đang đổi bản đúng lúc này (vài mili giây), sau đó OTA thấy tệp khoá và hoãn.
+                fcntl.flock(self._gate, fcntl.LOCK_EX)
             with open(self.path + ".tmp", "w", encoding="utf-8") as fh:
                 json.dump({"pid": os.getpid(), "started_at": time.time(), **_starttime()}, fh)
             os.replace(self.path + ".tmp", self.path)
+            return True
         except OSError as e:
-            # Không ghi được khoá thì mẻ vẫn chạy; OTA chỉ chạy khi web/người gọi, máy đang chạy mẻ sẽ từ chối.
             print(f"[Model] Không ghi được tệp khoá mẻ {self.path}: {e}")
+            self._close_gate()
+            return False
+
+    def _close_gate(self):
+        if self._gate is not None:
+            try:
+                os.close(self._gate)            # đóng tệp = nhả flock
+            except OSError:
+                pass
+            self._gate = None
 
     def release(self):
+        self._close_gate()
         try:
             os.unlink(self.path)
         except FileNotFoundError:
@@ -153,8 +176,18 @@ class ModelUpdater:
         self._thread.start()
         return True, "Đã bắt đầu cập nhật model"
 
+    def _deferred_since(self, started: float) -> bool:
+        """ota_updater ghi last-ota.json khi hoãn vì khoá mẻ (systemctl start vẫn trả 0)."""
+        try:
+            with open(os.path.join(self.models_dir, "last-ota.json"), encoding="utf-8") as fh:
+                data = json.load(fh)
+            return data.get("outcome") == "deferred" and float(data.get("at") or 0) >= started
+        except (OSError, ValueError, TypeError):
+            return False
+
     def _run(self, on_switched):
         before = _resolved_current(self.models_dir)
+        started = time.time() - 1
         ok, msg = False, ""
         try:
             proc = subprocess.run(shlex.split(self.command), capture_output=True, text=True,
@@ -163,6 +196,8 @@ class ModelUpdater:
             if proc.returncode != 0:
                 tail = (proc.stderr or proc.stdout or "").strip().splitlines()[-3:]
                 msg = f"OTA lỗi (mã {proc.returncode}): {' | '.join(tail)}"
+            elif self._deferred_since(started) and after == before:
+                msg = f"Hoãn cập nhật: có tệp khoá mẻ {BATCH_LOCK_FILE} (mẻ khác hoặc khoá cũ còn sót)"
             elif after and after != before:
                 on_switched()
                 ok, msg = True, f"Đã chuyển sang model v{self.version()} và nạp lại"

@@ -5,6 +5,19 @@ set -euo pipefail
 INSTALL_ROOT="/opt/pill-counter"
 CONFIG_DIR="/etc/pill-counter"
 
+# User chay chuong trinh may dem (hardware-pi4): duoc phep "sudo -n systemctl start pill-ota.service"
+# va ghi tep khoa me. Chay script bang "sudo" tu user do, hoac dat PILL_APP_USER=<user>.
+APP_USER="${PILL_APP_USER:-${SUDO_USER:-$USER}}"
+if [ "${APP_USER}" = "root" ] && [ -z "${PILL_APP_USER:-}" ]; then
+  echo "LOI: dang chay bang root nen khong biet user chay chuong trinh may dem." >&2
+  echo "     Chay lai tu user do: sudo bash device/install_pi.sh  (hoac PILL_APP_USER=pi bash device/install_pi.sh)" >&2
+  exit 1
+fi
+if ! id "${APP_USER}" >/dev/null 2>&1; then
+  echo "LOI: khong co user ${APP_USER}" >&2
+  exit 1
+fi
+
 sudo mkdir -p "${INSTALL_ROOT}/device" "${INSTALL_ROOT}/models/releases" "${CONFIG_DIR}"
 sudo cp -r "$(dirname "$0")"/* "${INSTALL_ROOT}/device/"
 
@@ -14,10 +27,6 @@ if [ ! -f "${CONFIG_DIR}/device.env" ]; then
   echo "Da tao ${CONFIG_DIR}/device.env — hay dien OTA_SERVER_URL va OTA_MACHINE_API_KEY."
 fi
 
-# Tao /run/pill-counter ben vung qua moi lan reboot (/run la tmpfs)
-sudo cp "${INSTALL_ROOT}/device/systemd/pill-counter.tmpfiles.conf" /etc/tmpfiles.d/pill-counter.conf
-sudo systemd-tmpfiles --create /etc/tmpfiles.d/pill-counter.conf
-
 sudo cp "${INSTALL_ROOT}/device/systemd/pill-ota.service" /etc/systemd/system/
 sudo cp "${INSTALL_ROOT}/device/systemd/pill-ota.timer" /etc/systemd/system/
 sudo systemctl daemon-reload
@@ -26,12 +35,12 @@ sudo systemctl enable --now pill-ota.timer
 # Chuong trinh may dem (hardware-pi4/stepper*_cam.py) chay bang user thuong va tu nap model tu
 # models/current. Web xuat ban model -> goi POST <pi>:5000/api/update_model -> chuong trinh chay
 # "sudo -n systemctl start pill-ota.service" (chi cho phep dung lenh nay) roi nap lai model.
-APP_USER="${PILL_APP_USER:-${SUDO_USER:-$USER}}"
 APP_GROUP="$(id -gn "${APP_USER}")"
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SYSTEMCTL="$(command -v systemctl)"
 
-# Chuong trinh may dem ghi tep khoa me /run/pill-counter/batch.running -> thu muc phai ghi duoc.
+# Tao /run/pill-counter ben vung qua moi lan reboot (/run la tmpfs). Chuong trinh may dem ghi tep
+# khoa me /run/pill-counter/batch.running -> nhom cua APP_USER phai ghi duoc (mau: systemd/pill-counter.tmpfiles.conf).
 echo "d /run/pill-counter 0775 root ${APP_GROUP} -" | sudo tee /etc/tmpfiles.d/pill-counter.conf >/dev/null
 sudo systemd-tmpfiles --create /etc/tmpfiles.d/pill-counter.conf
 

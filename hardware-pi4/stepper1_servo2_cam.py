@@ -1606,7 +1606,9 @@ class AutoCycle:
         self.finish, self.finish_msg = None, ""
         self._uploads = []
         self.warnings = []
-        batch_lock.acquire()                    # OTA không đổi model khi đang chạy mẻ
+        if not batch_lock.acquire():            # OTA không đổi model khi đang chạy mẻ
+            self._warn("Không ghi được tệp khoá mẻ: OTA lúc khởi động máy có thể đổi model giữa mẻ "
+                       "(chạy lại device/install_pi.sh để tạo /run/pill-counter đúng quyền)")
         self._thread = threading.Thread(target=self._run, daemon=True)
         self._thread.start()
         return True, "Bắt đầu"
@@ -2161,7 +2163,9 @@ def api_update_model():
 
     ok, msg = model_updater.start(busy, pill.reload)
     if not ok:
-        return jsonify(ok=False, error=msg, status=_api_status()), 409
+        # reason: web chọn cách gọi lại (updating: gọi lại sau ít phút; batch: gọi lại khi hết mẻ)
+        reason = "updating" if model_updater.updating else "batch"
+        return jsonify(ok=False, error=msg, reason=reason, status=_api_status()), 409
     print(f"[API] Web yêu cầu cập nhật model (từ {request.remote_addr})")
     return jsonify(ok=True, message=msg, status=_api_status()), 202
 

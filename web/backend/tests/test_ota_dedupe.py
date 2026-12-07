@@ -103,3 +103,25 @@ def test_missing_or_broken_manifest_is_ignored(tmp_path):
     assert ota.dedupe_release_files(new, releases) == 0
     (new / 'manifest.json').unlink()
     assert ota.dedupe_release_files(new, releases) == 0
+
+
+def test_switch_release_touches_new_release_so_prune_keeps_it(tmp_path):
+    """Thu muc giai nen tu chu ky truoc (mtime cu) vua duoc dung: prune khong duoc xoa nham no."""
+    ota = _load()
+    models = tmp_path / 'models'
+    releases = models / 'releases'
+    old = _release(releases, '1.0.0', {'a.bin': b'1'})
+    mid = _release(releases, '1.1.0', {'a.bin': b'2'})
+    new = _release(releases, '1.2.0', {'a.bin': b'3'})
+    os.utime(new, (1, 1))                      # giai nen tu lau, chua dung
+    ota.switch_release(models, old)
+    ota.switch_release(models, new)
+    ota.prune_old_releases(models, keep=1, protected=set())
+    assert new.is_dir() and not mid.exists()
+
+
+def test_write_outcome_records_deferred_for_the_counter_app(tmp_path):
+    ota = _load()
+    ota._write_outcome(tmp_path, 'deferred', '2.1.0')
+    data = json.loads((tmp_path / ota.OUTCOME_FILE_NAME).read_text())
+    assert data['outcome'] == 'deferred' and data['version'] == '2.1.0' and data['at'] > 0

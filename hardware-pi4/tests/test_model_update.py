@@ -207,3 +207,63 @@ def test_loaded_is_stale_detects_current_switched_outside_the_app(tmp_path):
     assert not model_update.loaded_is_stale(loaded, str(pill_dir), str(models))
     _point_current(models, '2.1.0')
     assert model_update.loaded_is_stale(loaded, str(pill_dir), str(models))
+
+
+def test_deferred_ota_is_reported_as_postponed_not_up_to_date(tmp_path):
+    """systemctl start trả 0 cả khi OTA hoãn vì khoá mẻ: đọc last-ota.json để báo đúng là hoãn."""
+    ota = _ota_updater()
+    models = tmp_path / 'models'
+    _release(models, '2.0.0')
+    _point_current(models, '2.0.0')
+    script = tmp_path / 'deferring_ota.py'
+    script.write_text('\n'.join([
+        'import importlib.util, pathlib',
+        f"spec = importlib.util.spec_from_file_location('o', {str(HERE.parent / 'device' / 'ota_updater.py')!r})",
+        'o = importlib.util.module_from_spec(spec); spec.loader.exec_module(o)',
+        f"o._write_outcome(pathlib.Path({str(models)!r}), 'deferred', '2.1.0')"]))
+    reloaded = []
+    updater = model_update.ModelUpdater(str(models), f'{sys.executable} {script}')
+    updater.start(lambda: None, lambda: reloaded.append(True))
+    _wait(updater)
+    assert reloaded == [] and updater.last_ok is False and 'Hoãn' in updater.last_msg
+
+    # Tệp hoãn cũ (lần trước) không làm lần chạy sau bị báo nhầm là hoãn.
+    data = json.loads((models / ota.OUTCOME_FILE_NAME).read_text())
+    data['at'] -= 3600
+    (models / ota.OUTCOME_FILE_NAME).write_text(json.dumps(data))
+    updater.command = _switch_script(tmp_path, models, None)
+    updater.start(lambda: None, lambda: None)
+    _wait(updater)
+    assert updater.last_ok is True and 'Không có bản mới' in updater.last_msg
+
+
+def test_batch_lock_holds_ota_gate_flock_for_the_whole_batch(tmp_path):
+    """ota_updater thử flock <khoá>.ota-gate ngay trước khi đổi current: phải bị chặn suốt mẻ."""
+    import fcntl
+    lock_path = tmp_path / 'batch.running'
+    gate = str(lock_path) + '.ota-gate'
+    # OTA (root) có thể đã tạo tệp gate trước với quyền chỉ đọc cho người khác.
+    Path(gate).write_bytes(b'')
+    os.chmod(gate, 0o444)
+    lock = model_update.BatchLock(str(lock_path))
+    assert lock.acquire() is True
+
+    def try_gate():
+        fd = os.open(gate, os.O_RDONLY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        except BlockingIOError:
+            return False
+        finally:
+            os.close(fd)
+
+    assert try_gate() is False
+    lock.release()
+    assert try_gate() is True and not lock_path.exists()
+
+
+def test_batch_lock_reports_failure_when_directory_is_missing(tmp_path):
+    lock = model_update.BatchLock(str(tmp_path / 'khong-co' / 'batch.running'))
+    assert lock.acquire() is False
+    lock.release()
