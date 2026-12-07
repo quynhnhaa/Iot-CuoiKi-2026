@@ -42,6 +42,13 @@ def _pct(value: float) -> str:
     return f'{value * 100:.2f}%'
 
 
+def _ncnn_stem(name: str) -> str | None:
+    for suffix in ('.ncnn.param', '.ncnn.bin'):
+        if name.endswith(suffix) and len(name) > len(suffix):
+            return name[: -len(suffix)]
+    return None
+
+
 def detect_bundle_kind(manifest: dict[str, Any]) -> Literal['production', 'demo']:
     raw = manifest.get('bundle_kind')
     if raw in ('production', 'demo'):
@@ -117,22 +124,46 @@ def validate_manifest_evaluation(manifest: dict[str, Any]) -> None:
                 raise ValueError(f'smoke_tests[{index}] thiếu đường dẫn trường "input"')
             model_clean = model_rel.strip()
             input_clean = input_rel.strip()
-            if not model_clean.lower().endswith('.onnx'):
-                raise ValueError(
-                    f'smoke_tests[{index}].model phải là tệp .onnx (nhận "{model_clean}")'
-                )
-            if not input_clean.lower().endswith('.npy'):
-                raise ValueError(
-                    f'smoke_tests[{index}].input phải là tệp .npy (nhận "{input_clean}")'
-                )
+            runtime = str(case.get('runtime') or 'onnx').strip().lower()
+            if runtime == 'ncnn':
+                stem = _ncnn_stem(model_clean)
+                if stem is None:
+                    raise ValueError(
+                        f'smoke_tests[{index}].model phải là tệp .ncnn.param/.ncnn.bin (nhận "{model_clean}")'
+                    )
+                for half in (f'{stem}.ncnn.param', f'{stem}.ncnn.bin'):
+                    if manifest_files and half not in manifest_files:
+                        raise ValueError(
+                            f'smoke_tests[{index}] thiếu tệp NCNN "{half}" trong manifest.files'
+                        )
+            elif runtime == 'onnx':
+                if not model_clean.lower().endswith('.onnx'):
+                    raise ValueError(
+                        f'smoke_tests[{index}].model phải là tệp .onnx (nhận "{model_clean}")'
+                    )
+            else:
+                raise ValueError(f'smoke_tests[{index}].runtime không hỗ trợ: "{runtime}"')
             if manifest_files and model_clean not in manifest_files:
                 raise ValueError(
                     f'smoke_tests[{index}] trỏ tới tệp model "{model_clean}" không có trong manifest.files'
                 )
-            if manifest_files and input_clean not in manifest_files:
-                raise ValueError(
-                    f'smoke_tests[{index}] trỏ tới tệp input "{input_clean}" không có trong manifest.files'
-                )
+            extra_inputs = case.get('extra_inputs') or []
+            if not isinstance(extra_inputs, list):
+                raise ValueError(f'smoke_tests[{index}].extra_inputs phải là mảng')
+            data_refs = [input_clean, *[str(item).strip() for item in extra_inputs]]
+            if case.get('expected_output'):
+                data_refs.append(str(case['expected_output']).strip())
+            for ref in data_refs:
+                if not ref.lower().endswith('.npy'):
+                    raise ValueError(f'smoke_tests[{index}].input phải là tệp .npy (nhận "{ref}")')
+                if manifest_files and ref not in manifest_files:
+                    raise ValueError(
+                        f'smoke_tests[{index}] trỏ tới tệp input "{ref}" không có trong manifest.files'
+                    )
+            if 'atol' in case:
+                atol = case['atol']
+                if isinstance(atol, bool) or not isinstance(atol, (int, float)) or not math.isfinite(atol) or atol < 0:
+                    raise ValueError(f'smoke_tests[{index}].atol phải là số không âm')
             if 'expected_shape' in case:
                 shape = case['expected_shape']
                 if (
