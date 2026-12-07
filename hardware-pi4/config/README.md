@@ -34,6 +34,16 @@ Mọi thông số của chương trình nằm trong 3 file JSON ở thư mục n
 | `watchdog_timeout` | `null` | Mất kết nối web bao nhiêu giây thì dừng động cơ bước. `null` = chạy tiếp |
 | `port` | `5000` | Cổng web |
 
+Các khoá sau chỉ dùng cho bản `stepper1_servo2_cam.py` (động cơ 2 thay bằng servo 2). File chính bỏ qua chúng:
+
+| Khoá | Mặc định | Ý nghĩa |
+|---|---|---|
+| `servo2_stepper1_pins` | `[5, 6, 13, 16]` | Chân IN1–IN4 của động cơ 1. IN4 dùng GPIO16 để nhường GPIO19 cho servo 2 |
+| `servo2_pin` | `19` | Chân servo 2 (PWM phần cứng kênh 1, cần `dtoverlay=pwm-2chan`) |
+| `servo2_min_angle`, `servo2_max_angle` | `8`, `180` | Giới hạn góc servo 2. Góc nhỏ nhất cũng là góc khay 1. Không nên để 0°: servo gồng vào chốt chặn |
+| `servo2_tray2_angle` | `180` | Góc servo 2 ở khay 2 (bị giới hạn trong min–max) |
+| `servo2_speed` | `230` | Tốc độ servo 2 (độ/giây) |
+
 ## camera.json
 
 **Chỉnh trên web** (mục camera):
@@ -46,7 +56,14 @@ Mọi thông số của chương trình nằm trong 3 file JSON ở thư mục n
 | `zoom`, `pan_x`, `pan_y` | Zoom (1 tới `max_zoom`) và dịch khung (-1 tới 1) |
 | `sharpness`, `ev`, `contrast`, `saturation` | Độ nét, độ sáng (EV), tương phản, độ đậm màu. Mặc định: 1.3, **-1.5**, 1.1, 1.1 |
 | `awb_auto` | `true` = camera tự cân bằng trắng (màu có thể trôi theo vật trong khay). `false` = khoá màu bằng 2 gain dưới. Nút "Khoá bằng giấy trắng" tự đặt `false` |
-| `red_gain`, `blue_gain` | Gain kênh đỏ / xanh dương khi khoá cân bằng trắng (0.3–8). Nút "Khoá bằng giấy trắng" tự tính |
+| `red_gain`, `blue_gain` | Gain kênh đỏ / xanh dương khi khoá cân bằng trắng (0.3–8). Nút "Khoá bằng giấy trắng" tự tính, tự bù màu sẽ tự chỉnh tiếp |
+| `wb_track` | `true` = **tự bù màu**: sau khi khoá bằng giấy trắng, khi ánh sáng đổi màu thì tự chỉnh 2 gain cho ảnh về đúng màu lúc khoá (so với ảnh mốc `config/wb_ref.png`). Kéo tay thanh gain thì tự tắt |
+
+**Tự bù màu.** Lúc bấm "Khoá bằng giấy trắng", chương trình chụp một ảnh mốc thu nhỏ (`config/wb_ref.png`, không commit).
+Sau đó cứ 0.5 giây nó so ảnh camera với ảnh mốc: nền khay, thành khay không đổi màu theo thuốc, nên nếu cả khung cùng ngả
+một màu thì đó là do đèn, và nó chỉnh gain để bù. Ánh sáng lệch lớn (trên 8%) thì tạm ngừng predict, bù xong (thường 3–5 giây) thì predict lại.
+Ảnh mốc bị bỏ khi đổi khung hình, chất lượng, lật, zoom, dịch khung, tương phản hoặc độ đậm màu: khi đó cần bấm khoá lại.
+Không đo được (thuốc che gần hết khung, quá tối) thì giữ nguyên gain. Hai khay phải cùng màu nền thì mới bù đúng cho cả hai.
 
 **Chỉ sửa tay:**
 

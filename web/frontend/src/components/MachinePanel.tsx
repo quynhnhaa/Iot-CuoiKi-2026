@@ -1,5 +1,6 @@
 import type { BatchStatus, MachinePhase, MachineStatus, MachineTray, MachineUpload } from '../lib/api'
 import { Icon, type IconName } from './Icon'
+import { RetryImageButton } from './RetryImageButton'
 import { Alert, Badge, Card, Meter, type Status } from './ui'
 
 /**
@@ -29,6 +30,13 @@ const UPLOAD_LOOK: Record<MachineUpload, { status: Status; icon: IconName; label
   ok: { status: 'good', icon: 'check', label: 'Đã lên web' },
   error: { status: 'critical', icon: 'alert', label: 'Gửi lỗi' },
   skip: { status: 'neutral', icon: 'blank', label: 'Không gửi' },
+}
+
+const IMAGE_TEXT: Record<MachineUpload, string> = {
+  pending: 'Đang gửi ảnh…',
+  ok: 'Đã gửi ảnh',
+  error: 'Gửi ảnh lỗi',
+  skip: 'Không gửi ảnh',
 }
 
 type StageState = 'done' | 'current' | 'failed' | 'todo'
@@ -78,7 +86,7 @@ function Stepper({ states }: { states: StageState[] }) {
   )
 }
 
-function TrayUpload({ tray, item, waiting }: { tray: number; item?: MachineTray; waiting: boolean }) {
+function TrayUpload({ batchId, tray, item, waiting, onRetried }: { batchId: number; tray: number; item?: MachineTray; waiting: boolean; onRetried: () => void }) {
   if (!item) {
     return (
       <div className="machine-tray todo">
@@ -96,6 +104,8 @@ function TrayUpload({ tray, item, waiting }: { tray: number; item?: MachineTray;
       </div>
       <p className="machine-tray-count nums"><strong>{item.count}</strong> viên{item.defective > 0 && <span className="hint"> · {item.defective} bể</span>}</p>
       {item.web !== 'ok' && item.web_msg && <p className="hint">{item.web_msg}</p>}
+      {item.web === 'ok' && item.image && <p className={`hint machine-tray-image ${item.image}`}>{IMAGE_TEXT[item.image]}{item.image === 'error' && item.image_msg ? `: ${item.image_msg}` : ''}</p>}
+      {item.web === 'ok' && item.image === 'error' && <RetryImageButton batchId={batchId} tray={tray} onDone={onRetried} />}
     </div>
   )
 }
@@ -141,7 +151,7 @@ function FinishLine({ status }: { status: MachineStatus }) {
   )
 }
 
-export function MachinePanel({ batchId, batchStatus, status }: { batchId: number; batchStatus: BatchStatus; status: MachineStatus | null }) {
+export function MachinePanel({ batchId, batchStatus, status, onRetried }: { batchId: number; batchStatus: BatchStatus; status: MachineStatus | null; onRetried: () => void }) {
   if (!status || !status.enabled) return null
 
   const ours = status.batch_id === batchId
@@ -192,6 +202,8 @@ export function MachinePanel({ batchId, batchStatus, status }: { batchId: number
         <div className="machine-trays">
           {[1, 2].map((tray) => (
             <TrayUpload
+              batchId={batchId}
+              onRetried={onRetried}
               key={tray}
               tray={tray}
               item={results.find((item) => item.tray === tray)}

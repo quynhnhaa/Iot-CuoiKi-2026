@@ -29,6 +29,10 @@ class Settings(BaseSettings):
     # Token trung gian giua buoc mat khau va buoc ma TOTP; co doi song ngan.
     mfa_token_minutes: int = 5
 
+    # Bat / tat buoc ma TOTP khi dang nhap. Tat (false) CHI de chay thu khi lam:
+    # dang nhap bang mat khau la vao luon. Ban chay that phai de true.
+    mfa_enabled: bool = True
+
     # Ten hien o ung dung sinh ma (Google Authenticator, Aegis...).
     totp_issuer: str = 'May dem vien thuoc'
     # So buoc thoi gian 30 giay chap nhan lech dong ho hai phia.
@@ -62,6 +66,10 @@ class Settings(BaseSettings):
 
     # Anh mau cho lan train tiep theo. Can toi thieu hai goc chup cho mot mau.
     target_images_dir: Path = PROJECT_ROOT / 'data' / 'target-images'
+
+    # Anh chot ket qua tung khay may dem gui len (moi me mot thu muc). Khong commit.
+    tray_images_dir: Path = PROJECT_ROOT / 'data' / 'tray-images'
+    max_tray_image_bytes: int = 5 * 1024 * 1024
     min_target_images: int = 2
     max_target_image_bytes: int = 10 * 1024 * 1024
 

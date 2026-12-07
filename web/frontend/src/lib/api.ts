@@ -116,9 +116,11 @@ async function requestForm<T>(path: string, formData: FormData): Promise<T> {
 export type Role = 'admin' | 'operator' | 'viewer' | 'machine' | 'trainer'
 
 export type LoginChallenge = {
-  stage: 'totp_required' | 'enrollment_required'
+  /** 'authenticated' = backend tắt xác thực hai lớp (WEB_MFA_ENABLED=false), có access_token luôn. */
+  stage: 'totp_required' | 'enrollment_required' | 'authenticated'
   mfa_token: string
   expires_in_seconds: number
+  access_token?: string | null
 }
 
 export type TokenResponse = {
@@ -225,6 +227,9 @@ export type MachineTray = {
   counts: TrayCount[]
   web: MachineUpload
   web_msg: string
+  /** Gửi ảnh chốt khay (sau số lượng). Pi cũ không có trường này. */
+  image?: MachineUpload | null
+  image_msg?: string
 }
 
 export type MachineStatus = {
@@ -544,6 +549,15 @@ export const api = {
     }),
 
   getMachine: () => request<MachineStatus>('/machine'),
+  /** Nhờ máy đếm gửi lại ảnh chốt khay (ảnh gửi lỗi lúc chạy). */
+  retryTrayImage: (batchId: number, tray: number) =>
+    request<{ ok: boolean; message: string }>('/machine/retry-image', {
+      method: 'POST',
+      body: JSON.stringify({ batch_id: batchId, tray }),
+    }),
+  /** Tải file sau API có đăng nhập; path dạng '/api/...' như backend trả về. */
+  getProtectedFile: async (path: string) => (await requestFile(path.replace(/^\/api/, ''))).blob,
+
   getMachineConfig: () => request<MachineConfig>('/machine/config'),
   saveMachineConfig: (
     section: MachineConfigSection['name'],

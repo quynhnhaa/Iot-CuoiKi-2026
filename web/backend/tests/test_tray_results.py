@@ -62,3 +62,158 @@ def test_tray_result_requires_a_running_batch(client, roles):
         headers=roles['operator'],
     )
     assert response.status_code == 422
+
+
+def test_empty_tray_is_stored_as_zero_pills(client, roles):
+    """Danh sach rong = may da dem, khay khong co vien nao (khac voi chua gui)."""
+    batch = running_batch(client, roles)
+    url = f'/api/batches/{batch["id"]}/tray-results/2'
+    response = client.put(url, json={'counts': []}, headers=roles['operator'])
+    assert response.status_code == 200
+    assert response.json()['counts'] == []
+    body = client.get(f'/api/batches/{batch["id"]}/tray-results', headers=roles['operator']).json()
+    assert [(item['tray_number'], item['counts']) for item in body] == [(2, [])]
+
+
+def test_empty_tray_can_be_replaced_by_real_count(client, roles):
+    batch = running_batch(client, roles)
+    url = f'/api/batches/{batch["id"]}/tray-results/1'
+    client.put(url, json={'counts': []}, headers=roles['operator'])
+    client.put(url, json={'counts': [{'label': 'drug_a', 'count': 4}]}, headers=roles['operator'])
+    body = client.get(f'/api/batches/{batch["id"]}/tray-results', headers=roles['operator']).json()
+    assert body[0]['counts'] == [{'label': 'drug_a', 'count': 4}]
+
+
+def test_zero_count_label_still_rejected(client, roles):
+    batch = running_batch(client, roles)
+    response = client.put(
+        f'/api/batches/{batch["id"]}/tray-results/1',
+        json={'counts': [{'label': 'drug_a', 'count': 0}]},
+        headers=roles['operator'],
+    )
+    assert response.status_code == 422
+
+
+def test_counts_field_still_required(client, roles):
+    batch = running_batch(client, roles)
+    response = client.put(
+        f'/api/batches/{batch["id"]}/tray-results/1', json={}, headers=roles['operator']
+    )
+    assert response.status_code == 422
+
+
+# --- Anh chot khay -------------------------------------------------------------
+
+JPEG = b'\xff\xd8\xff\xe0' + b'anh-gia' * 10
+PNG = b'\x89PNG\r\n\x1a\n' + b'anh-gia' * 10
+
+
+@pytest.fixture
+def image_dir(tmp_path):
+    from app.config import get_settings
+
+    settings = get_settings()
+    previous = settings.tray_images_dir
+    settings.tray_images_dir = tmp_path
+    yield tmp_path
+    settings.tray_images_dir = previous
+
+
+def put_image(client, batch_id, tray, body, headers, content_type='image/jpeg'):
+    return client.put(
+        f'/api/batches/{batch_id}/tray-results/{tray}/image',
+        content=body,
+        headers={**headers, 'Content-Type': content_type},
+    )
+
+
+def test_machine_uploads_image_after_counts_and_reader_can_view(client, roles, image_dir):
+    from conftest import make_user
+
+    _, key = make_user(client, 'may-dem', Role.MACHINE)
+    machine = {'X-API-Key': key}
+    batch = running_batch(client, roles)
+    client.put(f'/api/batches/{batch["id"]}/tray-results/1', json={'counts': []}, headers=machine)
+
+    response = put_image(client, batch['id'], 1, JPEG, machine)
+    assert response.status_code == 200
+    url = f'/api/batches/{batch["id"]}/tray-results/1/image'
+    assert response.json()['image_path'] == url
+    assert (image_dir / str(batch['id']) / 'tray1.jpg').read_bytes() == JPEG
+
+    image = client.get(url, headers=roles['operator'])
+    assert image.status_code == 200
+    assert image.content == JPEG
+    assert image.headers['content-type'] == 'image/jpeg'
+    # Tai khoan may chi ghi, khong xem duoc anh; chua dang nhap cung khong.
+    assert client.get(url, headers=machine).status_code == 403
+    assert client.get(url).status_code == 401
+
+
+def test_resending_counts_keeps_image(client, roles, image_dir):
+    batch = running_batch(client, roles)
+    counts_url = f'/api/batches/{batch["id"]}/tray-results/2'
+    client.put(counts_url, json={'counts': []}, headers=roles['operator'])
+    put_image(client, batch['id'], 2, JPEG, roles['operator'])
+    again = client.put(counts_url, json={'counts': [{'label': 'drug_a', 'count': 1}]}, headers=roles['operator'])
+    assert again.json()['image_path'] == f'/api/batches/{batch["id"]}/tray-results/2/image'
+
+
+def test_new_image_replaces_old_even_with_other_format(client, roles, image_dir):
+    batch = running_batch(client, roles)
+    client.put(f'/api/batches/{batch["id"]}/tray-results/1', json={'counts': []}, headers=roles['operator'])
+    put_image(client, batch['id'], 1, JPEG, roles['operator'])
+    assert put_image(client, batch['id'], 1, PNG, roles['operator'], 'image/png').status_code == 200
+    folder = image_dir / str(batch['id'])
+    assert sorted(p.name for p in folder.iterdir()) == ['tray1.png']
+    image = client.get(f'/api/batches/{batch["id"]}/tray-results/1/image', headers=roles['operator'])
+    assert image.content == PNG
+
+
+def test_image_needs_counts_first(client, roles, image_dir):
+    batch = running_batch(client, roles)
+    assert put_image(client, batch['id'], 1, JPEG, roles['operator']).status_code == 404
+
+
+def test_image_rejects_wrong_type_and_fake_content(client, roles, image_dir):
+    batch = running_batch(client, roles)
+    client.put(f'/api/batches/{batch["id"]}/tray-results/1', json={'counts': []}, headers=roles['operator'])
+    assert put_image(client, batch['id'], 1, b'GIF89a...', roles['operator'], 'image/gif').status_code == 415
+    assert put_image(client, batch['id'], 1, b'khong-phai-anh', roles['operator']).status_code == 422
+    assert put_image(client, batch['id'], 4, JPEG, roles['operator']).status_code == 422
+
+
+def test_image_too_large_rejected(client, roles, image_dir):
+    from app.config import get_settings
+
+    batch = running_batch(client, roles)
+    client.put(f'/api/batches/{batch["id"]}/tray-results/1', json={'counts': []}, headers=roles['operator'])
+    settings = get_settings()
+    previous = settings.max_tray_image_bytes
+    settings.max_tray_image_bytes = 20
+    try:
+        assert put_image(client, batch['id'], 1, JPEG, roles['operator']).status_code == 413
+    finally:
+        settings.max_tray_image_bytes = previous
+
+
+def test_image_accepted_after_batch_done(client, roles, image_dir):
+    """Anh gui loi luc chay -> gui bo sung sau khi me tu ket thuc van duoc."""
+    batch = running_batch(client, roles)
+    client.put(f'/api/batches/{batch["id"]}/tray-results/1', json={'counts': []}, headers=roles['operator'])
+    client.patch(f'/api/batches/{batch["id"]}/status', json={'status': 'done'}, headers=roles['operator'])
+    assert put_image(client, batch['id'], 1, JPEG, roles['operator']).status_code == 200
+
+
+def test_image_rejected_when_batch_aborted(client, roles, image_dir):
+    batch = running_batch(client, roles)
+    client.put(f'/api/batches/{batch["id"]}/tray-results/1', json={'counts': []}, headers=roles['operator'])
+    client.patch(f'/api/batches/{batch["id"]}/status', json={'status': 'aborted'}, headers=roles['operator'])
+    assert put_image(client, batch['id'], 1, JPEG, roles['operator']).status_code == 409
+
+
+def test_missing_image_is_404(client, roles, image_dir):
+    batch = running_batch(client, roles)
+    client.put(f'/api/batches/{batch["id"]}/tray-results/1', json={'counts': []}, headers=roles['operator'])
+    response = client.get(f'/api/batches/{batch["id"]}/tray-results/1/image', headers=roles['operator'])
+    assert response.status_code == 404

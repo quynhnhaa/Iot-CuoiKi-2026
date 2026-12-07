@@ -1623,3 +1623,20 @@ tfoot td {
     grid-column: 1 / -1;
   }
 }
+
+.machine-tray-image.error { color: var(--critical-ink); }
+
+/* Nút "Thử lại" gửi ảnh khay */
+.retry-image {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.retry-image-error {
+  font-size: var(--text-sm);
+  color: var(--critical-ink);
+}
+
+.tray-image .retry-image { margin-bottom: var(--space-3); }

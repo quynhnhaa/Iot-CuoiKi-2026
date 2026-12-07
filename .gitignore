@@ -30,6 +30,8 @@ Thumbs.db
 data/external/
 data/processed/
 data/captured/*
+# Anh khay may dem gui len web
+data/tray-images/
 !data/captured/.gitkeep
 !data/captured/README.md
 !data/captured/manifest.template.csv

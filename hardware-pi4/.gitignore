@@ -13,6 +13,7 @@ cam_settings.json
 auto_settings.json
 config/*.tmp
 config/*.bad
+config/wb_ref.png
 robot_state.json
 *.h264
 *.mp4

@@ -17,6 +17,7 @@ class FakePi:
         self.calls: list[tuple[str, dict]] = []
         self.start_reply: tuple[int, dict] = (200, {'ok': True})
         self.down = False
+        self.retry_reply: tuple[int, dict] = (200, {'ok': True, 'message': 'đã gửi ảnh (117 KB)'})
 
     def post(self, url, payload, timeout):  # noqa: ARG002
         self.calls.append((url, payload))
@@ -24,6 +25,8 @@ class FakePi:
             raise httpx.ConnectError('Pi tat')
         if url.endswith('/api/start'):
             return self.start_reply
+        if url.endswith('/api/retry_image'):
+            return self.retry_reply
         return 200, {'ok': True, 'stopped': True}
 
     def get(self, url, timeout):  # noqa: ARG002
@@ -198,3 +201,70 @@ def test_status_when_pi_down(client, operator, pi):
     pi.down = True
     body = client.get('/api/machine', headers=operator).json()
     assert body['enabled'] and not body['online']
+
+
+
+# --- Nut "Thu lai" anh khay ------------------------------------------------------
+
+
+def batch_with_tray(client, headers, status_value='done'):
+    batch = new_batch(client, headers)
+    set_status(client, headers, batch['id'], 'running')
+    client.put(f'/api/batches/{batch["id"]}/tray-results/1', json={'counts': []}, headers=headers)
+    if status_value != 'running':
+        set_status(client, headers, batch['id'], status_value)
+    return batch
+
+
+def retry(client, headers, batch_id, tray=1):
+    return client.post('/api/machine/retry-image', json={'batch_id': batch_id, 'tray': tray}, headers=headers)
+
+
+def test_retry_image_asks_pi(client, operator, pi):
+    batch = batch_with_tray(client, operator)
+    response = retry(client, operator, batch['id'])
+    assert response.status_code == 200
+    assert response.json()['message'] == 'đã gửi ảnh (117 KB)'
+    assert pi.calls[-1] == (f'{PI}/api/retry_image', {'batch_id': batch['id'], 'tray': 1})
+
+
+def test_retry_image_reports_pi_failure(client, operator, pi):
+    batch = batch_with_tray(client, operator)
+    pi.retry_reply = (502, {'ok': False, 'error': 'không kết nối được server'})
+    response = retry(client, operator, batch['id'])
+    assert response.status_code == 502
+    assert response.json()['detail'] == 'không kết nối được server'
+
+
+def test_retry_image_when_pi_lost_the_image(client, operator, pi):
+    batch = batch_with_tray(client, operator)
+    pi.retry_reply = (404, {'ok': False, 'error': 'Pi không còn ảnh khay 1 của mẻ 1'})
+    assert retry(client, operator, batch['id']).status_code == 404
+
+
+def test_retry_image_when_pi_down(client, operator, pi):
+    batch = batch_with_tray(client, operator)
+    pi.down = True
+    assert retry(client, operator, batch['id']).status_code == 503
+
+
+def test_retry_image_needs_counts_and_live_batch(client, operator, pi):
+    batch = batch_with_tray(client, operator)
+    pi.calls.clear()
+    assert retry(client, operator, batch['id'], tray=2).status_code == 409   # khay 2 chua co so luong
+    aborted = batch_with_tray(client, operator, 'aborted')
+    assert retry(client, operator, aborted['id']).status_code == 409
+    assert retry(client, operator, 999).status_code == 404
+    assert [url for url, _ in pi.calls if url.endswith('/api/retry_image')] == []
+
+
+def test_retry_image_validates_input_and_role(client, operator, pi):
+    batch = batch_with_tray(client, operator)
+    assert retry(client, operator, batch['id'], tray=3).status_code == 422
+    _, key = make_user(client, 'may-dem-2', Role.MACHINE)
+    assert retry(client, {'X-API-Key': key}, batch['id']).status_code == 403
+
+
+def test_retry_image_without_machine(client, operator):
+    batch = batch_with_tray(client, operator)
+    assert retry(client, operator, batch['id']).status_code == 409

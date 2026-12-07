@@ -8,8 +8,10 @@ Tài liệu cho backend web (`web/backend/app`): cách ra lệnh cho máy đếm
 1. Người vận hành tạo mẻ trên web (chọn thuốc đúng), bấm Start  -> mẻ chuyển sang running
 2. Backend gọi Pi:   POST http://<pi>:5000/api/start   {"batch_id": 18}
 3. Pi chạy chu trình (lắc, chốt khay 1, đổi khay, đổ thuốc, chốt khay 2)
-4. Pi gửi kết quả:   PUT  <web>/api/batches/18/tray-results/1
-                     PUT  <web>/api/batches/18/tray-results/2
+4. Khay nào chốt xong gửi ngay khay đó (luồng nền, máy chạy tiếp):
+                     PUT  <web>/api/batches/18/tray-results/1          số lượng
+                     PUT  <web>/api/batches/18/tray-results/1/image    ảnh chốt khay 1
+                     ... rồi tương tự khay 2
 5. Pi gửi xong cả 2 khay, không khay nào lỗi -> POST <web>/api/batches/18/finish  (web chuyển mẻ sang done)
 6. Kết thúc / Huỷ mẻ trên web -> backend gọi Pi: POST http://<pi>:5000/api/stop {"batch_id": 18}
    (Máy chưa tạm dừng giữa chu trình được: web có nối máy thì không có nút Tạm dừng.)
@@ -55,6 +57,28 @@ Content-Type: application/json
 
 Khi dừng, động cơ lắc dừng ngay. Khay nào đã chốt trước đó thì kết quả đã được gửi; khay chưa chốt thì không gửi.
 
+## POST /api/retry_image — gửi lại ảnh khay
+
+Nút "Thử lại" trên trang mẻ (web gọi qua `POST /api/machine/retry-image`). Dùng khi ảnh khay gửi lỗi
+cả 3 lần lúc chạy. Pi lấy ảnh trong bản dự phòng `results/` (vẫn còn sau khi Pi chạy lại chương trình)
+và gửi lên web **1 lần**, trả lời ngay.
+
+```http
+POST /api/retry_image
+Content-Type: application/json
+
+{ "batch_id": 18, "tray": 1 }
+```
+
+| Mã | Khi nào |
+|---|---|
+| `200` | Đã gửi lại: `{"ok": true, "message": "đã gửi ảnh (115 KB)"}` |
+| `400` | Thiếu / sai `batch_id`, hoặc `tray` không phải 1, 2 |
+| `404` | Pi không còn ảnh khay đó của mẻ đó |
+| `502` | Pi gửi lên web vẫn lỗi; lý do trong `error` |
+
+Web nhận ảnh cho mẻ đang chạy **và mẻ đã xong** (mẻ thường đã tự kết thúc khi bấm thử lại), không nhận mẻ đã huỷ.
+
 ## GET /api/status — trạng thái máy
 
 ```http
@@ -89,7 +113,7 @@ GET /api/status
 | `progress` | Đã lắc / cần lắc tối thiểu, khay yên / cần yên (giây), số đếm tạm |
 | `finish` | Báo web kết thúc mẻ: `null` chưa tới, `pending`, `ok`, `error`, `skip` (có khay gửi lỗi -> người vận hành tự bấm Kết thúc); lý do ở `finish_msg` |
 | `error` | Lỗi làm chu trình dừng, nếu có |
-| `results[].web` | Trạng thái gửi khay đó lên web: `pending` đang gửi, `ok` đã gửi, `error` gửi lỗi (xem `web_msg`), `skip` không gửi (chạy thử hoặc khay trống) |
+| `results[].web` | Trạng thái gửi khay đó lên web: `pending` đang gửi, `ok` đã gửi, `error` gửi lỗi (xem `web_msg`), `skip` không gửi (chạy thử) |
 | `server` | Pi có kết nối được backend không (Pi tự kiểm tra `/api/health` mỗi 30 giây) |
 
 ## GET /api/config, PUT /api/config/<nhóm> — cấu hình cho trang «Cấu hình máy»
@@ -143,8 +167,12 @@ X-API-Key: <machine_api_key>
 - Mỗi nhãn là tên loại thuốc model nhận diện. `recognition_label` của thuốc mẫu trên web phải **ghi đúng y hệt**:
   `0.pracetam800`, `1.haxium40`, `2.betahistin24at`, `3.neuropyl800`, `modom's`.
 - Viên model đánh giá là lỗi được gộp vào nhãn **`broken`** (không tính vào nhãn thuốc).
-- Chỉ gửi nhãn có số lượng > 0. Khay không có viên nào thì **không gửi** (API web không nhận danh sách rỗng).
-- Chưa gửi `image_path`: ảnh khay đang lưu trên Pi (`results/`), chưa có chỗ upload lên web.
+- Chỉ gửi nhãn có số lượng > 0. Khay không có viên nào vẫn gửi, với `"counts": []` (web hiện khay 0 viên).
+- Gửi số lượng thành công thì gửi tiếp **ảnh chốt khay** (ảnh model đã đếm, có khung từng viên):
+  `PUT /api/batches/{batch_id}/tray-results/{tray}/image`, body là file JPEG thô, `Content-Type: image/jpeg`,
+  cùng `X-API-Key`. Web lưu ảnh và đặt `image_path` của khay. Ảnh lỗi không ảnh hưởng số lượng đã gửi.
+  Trạng thái gửi ảnh: `results[].image` (`pending`, `ok`, `error`, `skip`) và `results[].image_msg`.
+- Bản dự phòng (JSON + ảnh) vẫn luôn lưu trên Pi trong `results/`.
 - Lỗi mạng hoặc server lỗi 5xx: Pi thử lại 3 lần (sau 2, 5, 10 giây). Gửi lại an toàn vì web thay thế kết quả cũ.
 - Lỗi 401 / 404 / 409 từ web: Pi không thử lại, ghi lỗi vào `results[].web_msg`.
 - Xong chu trình: Pi đợi gửi xong các khay. Không khay nào lỗi thì gọi `POST /api/batches/{batch_id}/finish`

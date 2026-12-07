@@ -24,6 +24,7 @@ Không có GPIO / camera (chạy trên PC) thì phần đó tự chuyển sang c
 """
 import copy
 import json
+import math
 import os
 import queue
 import signal
@@ -45,6 +46,8 @@ except ImportError:
 
 import cv2
 import numpy as np
+
+import color_track
 from flask import (Flask, Response, abort, jsonify, render_template, request,
                    send_from_directory)
 
@@ -106,8 +109,15 @@ IMAGE_TUNING = {
 # Các khoá camera chỉnh trên web (lưu lại vào config/camera.json)
 # Cân bằng trắng: gain kênh đỏ / xanh dương (khoá màu khi awb_auto = False)
 WB_GAIN_RANGE = (0.3, 8.0)
+# Tự bù màu (wb_track): lúc khoá bằng giấy trắng chụp 1 ảnh mốc (config/wb_ref.png). Sau đó mỗi
+# WB_TRACK_EVERY giây so ảnh với mốc: ánh sáng ngả màu -> chỉnh gain cho ảnh về đúng màu lúc khoá.
+WB_REF_FILE = os.path.join(config_files.CONFIG_DIR, "wb_ref.png")
+WB_TRACK_EVERY = 0.5          # giây giữa 2 lần đo
+WB_ADJ = 0.02                 # lệch > 2% thì chỉnh gain (lặng lẽ, không chặn predict)
+WB_BUSY_ON = 0.08             # lệch > 8%: "đang bù màu" -> tạm chưa predict, bù xong thì predict lại
+WB_BUSY_OFF = 0.04            # ... và chỉ hết "đang bù" khi lệch < 4% (ngưỡng trễ: nhiễu đo không bật/tắt liên tục)
 CAM_DEFAULTS = {k: _CD[k] for k in ("mode", "quality", "hflip", "vflip", "zoom", "pan_x", "pan_y",
-                                    *IMAGE_TUNING, "awb_auto", "red_gain", "blue_gain")}
+                                    *IMAGE_TUNING, "awb_auto", "red_gain", "blue_gain", "wb_track")}
 BITRATE = CAM["record_bitrate"]
 VIEW_WIDTH = CAM["view_width"]
 MAX_ZOOM = CAM["max_zoom"]
@@ -153,7 +163,15 @@ MODE_TEXT = {"stop": "đang dừng", "cw": "quay thuận", "ccw": "quay ngược
 
 
 def clamp(v, lo, hi):
+    """Giới hạn v trong [lo, hi]. NaN / vô cực / chữ -> ValueError (trước đây NaN thành giá trị LỚN NHẤT)."""
+    v = float(v)
+    if not math.isfinite(v):
+        raise ValueError(f"giá trị không hợp lệ: {v}")
     return max(lo, min(hi, v))
+
+
+MOVE_LIMIT = 3600              # "Quay thêm" tối đa ±3600° (10 vòng) mỗi lệnh
+GOTO_LIMIT = 36000             # "Tới góc" trong khoảng ±36000°
 
 
 def deg2steps(deg):
@@ -191,20 +209,26 @@ class Stepper:
         return max(MIN_STEP_DELAY, 60.0 / (self.rpm * STEPS_PER_REV))
 
     def command(self, mode=None, rpm=None, swing=None, angle=None, zero=False, move=None):
+        # Kiểm tra HẾT giá trị trước rồi mới đổi gì (sai 1 giá trị -> ValueError, không đổi nửa vời)
+        rpm = None if rpm is None else clamp(rpm, 1, MAX_RPM)
+        swing = None if swing is None else deg2steps(clamp(swing, 5, 3600))
+        move = None if move is None else deg2steps(clamp(move, -MOVE_LIMIT, MOVE_LIMIT))
+        if move is None and mode == "goto":
+            angle = deg2steps(clamp(angle or 0, -GOTO_LIMIT, GOTO_LIMIT))
         with self.lock:
             if rpm is not None:
-                self.rpm = clamp(float(rpm), 1, MAX_RPM)
+                self.rpm = rpm
             if swing is not None:
-                self.swing = deg2steps(clamp(float(swing), 5, 3600))
+                self.swing = swing
             if zero:
                 self.position = 0
             if move is not None:
                 # Quay tương đối: thêm `move` độ (âm = quay ngược). Bấm liên tiếp khi đang quay thì cộng dồn.
                 base = self.target if self.mode == "goto" else self.position
-                self.target = base + deg2steps(float(move))
+                self.target = base + move
                 mode = "goto"
             elif mode == "goto":
-                self.target = deg2steps(float(angle or 0))
+                self.target = angle
             elif mode == "swing":
                 # đi về phía đầu xa hơn trước, sau đó lắc 0 ⇄ swing
                 self.target = self.swing if self.position < self.swing else 0
@@ -259,8 +283,13 @@ class Stepper:
     def _write(self, values):
         self.energized = any(values)
         if self.dev:
-            for pin, v in zip(self.dev, values):
-                pin.value = v
+            # Chỉ ghi chân thay đổi: half-step mỗi bước đổi 1 chân -> 1 lần ghi thay vì 4,
+            # luồng động cơ giữ GIL ít hơn -> bước đều hơn
+            last = getattr(self, "_last_out", None)
+            for i, (pin, v) in enumerate(zip(self.dev, values)):
+                if last is None or last[i] != v:
+                    pin.value = v
+            self._last_out = tuple(values)
 
     def release(self):
         """Ngắt điện cuộn dây để động cơ và ULN2003 không nóng khi đứng yên."""
@@ -437,6 +466,23 @@ class Camera:
         self.base_crop = None
         self.focus, self.focus_peak = None, 0.0
         self.center_rgb = None        # màu trung bình (R, G, B) vùng giữa khung, để so với ảnh huấn luyện
+        # tự bù màu theo ảnh mốc
+        self.wb_ref = None
+        if os.path.isfile(WB_REF_FILE):
+            img = cv2.imread(WB_REF_FILE)
+            if img is not None and img.shape[:2][::-1] == color_track.REF_SIZE:
+                self.wb_ref = img.astype(np.float32)
+        self.wb_mask = color_track.center_mask()
+        self.wb_cast = None           # (đỏ, xanh dương, độ tin cậy) so với lúc khoá
+        self.wb_busy = False          # đang bù (lệch > WB_BUSY_ON, tới khi < WB_BUSY_OFF) -> predict đợi
+        self.wb_seq = 0               # tăng mỗi khi bù xong 1 lần lệch lớn -> predict lại
+        self.wb_note = ""
+        self._wb_t = 0.0
+        self._wb_set_t = 0.0
+        self._wb_big = False
+        self._wb_over = 0             # số lần đo liên tiếp lệch > WB_BUSY_ON
+        self.wb_n = 0                 # đếm số lần đo (chu trình tự động đợi đo thêm sau khi predict chốt)
+        self.wb_big_t = 0.0           # lần cuối đo thấy lệch > WB_BUSY_ON (kể cả thoáng qua)
         self.last_raw = None          # ảnh gốc mới nhất (BGR) cho PillAnalyzer
         self._set_view_size()
         try:
@@ -446,7 +492,10 @@ class Camera:
         except Exception as e:
             print(f"[Camera] Không mở được camera ({e})")
             self.picam = None
-        threading.Thread(target=self._loop, daemon=True).start()
+        self.loop_error = None
+        self.cmd_running = False
+        self._thread = threading.Thread(target=self._loop, daemon=True)
+        self._thread.start()
 
     # ---------- khung hình: chế độ, lật, zoom ----------
     def _mode(self):
@@ -551,12 +600,95 @@ class Camera:
         if error:
             self._apply_tuning()                 # trả lại cân bằng trắng như trước khi bấm
             return False, error
-        self.cfg.update(awb_auto=False, red_gain=round(r_gain, 3), blue_gain=round(b_gain, 3))
+        self.cfg.update(awb_auto=False, red_gain=round(r_gain, 3), blue_gain=round(b_gain, 3), wb_track=True)
         self._apply_tuning()
+        self._wait_gains((self.cfg["red_gain"], self.cfg["blue_gain"]))
+        # Ảnh mốc cho tự bù màu: trung bình 3 khung, bỏ vùng giữa (giấy trắng sẽ được lấy ra)
+        self.wb_ref = np.mean([color_track.small(p.capture_array("main")) for _ in range(3)], axis=0)
+        os.makedirs(os.path.dirname(WB_REF_FILE), exist_ok=True)
+        cv2.imwrite(WB_REF_FILE, np.clip(self.wb_ref, 0, 255).astype(np.uint8))
+        self._wb_reset()
         self._save_cfg()
         rgb = lambda t: "(%d, %d, %d)" % tuple(round(x) for x in t)
         return True, f"Đã khoá cân bằng trắng: gain đỏ {r_gain:.2f}, xanh dương {b_gain:.2f}. " \
                      f"Vùng giữa {rgb(before)} -> {rgb((r, g, b))}"
+
+    # ---------- tự bù màu khi ánh sáng đổi ----------
+    def _wb_reset(self):
+        self.wb_cast, self.wb_busy, self._wb_big, self.wb_note = None, False, False, ""
+        self._wb_over = 0
+
+    def _wb_drop_ref(self, why):
+        """Khung hình / chỉnh ảnh đổi -> ảnh mốc không còn khớp từng điểm -> bỏ, cần khoá lại."""
+        if self.wb_ref is not None:
+            self.wb_ref = None
+            try:
+                os.remove(WB_REF_FILE)
+            except OSError:
+                pass
+            print(f"[Camera] Bỏ ảnh mốc màu ({why}) - bấm Khoá bằng giấy trắng lại để tự bù màu")
+        self._wb_reset()
+
+    def _track_wb(self, img, md):
+        """Gọi mỗi khung trên luồng camera. Mỗi WB_TRACK_EVERY s: đo lệch màu so với mốc, chỉnh gain bù một nửa."""
+        c = self.cfg
+        if c["awb_auto"] or not c["wb_track"] or self.wb_ref is None:
+            self.wb_busy = False
+            return
+        now = time.monotonic()
+        if now - self._wb_t < WB_TRACK_EVERY:
+            return
+        got = md.get("ColourGains")
+        want = (c["red_gain"], c["blue_gain"])
+        if (got and (abs(got[0] - want[0]) > 0.02 or abs(got[1] - want[1]) > 0.02)
+                and now - self._wb_set_t < 5):
+            return                                   # gain vừa đặt chưa có hiệu lực -> đo sau
+        self._wb_t = now
+        est = color_track.estimate_cast(color_track.small(img), self.wb_ref, self.wb_mask)
+        if est is None:
+            # khay bị che gần hết / quá tối: giữ gain, không chặn predict
+            self.wb_cast, self.wb_busy = None, False
+            self.wb_note = "không đo được (khung khác ảnh mốc quá nhiều / quá tối) - giữ gain"
+            return
+        r, b, agree = est
+        self.wb_cast = (r, b, agree)
+        self.wb_note = ""
+        self.wb_n += 1
+        err = max(abs(r - 1), abs(b - 1))
+        was_busy = self.wb_busy
+        if err > WB_BUSY_ON:
+            self.wb_big_t = now
+            self._wb_over += 1
+            if self._wb_over >= 2:               # 2 lần liên tiếp: đèn đổi thật (1 lần = camera đang chỉnh phơi sáng)
+                self.wb_busy = self._wb_big = True
+        else:
+            self._wb_over = 0
+            if err < WB_BUSY_OFF:
+                self.wb_busy = False
+        if err > WB_ADJ:
+            rg, bg = color_track.corrected_gains(c["red_gain"], c["blue_gain"], (r, b), *WB_GAIN_RANGE)
+            c["red_gain"], c["blue_gain"] = round(rg, 3), round(bg, 3)
+            self.picam.set_controls({"AwbEnable": False, "ColourGains": (c["red_gain"], c["blue_gain"])})
+            self._wb_set_t = now
+        if was_busy and not self.wb_busy:            # vừa bù xong
+            if self._wb_big:
+                self.wb_seq += 1
+                self._wb_big = False
+                print(f"[Camera] Ánh sáng đổi màu -> đã bù xong: gain đỏ {c['red_gain']}, "
+                      f"xanh dương {c['blue_gain']}")
+            self._save_cfg()
+
+    @property
+    def wb_unsettled(self):
+        """Đang bù màu, hoặc lần đo vừa rồi đã thấy lệch lớn (có thể đèn vừa đổi) -> chưa nên predict."""
+        return self.wb_busy or self._wb_over > 0
+
+    def wb_state(self):
+        c = self.cfg
+        return {"track": bool(c["wb_track"]), "ref": self.wb_ref is not None,
+                "active": bool(c["wb_track"] and not c["awb_auto"] and self.wb_ref is not None),
+                "cast": [round(x, 3) for x in self.wb_cast] if self.wb_cast else None,
+                "busy": self.wb_busy, "seq": self.wb_seq, "note": self.wb_note}
 
     def _crop_rect(self, reset=False):
         """Vùng cắt trên cảm biến (x, y, w, h) theo zoom + dịch khung, giữ đúng tỉ lệ khung."""
@@ -616,6 +748,9 @@ class Camera:
             if d.get(k) is not None:
                 new[k] = round(clamp(float(d[k]), *WB_GAIN_RANGE), 3)
                 new["awb_auto"] = False           # kéo thanh gain = chỉnh tay -> tắt AWB tự động
+                new["wb_track"] = False           # và tắt tự bù màu (không thì nó kéo gain về lại)
+        if d.get("wb_track") is not None:
+            new["wb_track"] = bool(d["wb_track"])
         if d.get("reset"):
             new.update(zoom=1.0, pan_x=0.0, pan_y=0.0)
         new["zoom"] = clamp(new["zoom"], 1.0, MAX_ZOOM)
@@ -624,6 +759,13 @@ class Camera:
         need_reconfig = any(new[k] != self.cfg[k] for k in ("mode", "quality", "hflip", "vflip"))
         if need_reconfig and self.encoder is not None:
             return False, "Đang quay video - dừng quay rồi mới đổi khung / chất lượng / lật ảnh"
+        # Ảnh mốc so từng điểm ảnh: đổi khung / lật / zoom / dịch / tương phản / độ đậm màu thì không còn khớp
+        changed = [k for k in ("mode", "quality", "hflip", "vflip", "zoom", "pan_x", "pan_y",
+                               "contrast", "saturation") if new[k] != self.cfg[k]]
+        if changed:
+            self._wb_drop_ref("đổi " + ", ".join(changed))
+        if new["wb_track"] != self.cfg["wb_track"] or new["awb_auto"] != self.cfg["awb_auto"]:
+            self._wb_reset()
         self.cfg = new
         if need_reconfig:
             self._configure()
@@ -637,8 +779,14 @@ class Camera:
     def _grab_view(self):
         # RGB888 của picamera2 = thứ tự BGR, dùng thẳng với OpenCV.
         # (Không dùng luồng lores YUV420: chuyển màu bị đảo đỏ/xanh dương.)
-        img = self.picam.capture_array("main")
+        req = self.picam.capture_request()
+        try:
+            img = req.make_array("main")      # bản sao, dùng được sau khi release
+            md = req.get_metadata()
+        finally:
+            req.release()
         self.last_raw = img
+        self._track_wb(img, md)
         self._n += 1
         if self._n % FOCUS_EVERY == 0:
             self._measure_focus(img)
@@ -662,28 +810,43 @@ class Camera:
         self.focus_peak = 0.0
 
     def _loop(self):
+        """Luồng camera. Một lỗi (camera trục trặc, lỗi đo màu...) chỉ bỏ qua khung đó, không giết luồng:
+        luồng chết thì không còn khung mới và chu trình tự động đứng đợi mãi."""
+        last_msg, last_t = None, 0.0
         while self._running:
-            self._run_cmds()
-            if self.picam is None:
-                vw, vh = self.view_size
-                img = np.full((vh, vw, 3), 40, np.uint8)
-                cv2.putText(img, "NO CAMERA", (vw // 2 - 120, vh // 2),
-                            cv2.FONT_HERSHEY_SIMPLEX, 1.2, (0, 0, 255), 2)
-                time.sleep(0.5)
-            else:
-                img = self._grab_view()
-                if img is None:
-                    continue
-            if self.encoder is not None:
-                secs = int(time.time() - self.rec_start)   # chỉ vẽ lên ảnh xem, không vào video
-                cv2.circle(img, (22, 22), 9, (0, 0, 255), -1)
-                cv2.putText(img, f"REC {secs // 60:02d}:{secs % 60:02d}", (38, 30),
-                            cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 0, 255), 2)
-            ok, jpg = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, JPEG_QUALITY])
-            if ok:
-                with self.cond:
-                    self.frame = jpg.tobytes()
-                    self.cond.notify_all()
+            try:
+                self._loop_once()
+                self.loop_error = None
+            except Exception as e:
+                msg = f"{type(e).__name__}: {e}"
+                self.loop_error = msg
+                if msg != last_msg or time.monotonic() - last_t > 10:   # không in tràn log
+                    print(f"[Camera] Lỗi luồng camera (bỏ qua khung này): {msg}")
+                    last_msg, last_t = msg, time.monotonic()
+                time.sleep(0.1)
+
+    def _loop_once(self):
+        self._run_cmds()
+        if self.picam is None:
+            vw, vh = self.view_size
+            img = np.full((vh, vw, 3), 40, np.uint8)
+            cv2.putText(img, "NO CAMERA", (vw // 2 - 120, vh // 2),
+                        cv2.FONT_HERSHEY_SIMPLEX, 1.2, (0, 0, 255), 2)
+            time.sleep(0.5)
+        else:
+            img = self._grab_view()
+            if img is None:
+                return
+        if self.encoder is not None:
+            secs = int(time.time() - self.rec_start)   # chỉ vẽ lên ảnh xem, không vào video
+            cv2.circle(img, (22, 22), 9, (0, 0, 255), -1)
+            cv2.putText(img, f"REC {secs // 60:02d}:{secs % 60:02d}", (38, 30),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 0, 255), 2)
+        ok, jpg = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, JPEG_QUALITY])
+        if ok:
+            with self.cond:
+                self.frame = jpg.tobytes()
+                self.cond.notify_all()
 
     def frames(self):
         """Luồng MJPEG cho 1 trình duyệt. Đóng tab -> lần gửi sau lỗi -> finally giảm số người xem."""
@@ -703,18 +866,29 @@ class Camera:
     # ---------- chạy lệnh trên luồng camera ----------
     def _run_cmds(self):
         while not self.cmds.empty():
-            fn, box, done = self.cmds.get_nowait()
+            fn, box, done, cancel, started = self.cmds.get_nowait()
+            if cancel.is_set():                  # người gọi đã hết chờ (đã báo lỗi) -> không chạy muộn
+                continue
+            started.set()
+            self.cmd_running = True              # vd khoá giấy trắng: không có khung mới tới ~40 s
             try:
                 box.append(fn())
             except Exception as e:
                 box.append((False, str(e)))
+            finally:
+                self.cmd_running = False
             done.set()
 
     def _call(self, fn, timeout=5):
-        box, done = [], threading.Event()
-        self.cmds.put((fn, box, done))
+        box, done, cancel, started = [], threading.Event(), threading.Event(), threading.Event()
+        self.cmds.put((fn, box, done, cancel, started))
         if not done.wait(timeout=timeout):
-            return False, "Camera không phản hồi"
+            cancel.set()                         # vd bấm quay video lúc đang khoá giấy trắng: không tự quay 35 s sau
+            if done.is_set():                    # vừa xong đúng lúc hết hạn
+                return box[0]
+            if started.is_set():                 # đã bắt đầu chạy thì không huỷ được, nó vẫn chạy cho xong
+                return False, "Camera đang chạy lệnh này, chưa xong - đợi rồi xem lại"
+            return False, "Camera đang bận (lệnh đã huỷ) - thử lại sau"
         return box[0]
 
     # ---------- quay video / chụp ảnh ----------
@@ -724,7 +898,8 @@ class Camera:
                 "elapsed": int(time.time() - self.rec_start) if rec else 0,
                 "frame": {**self.cfg, "info": "%dx%d, %d fps" % (*self._mode()[0], self._mode()[2])},
                 "focus": round((self.focus or 0) * 10), "focus_peak": round(self.focus_peak * 10),
-                "center_rgb": [round(x) for x in self.center_rgb] if self.center_rgb else None}
+                "center_rgb": [round(x) for x in self.center_rgb] if self.center_rgb else None,
+                "wb": self.wb_state()}
 
     def start_record(self):
         return self._call(self._start_record)
@@ -771,7 +946,7 @@ class Camera:
         if self.encoder is not None:
             self.stop_record()
         self._running = False
-        time.sleep(0.2)
+        self._thread.join(timeout=5)             # đợi luồng camera dừng hẳn rồi mới tắt camera
         if self.picam:
             self.picam.stop()
             self.picam.close()
@@ -839,7 +1014,16 @@ class PillAnalyzer:
             return
         gate = self.MotionGate() if PILL_USE_GATE else None
         last_bgr = None
+        wb_seq = self.camera.wb_seq
         while self.on:
+            if self.camera.wb_unsettled:        # ánh sáng vừa đổi màu, camera đang bù -> chưa predict
+                self.waiting = True
+                time.sleep(0.05)
+                continue
+            if self.camera.wb_seq != wb_seq:    # vừa bù màu xong -> predict lại cảnh hiện tại
+                wb_seq = self.camera.wb_seq
+                if gate is not None:
+                    gate.forget()
             bgr = self.camera.last_raw
             if bgr is None:
                 self.error = "Không có ảnh từ camera"
@@ -852,10 +1036,14 @@ class PillAnalyzer:
             last_bgr = bgr
             trigger = "every_frame"
             if gate is not None:
-                trigger = gate.update(bgr, time.monotonic())
+                trigger = gate.update(gate_view(bgr), time.monotonic())
                 self.waiting = trigger is None
                 if trigger is None:             # cảnh đang động hoặc không đổi -> bỏ qua
                     continue
+            if self.camera.wb_unsettled:        # đèn đổi đúng lúc cảnh vừa yên -> đợi bù xong
+                if gate is not None:
+                    gate.forget()
+                continue
             try:
                 self.run_predict(bgr, trigger)
             except Exception as e:
@@ -907,6 +1095,12 @@ class PillAnalyzer:
                 self.predictor.close()
 
 
+def gate_view(bgr):
+    """Ảnh đưa vào MotionGate: lấy 1 điểm mỗi 3 (1080 -> 360). MotionGate chỉ thu nhỏ về 160x120 xám,
+    nên kết quả gần như y hệt (41/42 cặp khung thật cho cùng quyết định) mà nhanh hơn ~2.6 lần (10.8 -> 4.2 ms)."""
+    return bgr[::3, ::3]
+
+
 def draw_pill_overlay(bgr, res, status_text=""):
     """Vẽ kết quả predict lên ảnh ở ĐỘ PHÂN GIẢI GỐC (infer.annotate thu nhỏ về 960 px nên không dùng)."""
     img = bgr.copy()
@@ -934,7 +1128,7 @@ def draw_pill_overlay(bgr, res, status_text=""):
     if lines:
         lh = int(30 * k)
         band = img[:lh * len(lines) + int(12 * k)]
-        band[:] = (band * 0.4).astype(band.dtype)        # nền tối mờ cho dễ đọc
+        cv2.convertScaleAbs(band, dst=band, alpha=0.4)    # nền tối mờ cho dễ đọc (tại chỗ, không tạo mảng float)
         for i, line in enumerate(lines):
             cv2.putText(img, line, (int(10 * k), lh * (i + 1)), cv2.FONT_HERSHEY_SIMPLEX,
                         0.8 * k, (255, 255, 255), th, cv2.LINE_AA)
@@ -1011,10 +1205,12 @@ class PillRecorder:
                 # OpenCV không vẽ được chữ có dấu -> chữ trên video để không dấu / tiếng Anh
                 st = "predict: OFF" if not p.on else ("predict: loading model" if p.loading else
                                                      "predict: waiting for scene change" if p.waiting else "")
+                if self.camera.wb_busy:
+                    st += "  color: correcting light change"
                 secs = int(time.time() - self.start_t)
                 st = (f"REC {secs // 60:02d}:{secs % 60:02d}  " + st).strip()
                 img = draw_pill_overlay(frame, p.last_result if p.on else None, st)
-                self.proc.stdin.write(np.ascontiguousarray(img).tobytes())
+                self.proc.stdin.write(memoryview(np.ascontiguousarray(img)))   # không chép thêm 1 lần
         except (BrokenPipeError, OSError) as e:
             self.error = f"Lỗi ghi video: {e}"
             print(f"[PillRec] {self.error}")
@@ -1092,13 +1288,30 @@ def send_result(tray, res, jpg=None, batch_id=None):
     return name
 
 
-def _note_web_status(name, status):
-    """Ghi trạng thái gửi web vào file dự phòng results/<name>.json."""
+def find_result(batch_id, tray):
+    """Tìm bản dự phòng mới nhất của (mẻ, khay) trong results/. Trả về tên file (không đuôi) hoặc None."""
+    try:
+        names = sorted((f[:-5] for f in os.listdir(RESULT_DIR)
+                        if f.startswith(f"tray{tray}_") and f.endswith(".json")), reverse=True)
+    except FileNotFoundError:
+        return None
+    for name in names:
+        try:
+            with open(os.path.join(RESULT_DIR, name + ".json"), encoding="utf-8") as f:
+                if json.load(f).get("batch_id") == batch_id:
+                    return name
+        except (OSError, ValueError):
+            continue
+    return None
+
+
+def _note_web_status(name, status, key="web"):
+    """Ghi trạng thái gửi web vào file dự phòng results/<name>.json (key "web": số lượng, "image": ảnh)."""
     path = os.path.join(RESULT_DIR, name + ".json")
     try:
         with open(path) as f:
             d = json.load(f)
-        d["web"] = status
+        d[key] = status
         with open(path, "w") as f:
             json.dump(d, f, ensure_ascii=False, indent=2)
     except (OSError, ValueError):
@@ -1128,15 +1341,22 @@ class WebClient:
     def configured(self):
         return bool(self.base_url and self.api_key)
 
-    def _request(self, method, path, body=None, key=True):
-        """Trả về (mã HTTP, dữ liệu JSON hoặc chuỗi). Mã 0 = không kết nối được."""
+    def _request(self, method, path, body=None, key=True, raw=None, content_type=None):
+        """Trả về (mã HTTP, dữ liệu JSON hoặc chuỗi). Mã 0 = không kết nối được.
+
+        body: gửi JSON. raw + content_type: gửi bytes thô (vd ảnh JPEG).
+        """
         import urllib.error
         import urllib.request
-        data = json.dumps(body).encode() if body is not None else None
+        if raw is not None:
+            data, ctype = raw, content_type
+        else:
+            data = json.dumps(body).encode() if body is not None else None
+            ctype = "application/json"
         req = urllib.request.Request(self.base_url + path, data=data, method=method)
         req.add_header("Accept", "application/json")
         if data is not None:
-            req.add_header("Content-Type", "application/json")
+            req.add_header("Content-Type", ctype)
         if key and self.api_key:
             req.add_header("X-API-Key", self.api_key)
         try:
@@ -1195,6 +1415,37 @@ class WebClient:
             if attempt < len(self.RETRY_DELAYS):
                 print(f"[Web] Khay {tray}: {last} -> thử lại sau {self.RETRY_DELAYS[attempt]}s")
                 time.sleep(self.RETRY_DELAYS[attempt])
+        return False, last
+
+    def put_tray_image(self, batch_id, tray, jpg, retry=True):
+        """Gửi ảnh chốt kết quả 1 khay (JPEG). Phải gửi số lượng khay đó trước. Trả về (ok, thông báo).
+
+        retry=False: gửi đúng 1 lần (nút "Thử lại" trên web đang chờ trả lời, không được để lâu).
+        """
+        if not self.configured():
+            return False, "chưa cấu hình WEB_SERVER_URL / WEB_API_KEY trong .env"
+        if not jpg:
+            return False, "không có ảnh"
+        path = f"/api/batches/{int(batch_id)}/tray-results/{int(tray)}/image"
+        delays = self.RETRY_DELAYS if retry else ()
+        last = ""
+        for attempt in range(len(delays) + 1):
+            code, data = self._request("PUT", path, raw=bytes(jpg), content_type="image/jpeg")
+            if code == 200:
+                return True, f"đã gửi ảnh ({len(jpg) // 1024} KB)"
+            if code == 401:
+                return False, "sai API key (WEB_API_KEY)"
+            if code == 404:
+                return False, f"web chưa có kết quả khay {tray} của mẻ {batch_id}"
+            if code == 409:
+                return False, f"web không nhận ảnh cho mẻ {batch_id} (mẻ đã huỷ?)"
+            if code == 413:
+                return False, f"ảnh quá lớn ({len(jpg) // 1024} KB)"
+            if 400 <= code < 500:
+                return False, f"web từ chối ảnh (HTTP {code}): {self._detail(data)}"
+            last = f"không kết nối được server ({data})" if code == 0 else f"lỗi server HTTP {code}"
+            if attempt < len(delays):
+                time.sleep(delays[attempt])
         return False, last
 
     def finish_batch(self, batch_id):
@@ -1262,6 +1513,8 @@ class AutoCycle:
         self.finish = None            # báo web kết thúc mẻ: None, "pending", "ok", "error", "skip"
         self.finish_msg = ""
         self._uploads = []
+        self.warnings = []
+        self.start_lock = threading.Lock()
         self._thread = None
 
     # ---------- điều khiển ----------
@@ -1285,6 +1538,12 @@ class AutoCycle:
 
     def start(self, cfg=None, batch_id=None):
         """batch_id: mã mẻ trên web -> gửi kết quả 2 khay lên mẻ đó. None -> chỉ lưu vào results/."""
+        # Khoá: 2 lệnh Bắt đầu tới cùng lúc (bấm đúp, web gọi /api/start đúng lúc bấm trên trang)
+        # không thể cùng qua bước kiểm tra -> chỉ 1 chu trình chạy, lệnh sau nhận "đang chạy".
+        with self.start_lock:
+            return self._start(cfg, batch_id)
+
+    def _start(self, cfg, batch_id):
         if self.running:
             return False, "Chu trình đang chạy"
         if cfg:
@@ -1298,6 +1557,7 @@ class AutoCycle:
         self.phase = "prepare"
         self.finish, self.finish_msg = None, ""
         self._uploads = []
+        self.warnings = []
         self.running = True
         self._thread = threading.Thread(target=self._run, daemon=True)
         self._thread.start()
@@ -1321,24 +1581,69 @@ class AutoCycle:
             raise Aborted()
 
     def _gray(self, bgr):
-        g = cv2.cvtColor(cv2.resize(bgr, self.pill.gate_module.SMALL, interpolation=cv2.INTER_AREA),
+        g = cv2.cvtColor(cv2.resize(gate_view(bgr), self.pill.gate_module.SMALL, interpolation=cv2.INTER_AREA),
                          cv2.COLOR_BGR2GRAY)
         return cv2.GaussianBlur(g, (3, 3), 0)
 
-    def _frame(self, last=None):
-        """Đợi khung camera mới (khác `last`)."""
+    def _frame(self, last=None, timeout=10.0):
+        """Đợi khung camera mới (khác `last`). Quá `timeout` s không có khung -> lỗi (dừng chu trình),
+        không đứng đợi mãi với động cơ còn lắc."""
+        end = time.monotonic() + timeout
         while True:
             self._check()
             bgr = self.camera.last_raw
             if bgr is not None and bgr is not last:
                 return bgr
+            if self.camera.cmd_running:          # camera đang chạy lệnh (khoá giấy trắng...) -> đợi tiếp
+                end = time.monotonic() + timeout
+            elif time.monotonic() > end:
+                err = self.camera.loop_error
+                raise RuntimeError(f"Camera không có khung hình mới quá {timeout:g} s"
+                                   + (f" ({err})" if err else ""))
             time.sleep(0.02)
 
-    def _servo(self, angle):
-        self.robot.set_servo(angle=angle)
-        while abs(self.robot.servo.angle - angle) > 0.5:
+    def _warn(self, text):
+        """Cảnh báo (vd có chỉnh tay) - hiện trên web, chu trình vẫn chạy tiếp."""
+        self.warnings.append(text)
+        print(f"[Auto] CẢNH BÁO: {text}")
+
+    def _wait_servo(self, servo, set_angle, angle, name):
+        """Ra lệnh servo tới `angle` rồi đợi tới nơi.
+        Bị chỉnh tay (đích đổi) -> thôi đợi, cảnh báo, chạy tiếp. Lưới an toàn: thời gian quay cần + 30 s."""
+        set_angle(angle=angle)
+        want = servo.target                       # góc sau khi đã giới hạn
+        end = time.monotonic() + abs(want - servo.angle) / max(servo.speed, 1) + 30
+        while abs(servo.angle - want) > 0.5:
+            if abs(servo.target - want) > 0.01:
+                self._warn(f"{name} được chỉnh tay sang {servo.target:.0f}° (chu trình cần {want:.0f}°) "
+                           "- chu trình chạy tiếp")
+                return
+            if time.monotonic() > end:
+                self._warn(f"{name} chưa tới {want:.0f}° sau thời gian chờ - chu trình chạy tiếp")
+                return
             self._sleep(0.05)
         self._sleep(0.3)
+
+    def _servo(self, angle):
+        self._wait_servo(self.robot.servo, self.robot.set_servo, angle, "Servo")
+
+    def _move_stepper2(self, deg):
+        """Động cơ 2 quay thêm `deg` độ rồi đợi tới nơi. Bị chỉnh tay (dừng / quay liên tục / đổi đích)
+        -> thôi đợi, cảnh báo, chạy tiếp. Lưới an toàn: thời gian quay cần + 30 s."""
+        s = self.robot.stepper["2"]
+        self.robot.command_stepper("2", move=deg)
+        want = s.target
+        end = time.monotonic() + abs(deg) / 360 * 60 / max(s.rpm, 1) + 30
+        while s.mode != "stop":
+            if s.mode != "goto" or s.target != want:
+                self._warn("Động cơ 2 được chỉnh tay trong lúc đổi khay - chu trình chạy tiếp")
+                return
+            if time.monotonic() > end:
+                self._warn("Động cơ 2 chưa tới khay 2 sau thời gian chờ - chu trình chạy tiếp")
+                return
+            self._sleep(0.1)
+        if s.position != want:
+            self._warn("Động cơ 2 bị dừng trước khi tới khay 2 (chỉnh tay?) - chu trình chạy tiếp")
 
     def _watch(self, done, count_live=True):
         """Theo dõi khay từng khung cho tới khi done(gate, now) đúng.
@@ -1350,7 +1655,7 @@ class AutoCycle:
         while True:
             bgr = self._frame(bgr)
             now = time.monotonic()
-            trig = gate.update(bgr, now)
+            trig = gate.update(gate_view(bgr), now)
             self.still_s = now - gate.still_since
             if trig and count_live:
                 res = self.pill.run_predict(bgr, f"đếm nhanh ({trig})", count_only=True)
@@ -1362,49 +1667,81 @@ class AutoCycle:
     def _final(self, tray):
         """Predict đủ 3 model. Khay đổi trong lúc predict (vừa lọt viên) -> đợi yên rồi predict lại."""
         c = self.cfg
-        bgr = self.camera.last_raw
+        bgr = self._wait_color(tray) if self.camera.wb_busy else self.camera.last_raw
         for attempt in range(c["max_repredict"] + 1):
             self._check()
             ref = self._gray(bgr)
+            wb_seq = self.camera.wb_seq
+            t_pred = time.monotonic()
             self._set_step(f"Khay {tray}: predict đủ 3 model...")
             res = self.pill.run_predict(bgr, f"chốt khay {tray}")
             gate = self.pill.MotionGate()
             now_bgr = self._frame()
-            if (gate.changed_fraction(self._gray(now_bgr), ref) <= gate.change_fraction
-                    or attempt == c["max_repredict"]):
+            # Đèn đổi đúng lúc đang predict: bộ đo màu (0.5 s/lần) có thể chưa kịp báo -> đợi nó đo thêm 2 lần
+            if self.camera.wb_state()["active"]:
+                n0, end = self.camera.wb_n, time.monotonic() + 3
+                while self.camera.wb_n < n0 + 2 and time.monotonic() < end:
+                    self._sleep(0.05)
+            color_changed = (self.camera.wb_busy or self.camera.wb_seq != wb_seq
+                             or self.camera.wb_big_t > t_pred)
+            if attempt == c["max_repredict"] or (
+                    not color_changed
+                    and gate.changed_fraction(self._gray(now_bgr), ref) <= gate.change_fraction):
                 return res
+            if color_changed:
+                self._set_step(f"Khay {tray}: ánh sáng đổi màu trong lúc predict -> bù màu xong rồi predict lại")
+                bgr = self._wait_color(tray)
+                continue
             self._set_step(f"Khay {tray}: khay thay đổi trong lúc predict -> đợi yên rồi predict lại")
             self.need_still = c["settle"]
             bgr = self._watch(lambda g, now: self.still_s >= c["settle"], count_live=False)
+
+    def _wait_color(self, tray, timeout=10.0):
+        """Đợi camera bù màu xong (tối đa `timeout` s, không kẹt mãi), trả về khung mới nhất."""
+        self._set_step(f"Khay {tray}: ánh sáng đổi màu -> đợi camera bù màu")
+        end = time.monotonic() + timeout
+        while self.camera.wb_busy and time.monotonic() < end:
+            self._sleep(0.1)
+        return self._frame(self.camera.last_raw)
 
     def _send(self, tray, res):
         """Lưu bản dự phòng, rồi gửi lên web ở luồng nền (chu trình chạy tiếp, không chờ mạng)."""
         self._set_step(f"Khay {tray}: chốt kết quả ({res['count']} viên)")
         batch_id = self.batch_id
-        name = send_result(tray, res, self.pill.jpg, batch_id)
+        jpg = self.pill.jpg                   # ảnh chốt khay này (giữ lại: lần predict sau sẽ thay pill.jpg)
+        name = send_result(tray, res, jpg, batch_id)
         counts = tray_counts(res)
         defects = sum(c["count"] for c in counts if c["label"] == "broken")
         item = {"tray": tray, "count": res["count"], "defective": defects,
                 "classes": res.get("class_counts") or {}, "counts": counts, "file": name,
-                "web": "pending", "web_msg": ""}
+                "web": "pending", "web_msg": "", "image": "pending", "image_msg": ""}
         self.results.append(item)
         if batch_id is None:
-            item.update(web="skip", web_msg="chạy thử - không gửi web (chỉ lưu results/)")
-        elif not counts:
-            item.update(web="skip", web_msg="khay trống - web không nhận kết quả rỗng")
+            item.update(web="skip", web_msg="chạy thử - không gửi web (chỉ lưu results/)",
+                        image="skip", image_msg="")
         else:
             item["web_msg"] = f"đang gửi lên mẻ {batch_id}..."
-            t = threading.Thread(target=self._upload, args=(item, batch_id, tray, counts), daemon=True)
+            t = threading.Thread(target=self._upload, args=(item, batch_id, tray, counts, jpg), daemon=True)
             self._uploads.append(t)
             t.start()
             return
         _note_web_status(name, item["web_msg"])
 
-    def _upload(self, item, batch_id, tray, counts):
+    def _upload(self, item, batch_id, tray, counts, jpg):
+        """Gửi khay vừa chốt: số lượng trước, ảnh ngay sau (khay nào xong gửi khay đó)."""
         ok, msg = self.web.put_tray(batch_id, tray, counts)
         item.update(web="ok" if ok else "error", web_msg=msg)
         print(f"[Web] Mẻ {batch_id} khay {tray}: {msg}")
+        if not ok:
+            item.update(image="skip", image_msg="không gửi ảnh vì số lượng chưa lên web")
+        elif not jpg:
+            item.update(image="skip", image_msg="không có ảnh")
+        else:
+            img_ok, img_msg = self.web.put_tray_image(batch_id, tray, jpg)
+            item.update(image="ok" if img_ok else "error", image_msg=img_msg)
+            print(f"[Web] Mẻ {batch_id} khay {tray} ảnh: {img_msg}")
         _note_web_status(item["file"], msg)
+        _note_web_status(item["file"], item["image_msg"] or item["image"], key="image")
 
     # ---------- chu trình ----------
     def _run(self):
@@ -1443,9 +1780,7 @@ class AutoCycle:
             # ----- Khay 2 -----
             self.phase = "move"
             self._set_step(f"Động cơ 2 quay thêm {c['tray_move']}° sang khay 2")
-            r.command_stepper("2", move=c["tray_move"])
-            while r.stepper["2"].mode != "stop":
-                self._sleep(0.1)
+            self._move_stepper2(c["tray_move"])
             if c["pause"] > 0:
                 self._set_step(f"Động cơ 2 đã tới khay 2, nghỉ {c['pause']:g}s")
                 self._sleep(c["pause"])
@@ -1460,12 +1795,12 @@ class AutoCycle:
             self._servo(c["servo_home"])
             finished = True
         except Aborted:
-            r.command_stepper("1", mode="stop")
+            r.command_stepper("all", mode="stop")
             self.phase = "aborted"
             self._set_step("Đã huỷ chu trình")
             finished = False
         except Exception as e:
-            r.command_stepper("1", mode="stop")
+            r.command_stepper("all", mode="stop")
             self.error = f"{type(e).__name__}: {e}"
             self.phase = "error"
             self._set_step("Lỗi: " + self.error)
@@ -1504,7 +1839,8 @@ class AutoCycle:
                 "batch_id": self.batch_id, "phase": self.phase, "finish": self.finish,
                 "finish_msg": self.finish_msg, "cfg": self.cfg, "tmin": self.cfg["tmin"],
                 "shake_s": round(self.shake_s), "still_s": round(self.still_s, 1),
-                "need_still": self.need_still, "temp_count": self.temp_count, "results": self.results}
+                "need_still": self.need_still, "temp_count": self.temp_count, "results": self.results,
+                "warnings": self.warnings}
 
     def close(self):
         self.stop()
@@ -1549,11 +1885,13 @@ class Robot:
         print(f"[Stepper {name}] {kw}")
 
     def set_servo(self, angle=None, speed=None):
+        speed = None if speed is None else clamp(speed, 5, 600)      # kiểm tra hết trước khi đổi
+        angle = None if angle is None else clamp(angle, 0, 180)
         with self.lock:
             if speed is not None:
-                self.servo.speed = clamp(float(speed), 5, 600)
+                self.servo.speed = speed
             if angle is not None:
-                self.servo.target = clamp(float(angle), 0, 180)
+                self.servo.target = angle
         print(f"[Servo] góc -> {self.servo.target:.0f}°  tốc độ {self.servo.speed:.0f}°/s")
 
     def stop_all(self):
@@ -1657,11 +1995,18 @@ def servo():
 
 @app.route("/pill/toggle", methods=["POST"])
 def pill_toggle():
-    if auto.running:
-        pill.error = "Chu trình tự động đang chạy - không bật predict tay được"
-    else:
-        pill.set_on(not pill.on)
+    with auto.start_lock:                # cùng khoá với Bắt đầu: không bật predict tay chen vào lúc chu trình vừa chạy
+        if auto.running:
+            pill.error = "Chu trình tự động đang chạy - không bật predict tay được"
+        else:
+            pill.set_on(not pill.on)
     return jsonify(full_state())
+
+
+@app.errorhandler(ValueError)
+def bad_value(e):
+    """Số không hợp lệ (NaN, vô cực, chữ) gửi tới các nút điều khiển -> báo lỗi 400, không làm gì."""
+    return jsonify(ok=False, error=f"Giá trị không hợp lệ: {e}"), 400
 
 
 @app.route("/auto/start", methods=["POST"])
@@ -1693,7 +2038,8 @@ def _api_status():
             "progress": {"shake_s": a["shake_s"], "tmin": a["tmin"], "still_s": a["still_s"],
                          "need_still": a["need_still"], "temp_count": a["temp_count"]},
             "results": [{"tray": r["tray"], "count": r["count"], "defective": r["defective"],
-                         "counts": r["counts"], "web": r["web"], "web_msg": r["web_msg"]}
+                         "counts": r["counts"], "web": r["web"], "web_msg": r["web_msg"],
+                         "image": r.get("image"), "image_msg": r.get("image_msg", "")}
                         for r in a["results"]],
             "server": web.state()}
 
@@ -1734,6 +2080,32 @@ def api_stop():
 @app.route("/api/status")
 def api_status():
     return jsonify(_api_status())
+
+
+@app.route("/api/retry_image", methods=["POST"])
+def api_retry_image():
+    """Web bấm "Thử lại" ảnh khay -> lấy ảnh trong results/ gửi lại lên web (1 lần, trả lời ngay)."""
+    d = request.get_json(silent=True) or {}
+    bid = _batch_id(d)
+    tray = d.get("tray")
+    if bid is None or tray not in (1, 2):
+        return jsonify(ok=False, error="Thiếu hoặc sai batch_id / tray (1 hoặc 2)"), 400
+    name = find_result(bid, tray)
+    jpg_path = os.path.join(RESULT_DIR, name + ".jpg") if name else None
+    if not jpg_path or not os.path.isfile(jpg_path):
+        return jsonify(ok=False, error=f"Pi không còn ảnh khay {tray} của mẻ {bid}"), 404
+    with open(jpg_path, "rb") as f:
+        jpg = f.read()
+    ok, msg = web.put_tray_image(bid, tray, jpg, retry=False)
+    print(f"[API] Web yêu cầu gửi lại ảnh mẻ {bid} khay {tray}: {msg}")
+    if auto.batch_id == bid:                 # cập nhật trạng thái đang hiện trên web
+        for item in auto.results:
+            if item["tray"] == tray:
+                item.update(image="ok" if ok else "error", image_msg=msg)
+    _note_web_status(name, f"gửi lại: {msg}", key="image")
+    if not ok:
+        return jsonify(ok=False, error=msg), 502
+    return jsonify(ok=True, message=msg)
 
 
 # ---------- cấu hình cho web quản lý (trang "Cấu hình máy") ----------
