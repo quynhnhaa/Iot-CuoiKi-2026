@@ -216,6 +216,30 @@ python model/scripts/train_worker.py \
    - Nếu gói đạt cổng (**`Đạt cổng`** — hoặc gói `--demo` khi đã bật `WEB_QUALITY_GATE_ALLOW_DEMO_PUBLISH=true` trong môi trường test LAN cô lập), nút **Xuất bản** sẽ mở → bấm **Xuất bản** để Raspberry Pi tự động tải về và áp dụng cho thử nghiệm đồ án.
    - Nếu gói thiếu `evaluation.json` hoặc trượt ngưỡng, nút **Xuất bản** sẽ bị khóa kèm lý do cụ thể ngay trên bảng.
 
+### 7.1. Train lại nhận diện cho gói Pi 4 NCNN (khuyến nghị)
+
+Trên trang **Mẫu chuẩn**, khi gửi lệnh Train, chọn **Model nhận diện**: DINOv2-S (mặc định), ConvNeXt-Nano hoặc ConvNeXt-Femto. Worker truyền lựa chọn này cho lệnh train qua biến `RECOGNIZER`.
+
+```bash
+.venv/bin/python model/scripts/train_worker.py \
+  --server-url http://192.168.1.20:8000 \
+  --api-key "<TRAINER_API_KEY>" \
+  --train-cmd ".venv/bin/python model/scripts/train_pi4_recognizer.py --fixed-bundle model/runs/pi4/ncnn-spike/pill-ai-pi4-ncnn/bundle"
+```
+
+`train_pi4_recognizer.py` làm toàn bộ phần train, không cần truyền `--class-order` hay `--eval-*`:
+
+1. Lấy nhãn lớp từ `dataset_manifest.json` (`recognition_label`, nếu trống thì mã thuốc). Mọi mẫu chuẩn đều có trong `dataset.zip` nên lớp cũ luôn được học lại.
+2. Chạy **chính detector NCNN YOLO11n + ROI của gói Pi** trên từng ảnh, cắt từng viên với lề 8% và tính 6 đặc trưng hình học như lúc chạy trên Pi.
+3. Giữ lại khoảng 20% số ảnh mỗi lớp để đánh giá (tách theo ảnh). Mỗi lớp cần ít nhất 3 ảnh phát hiện được viên.
+4. Fine-tune từ checkpoint VAIPE11 theo đúng công thức của model đang trong gói Pi 4 (6 epoch, tăng cường lật/xoay 180°/đổi màu, lặp ảnh 12 lần, lấy mẫu cân bằng lớp).
+5. Xuất NCNN bằng pnnx, đối chiếu với PyTorch (khác top-1 hoặc lệch xác suất > 1e-3 thì job fail), chấm tập giữ lại bằng model NCNN qua tiền xử lý của Pi, ghi `evaluation.json` và smoke test NCNN.
+6. Chép detector `detector_yolo11n` và defect `defect_effnet_b2` (NCNN) không đổi từ `--fixed-bundle`, ghi `metadata.json` (lớp mới) và `runtime-config.json` (model nhận diện đã chọn).
+
+Gói sinh ra là thư mục bundle của `model/deploy/pi4_ncnn`. Trên Pi, `pill-ai.service` chạy `camera.py --bundle /opt/pill-counter/models/current --config /opt/pill-counter/models/current/runtime-config.json`, nên đổi model chỉ cần OTA. `self_test.py` cần `ncnn` và `numpy`: `install_pi.sh` tự đặt `OTA_SELF_TEST_PYTHON` trỏ vào venv của gói AI.
+
+Máy GPU cần `ncnn==1.0.20261020`, `pnnx`, `timm`, `open_clip_torch` và các checkpoint VAIPE11 trong `model/runs/recognition/` (đường dẫn trong `RECOGNIZER_SPECS` của script).
+
 ## 8. Giao ước tích hợp nhanh với nhánh Phần cứng (GPIO / Cảm biến / Động cơ)
 
 Hai nhánh **AI + OTA** và **Phần cứng** tách biệt hoàn toàn — bên AI không can thiệp chân GPIO, bên phần cứng không cần sửa code OTA. Chỉ cần khớp đúng **3 điểm**:
