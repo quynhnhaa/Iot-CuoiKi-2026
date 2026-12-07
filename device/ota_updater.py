@@ -1139,7 +1139,9 @@ def _run_once_locked(
                 return 0
 
         old_target = switch_release(models_dir, new_release_dir)
-        if use_systemd:
+        # OTA_AI_SERVICE de trong: chuong trinh may dem (hardware-pi4) tu nap lai model sau khi
+        # goi OTA qua /api/update_model, nen khong restart service nao.
+        if use_systemd and service_name.strip():
             ok, err_msg = restart_and_check_service(service_name, health_wait_seconds)
             if not ok:
                 print(f'[OTA] Service loi sau khi doi sang v{target_version}: {err_msg}', file=sys.stderr)
