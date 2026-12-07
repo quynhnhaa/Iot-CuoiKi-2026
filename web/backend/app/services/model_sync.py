@@ -63,11 +63,17 @@ def request_update_with_retry(
 def _run_worker(attempts: int, delay: float, sleep: Callable[[float], None]) -> None:
     global _worker, _pending
     while True:
+        result: dict[str, Any] = {}
         try:
-            request_update_with_retry(attempts=attempts, delay=delay, sleep=sleep)
+            result = request_update_with_retry(attempts=attempts, delay=delay, sleep=sleep)
         except Exception:  # noqa: BLE001 - luong nen khong duoc chet lang
             logger.exception('Loi khi goi Pi cap nhat model')
         with _lock:
+            # Da khoi dong duoc OTA: cac yeu cau den truoc do (vd me ket thuc) da duoc dap ung, vi OTA
+            # hoi /latest luc chay nen lay dung ban dang phat hanh moi nhat. Bo luot chay them, khong
+            # thi Pi chay OTA them 1 lan vo ich va tu choi bat dau me trong luc do.
+            if result.get('state') == 'started':
+                _pending = None
             if _pending is None:
                 _worker = None
                 return

@@ -183,10 +183,11 @@ def test_background_retry_runs_one_thread_at_a_time(monkeypatch):
     def fake_update():
         calls.append(threading.current_thread().name)
         gate.wait(5)
-        return {'state': 'started'}
 
-    monkeypatch.setattr(machine, 'update_model', fake_update)
-    assert model_sync.request_update_in_background(sleep=lambda _s: None) is True
+    # Dot dau het luot ma Pi van ban -> cac yeu cau den sau duoc gop thanh dung 1 dot chay them.
+    replies = iter([{'state': 'busy'}])
+    monkeypatch.setattr(machine, 'update_model', lambda: (fake_update(), next(replies, {'state': 'error'}))[1])
+    assert model_sync.request_update_in_background(attempts=1, sleep=lambda _s: None) is True
     for _ in range(5):
         assert model_sync.request_update_in_background(sleep=lambda _s: None) is False
     gate.set()
@@ -196,3 +197,29 @@ def test_background_retry_runs_one_thread_at_a_time(monkeypatch):
         threading.Event().wait(0.05)
     assert model_sync._worker is None
     assert len(calls) == 2                                   # dot dau + dung 1 dot gom cac yeu cau den sau
+
+
+def test_pending_round_is_dropped_once_ota_has_started(monkeypatch):
+    """Luong xuat ban da khoi dong OTA: yeu cau "het me" den trong luc do khong lam Pi chay OTA them lan nua."""
+    import threading
+
+    monkeypatch.setattr(machine, 'is_enabled', lambda: True)
+    gate = threading.Event()
+    replies = iter([{'state': 'busy', 'reason': 'batch'}, {'state': 'started'}])
+    calls = []
+
+    def fake_update():
+        calls.append(1)
+        gate.wait(5)
+        return next(replies, {'state': 'started'})
+
+    monkeypatch.setattr(machine, 'update_model', fake_update)
+    assert model_sync.request_update_in_background(attempts=5, sleep=lambda _s: None) is True
+    assert model_sync.request_update_in_background(sleep=lambda _s: None) is False   # me ket thuc
+    gate.set()
+    for _ in range(100):
+        if model_sync._worker is None:
+            break
+        threading.Event().wait(0.05)
+    assert model_sync._worker is None and model_sync._pending is None
+    assert len(calls) == 2                                   # busy -> started, khong goi them
