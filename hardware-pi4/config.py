@@ -35,6 +35,13 @@ DEFAULTS = {
         "loop_dt": 0.02,
         "watchdog_timeout": None,
         "port": 5000,
+        # chỉ dùng cho stepper1_servo2_cam.py (động cơ 2 thay bằng servo 2)
+        "servo2_stepper1_pins": [5, 6, 13, 16],   # IN4 sang GPIO16 để nhường GPIO19 cho servo 2
+        "servo2_pin": 19,
+        "servo2_min_angle": 8,
+        "servo2_max_angle": 180,
+        "servo2_tray2_angle": 180,
+        "servo2_speed": 230,
     },
     "camera": {
         # chỉnh trên web

@@ -60,12 +60,12 @@ WEB_SERVER_URL = os.environ.get("WEB_SERVER_URL", "").strip().rstrip("/")   # vd
 # GPIO18 (pin 12) = PWM PHẦN CỨNG -> servo không rung (cần dtoverlay=pwm,pin=18,func=2, xem docstring
 # HardwarePWMServo). Chân khác (vd 17) dùng PWM phần mềm: xung bị lệch khi CPU bận -> servo rung.
 # Bản này chỉ có động cơ bước 1 (IN4 chuyển GPIO19 -> GPIO16 để nhường GPIO19 cho PWM phần cứng của servo 2).
-STEPPER_PINS = {"1": (5, 6, 13, 16)}
-SERVO2_PIN = 19                 # PWM phần cứng kênh 1 (cần dtoverlay=pwm-2chan,...)
-SERVO2_MIN_ANGLE = 8            # KHÔNG cho servo 2 chạm 0°/180°: sát chốt chặn servo gồng, rung và lệch góc khi quay về
-SERVO2_MAX_ANGLE = 172
-SERVO2_START_ANGLE = SERVO2_MIN_ANGLE   # góc servo 2 lúc khởi động = góc khay 1
-SERVO2_TRAY2_ANGLE = SERVO2_MAX_ANGLE   # góc servo 2 khi chuyển sang khay 2 (quay gần hết hành trình)
+STEPPER_PINS = {"1": tuple(HW["servo2_stepper1_pins"])}
+SERVO2_PIN = HW["servo2_pin"]               # PWM phần cứng kênh 1 (cần dtoverlay=pwm-2chan,...)
+SERVO2_MIN_ANGLE = HW["servo2_min_angle"]   # KHÔNG cho servo 2 chạm 0°: sát chốt chặn servo gồng, rung và lệch góc
+SERVO2_MAX_ANGLE = HW["servo2_max_angle"]
+SERVO2_START_ANGLE = SERVO2_MIN_ANGLE       # góc servo 2 lúc khởi động = góc khay 1
+SERVO2_TRAY2_ANGLE = max(SERVO2_MIN_ANGLE, min(SERVO2_MAX_ANGLE, HW["servo2_tray2_angle"]))   # góc khay 2
 SERVO_PIN = HW["servo_pin"]
 STEPS_PER_REV = HW["steps_per_rev"]
 MIN_STEP_DELAY = HW["min_step_delay"]
@@ -78,10 +78,10 @@ SERVO_MAX_PULSE = HW["servo_max_pulse"]
 SERVO_START_ANGLE = HW["servo_start_angle"]
 SERVO_DEFAULT_SPEED = HW["servo_speed"]
 SERVO_RELEASE_AFTER = HW["servo_release_after"]
-# Servo 2 dùng đúng thông số của servo 1 (xung, tốc độ, thời gian nhả) - lấy từ config/hardware.json
+# Servo 2 dùng chung xung và thời gian nhả với servo 1 - lấy từ config/hardware.json
 SERVO2_MIN_PULSE = SERVO_MIN_PULSE
 SERVO2_MAX_PULSE = SERVO_MAX_PULSE
-SERVO2_SPEED = SERVO_DEFAULT_SPEED
+SERVO2_SPEED = HW["servo2_speed"]   # tốc độ quay servo 2 (độ/giây)
 SERVO2_RELEASE_AFTER = SERVO_RELEASE_AFTER
 WATCHDOG_TIMEOUT = HW["watchdog_timeout"]
 LOOP_DT = HW["loop_dt"]
@@ -1754,7 +1754,7 @@ class AutoCycle:
             self.phase = "tray1"
             self._set_step(f"Servo về {c['servo_home']}°")
             self._servo(c["servo_home"])
-            # Servo 2 về khay 1: chu trình trước để nó ở khay 2 (172°) -> không về thì thuốc khay 1
+            # Servo 2 về khay 1: chu trình trước để nó ở khay 2 -> không về thì thuốc khay 1
             # rơi vào khay 2 và kết quả gửi đi sai
             self._set_step(f"Servo 2 về khay 1 ({SERVO2_START_ANGLE}°)")
             self._servo2(SERVO2_START_ANGLE)

@@ -34,6 +34,16 @@ Mọi thông số của chương trình nằm trong 3 file JSON ở thư mục n
 | `watchdog_timeout` | `null` | Mất kết nối web bao nhiêu giây thì dừng động cơ bước. `null` = chạy tiếp |
 | `port` | `5000` | Cổng web |
 
+Các khoá sau chỉ dùng cho bản `stepper1_servo2_cam.py` (động cơ 2 thay bằng servo 2). File chính bỏ qua chúng:
+
+| Khoá | Mặc định | Ý nghĩa |
+|---|---|---|
+| `servo2_stepper1_pins` | `[5, 6, 13, 16]` | Chân IN1–IN4 của động cơ 1. IN4 dùng GPIO16 để nhường GPIO19 cho servo 2 |
+| `servo2_pin` | `19` | Chân servo 2 (PWM phần cứng kênh 1, cần `dtoverlay=pwm-2chan`) |
+| `servo2_min_angle`, `servo2_max_angle` | `8`, `180` | Giới hạn góc servo 2. Góc nhỏ nhất cũng là góc khay 1. Không nên để 0°: servo gồng vào chốt chặn |
+| `servo2_tray2_angle` | `180` | Góc servo 2 ở khay 2 (bị giới hạn trong min–max) |
+| `servo2_speed` | `230` | Tốc độ servo 2 (độ/giây) |
+
 ## camera.json
 
 **Chỉnh trên web** (mục camera):
