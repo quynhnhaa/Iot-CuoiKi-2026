@@ -294,11 +294,37 @@ export type DeviceOtaStatus = {
 
 export type TrainingJobStatus = 'pending' | 'running' | 'done' | 'failed' | 'cancelled'
 
+/** Model nhận diện train được và chạy bằng NCNN trên gói Pi 4. */
+export type TrainingRecognizer = 'dinov2_small' | 'convnext_femto' | 'convnext_nano'
+
+export const TRAINING_RECOGNIZERS: { value: TrainingRecognizer; label: string; hint: string }[] = [
+  {
+    value: 'dinov2_small',
+    label: 'DINOv2-S (336 px) — mặc định',
+    hint: 'Chính xác nhất trong 3 lựa chọn, chậm nhất (~85 MiB).',
+  },
+  {
+    value: 'convnext_nano',
+    label: 'ConvNeXt-Nano (288 px)',
+    hint: 'Gần DINOv2-S, nhanh hơn khoảng 3 lần trên PC (~58 MiB).',
+  },
+  {
+    value: 'convnext_femto',
+    label: 'ConvNeXt-Femto (288 px)',
+    hint: 'Nhẹ và nhanh nhất (~19 MiB), kém chính xác hơn một chút.',
+  },
+]
+
+export function trainingRecognizerLabel(value: TrainingRecognizer): string {
+  return TRAINING_RECOGNIZERS.find((item) => item.value === value)?.label ?? value
+}
+
 export type TrainingJob = {
   id: number
   target_version: string
   status: TrainingJobStatus
   note: string | null
+  recognizer: TrainingRecognizer
   release_id: number | null
   log: string | null
   log_truncated: boolean
@@ -434,7 +460,11 @@ export const api = {
     return request<TrainingJob[]>(`/training-jobs${suffix ? `?${suffix}` : ''}`)
   },
   getTrainingJob: (id: number) => request<TrainingJob>(`/training-jobs/${id}`),
-  createTrainingJob: (payload: { target_version: string; note?: string | null }) =>
+  createTrainingJob: (payload: {
+    target_version: string
+    note?: string | null
+    recognizer: TrainingRecognizer
+  }) =>
     request<TrainingJob>('/training-jobs', { method: 'POST', body: JSON.stringify(payload) }),
   cancelTrainingJob: (id: number) =>
     request<TrainingJob>(`/training-jobs/${id}/cancel`, { method: 'POST' }),

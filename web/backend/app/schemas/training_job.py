@@ -2,12 +2,13 @@ from datetime import datetime
 
 from pydantic import BaseModel, Field
 
-from app.models.training_job import TrainingJobStatus
+from app.models.training_job import DEFAULT_TRAINING_RECOGNIZER, TrainingJobStatus, TrainingRecognizer
 
 
 class TrainingJobCreate(BaseModel):
     target_version: str = Field(..., min_length=1, max_length=64)
     note: str | None = Field(default=None, max_length=1000)
+    recognizer: TrainingRecognizer = DEFAULT_TRAINING_RECOGNIZER
 
 
 class TrainingJobFail(BaseModel):
@@ -19,6 +20,7 @@ class TrainingJobRead(BaseModel):
     target_version: str
     status: TrainingJobStatus
     note: str | None
+    recognizer: TrainingRecognizer
     release_id: int | None
     log: str | None
     log_truncated: bool = False
@@ -45,6 +47,7 @@ class TrainingJobClaimRead(BaseModel):
     id: int
     target_version: str
     note: str | None
+    recognizer: TrainingRecognizer
     dataset_url: str
     status_url: str
     complete_url: str

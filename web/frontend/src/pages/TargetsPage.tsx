@@ -2,7 +2,15 @@ import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 
 import { Alert, Badge, Card, EmptyState, Field, PageHeader, type Status } from '../components/ui'
-import { api, type Target, type TrainingJob, type TrainingJobStatus } from '../lib/api'
+import {
+  api,
+  TRAINING_RECOGNIZERS,
+  trainingRecognizerLabel,
+  type Target,
+  type TrainingJob,
+  type TrainingJobStatus,
+  type TrainingRecognizer,
+} from '../lib/api'
 import { RoleGate, useAuth } from '../lib/auth'
 import { formatUtcTime, parseUtcDate } from '../lib/date'
 
@@ -44,6 +52,7 @@ export function TargetsPage() {
   const [images, setImages] = useState<File[]>([])
   const [trainVersion, setTrainVersion] = useState('')
   const [trainNote, setTrainNote] = useState('')
+  const [trainRecognizer, setTrainRecognizer] = useState<TrainingRecognizer>('dinov2_small')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
@@ -129,6 +138,7 @@ export function TargetsPage() {
       const created = await api.createTrainingJob({
         target_version: trainVersion.trim(),
         note: trainNote.trim() || null,
+        recognizer: trainRecognizer,
       })
       setTrainVersion('')
       setTrainNote('')
@@ -254,6 +264,21 @@ export function TargetsPage() {
                 onChange={(e) => setTrainVersion(e.target.value)}
               />
             </Field>
+            <Field
+              label="Model nhận diện"
+              hint={TRAINING_RECOGNIZERS.find((item) => item.value === trainRecognizer)?.hint}
+            >
+              <select
+                value={trainRecognizer}
+                onChange={(e) => setTrainRecognizer(e.target.value as TrainingRecognizer)}
+              >
+                {TRAINING_RECOGNIZERS.map((item) => (
+                  <option key={item.value} value={item.value}>
+                    {item.label}
+                  </option>
+                ))}
+              </select>
+            </Field>
             <Field label="Ghi chú yêu cầu train">
               <input
                 value={trainNote}
@@ -349,6 +374,7 @@ export function TargetsPage() {
                   <tr>
                     <th>#</th>
                     <th>Phiên bản</th>
+                    <th>Model</th>
                     <th>Trạng thái</th>
                     <th>Ghi chú / Nhật ký</th>
                     <th>Tạo lúc</th>
@@ -363,6 +389,7 @@ export function TargetsPage() {
                       <tr key={job.id}>
                         <td className="nums">#{job.id}</td>
                         <td className="cell-strong">v{job.target_version}</td>
+                        <td>{trainingRecognizerLabel(job.recognizer)}</td>
                         <td>
                           <Badge status={isStaleRunning(job) ? 'serious' : look.status}>
                             {isStaleRunning(job) ? 'Mất tín hiệu GPU' : look.label}

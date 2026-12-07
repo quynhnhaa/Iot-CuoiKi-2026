@@ -31,6 +31,7 @@ from app.models import (
     User,
 )
 from app.models.base import utcnow
+from app.models.training_job import DEFAULT_TRAINING_RECOGNIZER, TrainingRecognizer
 from app.schemas.training_job import (
     TrainingDatasetTarget,
     TrainingJobClaimRead,
@@ -50,6 +51,11 @@ def _as_utc(value: datetime | None) -> datetime | None:
     return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value
 
 
+def _job_recognizer(job: TrainingJob) -> TrainingRecognizer:
+    # Job tao truoc migration 007 khong co gia tri -> dung model mac dinh cua goi Pi 4.
+    return TrainingRecognizer(job.recognizer or DEFAULT_TRAINING_RECOGNIZER.value)
+
+
 def _to_job_read(job: TrainingJob, *, truncate_log: bool = False) -> TrainingJobRead:
     created = _as_utc(job.created_at)
     assert created is not None
@@ -63,6 +69,7 @@ def _to_job_read(job: TrainingJob, *, truncate_log: bool = False) -> TrainingJob
         target_version=job.target_version,
         status=TrainingJobStatus(job.status),
         note=job.note,
+        recognizer=_job_recognizer(job),
         release_id=job.release_id,
         log=log_val,
         log_truncated=is_truncated,
@@ -174,6 +181,7 @@ def create_training_job(
         target_version=version,
         status=TrainingJobStatus.PENDING,
         note=(payload.note or '').strip() or None,
+        recognizer=payload.recognizer.value,
         requested_by=admin.id,
     )
     session.add(job)
@@ -281,6 +289,7 @@ def claim_next_training_job(
         id=claimed_job.id,
         target_version=claimed_job.target_version,
         note=claimed_job.note,
+        recognizer=_job_recognizer(claimed_job),
         dataset_url=f'/api/training-jobs/{claimed_job.id}/dataset.zip',
         status_url=f'/api/training-jobs/{claimed_job.id}/status',
         complete_url=f'/api/training-jobs/{claimed_job.id}/complete',

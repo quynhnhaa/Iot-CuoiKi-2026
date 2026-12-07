@@ -16,6 +16,17 @@ class TrainingJobStatus(str, Enum):
     CANCELLED = 'cancelled'
 
 
+class TrainingRecognizer(str, Enum):
+    """Model nhan dien co the train va chay bang NCNN tren goi Pi 4 (model/deploy/pi4_ncnn)."""
+
+    DINOV2_SMALL = 'dinov2_small'
+    CONVNEXT_FEMTO = 'convnext_femto'
+    CONVNEXT_NANO = 'convnext_nano'
+
+
+DEFAULT_TRAINING_RECOGNIZER = TrainingRecognizer.DINOV2_SMALL
+
+
 class TrainingJob(Base):
     __tablename__ = 'training_jobs'
     __table_args__ = (
@@ -32,6 +43,11 @@ class TrainingJob(Base):
     target_version: Mapped[str] = mapped_column(String(64))
     status: Mapped[TrainingJobStatus] = mapped_column(String(16), default=TrainingJobStatus.PENDING)
     note: Mapped[str | None] = mapped_column(Text, default=None)
+    recognizer: Mapped[str] = mapped_column(
+        String(32),
+        default=DEFAULT_TRAINING_RECOGNIZER.value,
+        server_default=DEFAULT_TRAINING_RECOGNIZER.value,
+    )
     requested_by: Mapped[int | None] = mapped_column(ForeignKey('users.id'), default=None)
     worker_user_id: Mapped[int | None] = mapped_column(ForeignKey('users.id'), default=None)
     release_id: Mapped[int | None] = mapped_column(ForeignKey('model_releases.id'), default=None)
