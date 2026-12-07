@@ -7,8 +7,11 @@ import {
   type DeviceOtaState,
   type DeviceOtaStatus,
   type ModelRelease,
+  type QualityGateMetrics,
   type QualityGateStatus,
   type ReleaseStatus,
+  type TrainingRecognizer,
+  trainingRecognizerLabel,
 } from '../lib/api'
 import { useAuth } from '../lib/auth'
 import { formatUtcTime } from '../lib/date'
@@ -272,6 +275,7 @@ export function ModelReleasesPage() {
                               {m.fixed_components_compatible !== null &&
                                 ` · Detector/Defect: ${m.fixed_components_compatible ? 'Khớp' : 'Lỗi'}`}
                             </div>
+                            <MetricDetails metrics={m} />
                             {gate.comparison_comparable === false && (
                               <div className="hint">Khác tập kiểm thử — không tính delta</div>
                             )}
@@ -305,7 +309,11 @@ export function ModelReleasesPage() {
                           </ul>
                         )}
                         {extraWarnings.length > 0 && (
-                          <div className="hint gate-subnote">{extraWarnings.join(' · ')}</div>
+                          <ul className="gate-warnings">
+                            {extraWarnings.map((item) => (
+                              <li key={item}>{item}</li>
+                            ))}
+                          </ul>
                         )}
                       </td>
                       <td>
@@ -437,5 +445,41 @@ export function ModelReleasesPage() {
         )}
       </Card>
     </div>
+  )
+}
+
+// Muc khuyen nghi cua Quality Gate (web/backend/app/config.py: quality_gate_recommended_per_class_f1).
+const RECOMMENDED_PER_CLASS_F1 = 0.75
+
+function MetricDetails({ metrics }: { metrics: QualityGateMetrics }) {
+  const rows = Object.entries(metrics.per_class_f1).sort((a, b) => a[1] - b[1])
+  if (rows.length === 0) return null
+  return (
+    <details className="metric-details">
+      <summary>
+        Chi tiết
+        {metrics.recognizer ? ` · ${trainingRecognizerLabel(metrics.recognizer as TrainingRecognizer)}` : ''}
+        {metrics.sample_count !== null ? ` · ${metrics.sample_count} mẫu` : ''}
+      </summary>
+      {metrics.dataset_id && <div className="muted">Tập đánh giá: {metrics.dataset_id}</div>}
+      <table className="metric-table">
+        <thead>
+          <tr>
+            <th>Lớp thuốc</th>
+            <th>F1</th>
+            <th>Số mẫu</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map(([cls, f1]) => (
+            <tr key={cls} className={f1 < RECOMMENDED_PER_CLASS_F1 ? 'metric-weak' : undefined}>
+              <td>{cls}</td>
+              <td>{formatPercent(f1)}</td>
+              <td>{metrics.per_class_support[cls] ?? '—'}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </details>
   )
 }

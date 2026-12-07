@@ -237,6 +237,8 @@ export type QualityGateMetrics = {
   min_per_class_f1: number | null
   min_per_class_label: string | null
   per_class_f1: Record<string, number>
+  per_class_support: Record<string, number>
+  recognizer: string | null
   evaluated_classes: string[]
   sample_count: number | null
   dataset_id: string | null
