@@ -1,12 +1,15 @@
-"""Nhan snapshot dem theo khay tu pipeline AI."""
+"""Nhan snapshot dem theo khay tu pipeline AI, va anh chot ket qua cua tung khay."""
 import json
+import os
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi.responses import FileResponse
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api.batches import get_batch_or_404
 from app.api.deps import require_reader, require_recorder
+from app.config import get_settings
 from app.db import get_session
 from app.models import BatchStatus, TrayResult
 from app.schemas.tray_result import TrayResultIn, TrayResultRead
@@ -71,7 +74,116 @@ def replace_tray_result(
         session.add(result)
     else:
         result.counts_json = counts_json
-        result.image_path = payload.image_path
+        # Gui lai so luong khong kem anh thi giu anh da co (may gui so luong truoc, anh sau).
+        if payload.image_path is not None:
+            result.image_path = payload.image_path
     session.commit()
     session.refresh(result)
     return serialize(result)
+
+
+# Anh chot khay: may gui JPEG / PNG tho trong body. Chi nhan dung dinh dang da khai bao.
+TRAY_IMAGE_TYPES = {
+    'image/jpeg': ('.jpg', b'\xff\xd8\xff'),
+    'image/png': ('.png', b'\x89PNG\r\n\x1a\n'),
+}
+
+
+# Me dang chay, hoac da xong (gui bo sung anh bi loi). Me cho chay / tam dung / huy: khong.
+IMAGE_ALLOWED_STATUSES = {BatchStatus.RUNNING, BatchStatus.DONE}
+
+
+def image_url(batch_id: int, tray_number: int) -> str:
+    return f'/api/batches/{batch_id}/tray-results/{tray_number}/image'
+
+
+def _tray_result_or_404(batch_id: int, tray_number: int, session: Session) -> TrayResult:
+    result = session.scalar(
+        select(TrayResult).where(
+            TrayResult.batch_id == batch_id, TrayResult.tray_number == tray_number
+        )
+    )
+    if result is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, 'Khay nay chua co ket qua')
+    return result
+
+
+def _image_file(batch_id: int, tray_number: int):
+    """Tim file anh da luu (bat ky duoi nao trong TRAY_IMAGE_TYPES)."""
+    directory = get_settings().tray_images_dir / str(batch_id)
+    for extension, _ in TRAY_IMAGE_TYPES.values():
+        candidate = directory / f'tray{tray_number}{extension}'
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+@router.put(
+    '/{tray_number}/image', response_model=TrayResultRead, dependencies=[Depends(require_recorder)]
+)
+async def upload_tray_image(
+    batch_id: int,
+    tray_number: int,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict:
+    """May gui anh chot ket qua cua mot khay, ngay sau khi gui so luong khay do.
+
+    Body la file anh tho (Content-Type: image/jpeg hoac image/png). Gui lai thi
+    anh moi thay anh cu. Phai gui so luong truoc: khay chua co ket qua -> 404.
+
+    Nhan ca me da done: anh gui loi luc chay thi nut "Thu lai" gui bo sung sau khi
+    me tu ket thuc. Anh chi la bang chung cho so luong da ghi, khong doi ket qua.
+    Me da huy thi khong nhan.
+    """
+    if not 1 <= tray_number <= 3:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, 'So khay phai tu 1 den 3')
+    content_type = (request.headers.get('content-type') or '').split(';')[0].strip().lower()
+    specification = TRAY_IMAGE_TYPES.get(content_type)
+    if specification is None:
+        raise HTTPException(status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, 'Chi nhan anh JPG hoac PNG')
+    settings = get_settings()
+    declared = request.headers.get('content-length')
+    if declared and declared.isdigit() and int(declared) > settings.max_tray_image_bytes:
+        raise HTTPException(413, 'Anh qua lon')
+    content = await request.body()
+    if len(content) > settings.max_tray_image_bytes:
+        raise HTTPException(413, 'Anh qua lon')
+    extension, signature = specification
+    if not content.startswith(signature):
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT, 'Noi dung khong dung dinh dang anh da khai bao'
+        )
+
+    batch = get_batch_or_404(batch_id, session)
+    if BatchStatus(batch.status) not in IMAGE_ALLOWED_STATUSES:
+        raise HTTPException(status.HTTP_409_CONFLICT, 'Me dem khong nhan anh (chi me dang chay hoac da xong)')
+    result = _tray_result_or_404(batch_id, tray_number, session)
+
+    directory = settings.tray_images_dir / str(batch_id)
+    directory.mkdir(parents=True, exist_ok=True)
+    target = directory / f'tray{tray_number}{extension}'
+    temporary = target.with_suffix(target.suffix + '.tmp')
+    temporary.write_bytes(content)
+    os.replace(temporary, target)
+    # Doi tu JPG sang PNG (hoac nguoc lai) thi xoa file cu, tranh phuc vu nham anh cu.
+    for other_extension, _ in TRAY_IMAGE_TYPES.values():
+        if other_extension != extension:
+            (directory / f'tray{tray_number}{other_extension}').unlink(missing_ok=True)
+
+    result.image_path = image_url(batch_id, tray_number)
+    session.commit()
+    session.refresh(result)
+    return serialize(result)
+
+
+@router.get('/{tray_number}/image', dependencies=[Depends(require_reader)])
+def get_tray_image(
+    batch_id: int, tray_number: int, session: Session = Depends(get_session)
+) -> FileResponse:
+    get_batch_or_404(batch_id, session)
+    _tray_result_or_404(batch_id, tray_number, session)
+    path = _image_file(batch_id, tray_number)
+    if path is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, 'Khay nay chua co anh')
+    return FileResponse(path, headers={'Cache-Control': 'private, no-cache'})

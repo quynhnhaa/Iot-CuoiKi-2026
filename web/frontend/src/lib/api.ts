@@ -207,6 +207,9 @@ export type MachineTray = {
   counts: TrayCount[]
   web: MachineUpload
   web_msg: string
+  /** Gửi ảnh chốt khay (sau số lượng). Pi cũ không có trường này. */
+  image?: MachineUpload | null
+  image_msg?: string
 }
 
 export type MachineStatus = {
@@ -353,6 +356,14 @@ export const api = {
     }),
 
   getMachine: () => request<MachineStatus>('/machine'),
+  /** Nhờ máy đếm gửi lại ảnh chốt khay (ảnh gửi lỗi lúc chạy). */
+  retryTrayImage: (batchId: number, tray: number) =>
+    request<{ ok: boolean; message: string }>('/machine/retry-image', {
+      method: 'POST',
+      body: JSON.stringify({ batch_id: batchId, tray }),
+    }),
+  /** Tải file sau API có đăng nhập; path dạng '/api/...' như backend trả về. */
+  getProtectedFile: async (path: string) => (await requestFile(path.replace(/^\/api/, ''))).blob,
 
   listEvents: (batchId: number) => request<PillEvent[]>(`/batches/${batchId}/events`),
   listTrayResults: (batchId: number) => request<TrayResult[]>(`/batches/${batchId}/tray-results`),

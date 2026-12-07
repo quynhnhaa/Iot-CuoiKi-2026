@@ -131,3 +131,25 @@ def status() -> dict[str, Any]:
     if code != 200:
         return {'enabled': True, 'online': False, 'message': f'Máy đếm trả lỗi {code}'}
     return {'enabled': True, 'online': True, **{key: body.get(key) for key in STATUS_FIELDS}}
+
+
+# Gui lai anh: Pi doc anh trong results/ roi gui len web 1 lan (Pi cho toi 8 s), nen cho lau hon.
+RETRY_IMAGE_TIMEOUT = 15.0
+
+
+def retry_image(batch_id: int, tray: int) -> str:
+    """Nho Pi gui lai anh mot khay. Tra ve thong bao cua Pi; Pi khong gui duoc -> MachineError."""
+    if not is_enabled():
+        raise MachineError('Web chưa nối máy đếm (WEB_MACHINE_URL trống)', 409)
+    try:
+        code, body = _transport.post(
+            _url('/api/retry_image'), {'batch_id': batch_id, 'tray': tray}, RETRY_IMAGE_TIMEOUT
+        )
+    except httpx.HTTPError as error:
+        logger.warning('Khong goi duoc may dem (gui lai anh me %s khay %s): %s', batch_id, tray, error)
+        raise MachineError('Không kết nối được máy đếm. Kiểm tra máy đã bật và cùng mạng.', 503) from error
+    if code == 200 and body.get('ok'):
+        return body.get('message') or 'Đã gửi lại ảnh'
+    message = body.get('error') or f'Máy đếm trả lỗi {code}'
+    # 404: Pi khong con anh; con lai (502...): Pi gui len web van loi.
+    raise MachineError(message, 404 if code == 404 else 502)

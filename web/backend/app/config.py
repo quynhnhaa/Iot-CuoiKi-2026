@@ -66,6 +66,10 @@ class Settings(BaseSettings):
 
     # Anh mau cho lan train tiep theo. Can toi thieu hai goc chup cho mot mau.
     target_images_dir: Path = PROJECT_ROOT / 'data' / 'target-images'
+
+    # Anh chot ket qua tung khay may dem gui len (moi me mot thu muc). Khong commit.
+    tray_images_dir: Path = PROJECT_ROOT / 'data' / 'tray-images'
+    max_tray_image_bytes: int = 5 * 1024 * 1024
     min_target_images: int = 2
     max_target_image_bytes: int = 10 * 1024 * 1024
 

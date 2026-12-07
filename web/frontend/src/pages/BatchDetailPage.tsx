@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
+import { AuthImage } from '../components/AuthImage'
 import { MachinePanel } from '../components/MachinePanel'
+import { RetryImageButton } from '../components/RetryImageButton'
 import { Alert, Badge, BatchStatusBadge, Card, EmptyState, PageHeader, RouteBadge, Tile } from '../components/ui'
 import { api, type BatchDetail, type BatchStatus, type MachineStatus, type PillEvent, type Target, type TrayCount, type TrayResult } from '../lib/api'
 import { RoleGate } from '../lib/auth'
@@ -89,6 +91,9 @@ export function BatchDetailPage() {
     try { await action(); setError(null); await reload() } catch (err) { setError((err as Error).message) }
     void loadMachine()
   }
+  // Gửi lại ảnh xong: cập nhật trạng thái máy và tải lại kết quả khay (ảnh mới).
+  const afterImageRetry = () => { void loadMachine(); reload().catch((err: Error) => setError(err.message)) }
+
   // Máy đếm chưa tạm dừng giữa chu trình được: có nối máy thì bỏ nút Tạm dừng (backend cũng chặn).
   const actions = machine?.enabled ? STATUS_ACTIONS.filter((action) => action.status !== 'paused') : STATUS_ACTIONS
   if (!batch) return error ? <Alert variant="critical"><p>{error}</p></Alert> : <div className="empty"><span className="spinner" /></div>
@@ -117,7 +122,7 @@ export function BatchDetailPage() {
         <button key={action.status} className={`btn ${action.variant ?? ''}`} disabled={!ALLOWED_TRANSITIONS[batch.status].includes(action.status)} onClick={() => void run(() => api.setBatchStatus(id, action.status))}>{action.label}</button>
       ))}</div></RoleGate>
 
-      <MachinePanel batchId={batch.id} batchStatus={batch.status} status={machine} />
+      <MachinePanel batchId={batch.id} batchStatus={batch.status} status={machine} onRetried={afterImageRetry} />
 
       <Card title="Thông tin mẻ"><dl className="meta-grid">
         <div><dt>Mẫu chuẩn</dt><dd>{target ? `${target.code} — ${target.name}` : `#${batch.target_id}`}</dd></div>
@@ -147,19 +152,23 @@ export function BatchDetailPage() {
                 <span className="tray-status critical">Sai: <strong>{summary.wrong}</strong></span>
                 <span className="tray-status warning">Bể: <strong>{summary.broken}</strong></span>
               </div>
-              <p className="hint tray-count-labels">{countLabel(result.counts)}</p>
+              <p className="hint tray-count-labels">{result.counts.length ? countLabel(result.counts) : 'Khay trống: máy đã đếm, không có viên nào.'}</p>
             </> : <p className="hint">AI chưa gửi số lượng cho khay này.</p>}
           </article>
         })}</div>
       </Card>
 
-      <Card title="Ảnh theo khay" description="Mỗi mẻ có ba khay; ảnh gần nhất của từng khay được hiển thị tại đây.">
+      <Card title="Ảnh theo khay" description="Ảnh máy chụp lúc chốt kết quả từng khay, có khung model nhận ra từng viên.">
         <div className="tray-images">{TRAYS.map((tray) => {
           const trayResult = trayResults.find((result) => result.tray_number === tray)
           const trayEvent = visibleEvents.find((event) => event.tray_number === tray)
           return <article className="tray-image" key={tray}>
             <div className="tray-image-header"><h3>Khay {tray}</h3><span className="hint">{trayResult?.image_path || trayEvent?.image_path ? 'Đã nhận ảnh' : 'Chưa nhận ảnh'}</span></div>
-            {trayResult?.image_path || trayEvent?.image_path ? <img src={trayResult?.image_path ?? trayEvent?.image_path ?? ''} alt={`Ảnh soi của khay ${tray}`} /> : <div className="tray-image-empty">Chưa có ảnh cho khay này</div>}
+            {/* Khay đã có số lượng mà thiếu ảnh (gửi lỗi, kể cả sau khi Pi chạy lại): nhờ máy gửi lại. */}
+            {trayResult && !trayResult.image_path && machine?.enabled && (batch.status === 'running' || batch.status === 'done') && tray <= 2 && (
+              <RetryImageButton batchId={batch.id} tray={tray} label="Gửi lại ảnh từ máy" onDone={afterImageRetry} />
+            )}
+            {trayResult?.image_path || trayEvent?.image_path ? <AuthImage src={trayResult?.image_path ?? trayEvent?.image_path ?? ''} version={trayResult?.updated_at} alt={`Ảnh chốt kết quả khay ${tray}`} /> : <div className="tray-image-empty">Chưa có ảnh cho khay này</div>}
           </article>
         })}</div>
       </Card>

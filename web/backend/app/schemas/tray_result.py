@@ -13,7 +13,8 @@ class TrayCount(BaseModel):
 class TrayResultIn(BaseModel):
     """Snapshot day du cua mot khay; gui lai se thay the snapshot cu."""
 
-    counts: list[TrayCount] = Field(min_length=1, max_length=100)
+    # Rong = may da dem va khay khong co vien nao (khac voi chua gui ket qua).
+    counts: list[TrayCount] = Field(max_length=100)
     image_path: str | None = Field(default=None, max_length=512)
 
 

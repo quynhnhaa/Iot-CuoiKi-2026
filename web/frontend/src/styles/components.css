@@ -1279,3 +1279,20 @@ tfoot td {
   }
   .machine-trays { grid-template-columns: 1fr; }
 }
+
+.machine-tray-image.error { color: var(--critical-ink); }
+
+/* Nút "Thử lại" gửi ảnh khay */
+.retry-image {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.retry-image-error {
+  font-size: var(--text-sm);
+  color: var(--critical-ink);
+}
+
+.tray-image .retry-image { margin-bottom: var(--space-3); }
