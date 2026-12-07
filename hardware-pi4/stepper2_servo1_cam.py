@@ -1091,13 +1091,30 @@ def send_result(tray, res, jpg=None, batch_id=None):
     return name
 
 
-def _note_web_status(name, status):
-    """Ghi trạng thái gửi web vào file dự phòng results/<name>.json."""
+def find_result(batch_id, tray):
+    """Tìm bản dự phòng mới nhất của (mẻ, khay) trong results/. Trả về tên file (không đuôi) hoặc None."""
+    try:
+        names = sorted((f[:-5] for f in os.listdir(RESULT_DIR)
+                        if f.startswith(f"tray{tray}_") and f.endswith(".json")), reverse=True)
+    except FileNotFoundError:
+        return None
+    for name in names:
+        try:
+            with open(os.path.join(RESULT_DIR, name + ".json"), encoding="utf-8") as f:
+                if json.load(f).get("batch_id") == batch_id:
+                    return name
+        except (OSError, ValueError):
+            continue
+    return None
+
+
+def _note_web_status(name, status, key="web"):
+    """Ghi trạng thái gửi web vào file dự phòng results/<name>.json (key "web": số lượng, "image": ảnh)."""
     path = os.path.join(RESULT_DIR, name + ".json")
     try:
         with open(path) as f:
             d = json.load(f)
-        d["web"] = status
+        d[key] = status
         with open(path, "w") as f:
             json.dump(d, f, ensure_ascii=False, indent=2)
     except (OSError, ValueError):
@@ -1127,15 +1144,22 @@ class WebClient:
     def configured(self):
         return bool(self.base_url and self.api_key)
 
-    def _request(self, method, path, body=None, key=True):
-        """Trả về (mã HTTP, dữ liệu JSON hoặc chuỗi). Mã 0 = không kết nối được."""
+    def _request(self, method, path, body=None, key=True, raw=None, content_type=None):
+        """Trả về (mã HTTP, dữ liệu JSON hoặc chuỗi). Mã 0 = không kết nối được.
+
+        body: gửi JSON. raw + content_type: gửi bytes thô (vd ảnh JPEG).
+        """
         import urllib.error
         import urllib.request
-        data = json.dumps(body).encode() if body is not None else None
+        if raw is not None:
+            data, ctype = raw, content_type
+        else:
+            data = json.dumps(body).encode() if body is not None else None
+            ctype = "application/json"
         req = urllib.request.Request(self.base_url + path, data=data, method=method)
         req.add_header("Accept", "application/json")
         if data is not None:
-            req.add_header("Content-Type", "application/json")
+            req.add_header("Content-Type", ctype)
         if key and self.api_key:
             req.add_header("X-API-Key", self.api_key)
         try:
@@ -1194,6 +1218,37 @@ class WebClient:
             if attempt < len(self.RETRY_DELAYS):
                 print(f"[Web] Khay {tray}: {last} -> thử lại sau {self.RETRY_DELAYS[attempt]}s")
                 time.sleep(self.RETRY_DELAYS[attempt])
+        return False, last
+
+    def put_tray_image(self, batch_id, tray, jpg, retry=True):
+        """Gửi ảnh chốt kết quả 1 khay (JPEG). Phải gửi số lượng khay đó trước. Trả về (ok, thông báo).
+
+        retry=False: gửi đúng 1 lần (nút "Thử lại" trên web đang chờ trả lời, không được để lâu).
+        """
+        if not self.configured():
+            return False, "chưa cấu hình WEB_SERVER_URL / WEB_API_KEY trong .env"
+        if not jpg:
+            return False, "không có ảnh"
+        path = f"/api/batches/{int(batch_id)}/tray-results/{int(tray)}/image"
+        delays = self.RETRY_DELAYS if retry else ()
+        last = ""
+        for attempt in range(len(delays) + 1):
+            code, data = self._request("PUT", path, raw=bytes(jpg), content_type="image/jpeg")
+            if code == 200:
+                return True, f"đã gửi ảnh ({len(jpg) // 1024} KB)"
+            if code == 401:
+                return False, "sai API key (WEB_API_KEY)"
+            if code == 404:
+                return False, f"web chưa có kết quả khay {tray} của mẻ {batch_id}"
+            if code == 409:
+                return False, f"web không nhận ảnh cho mẻ {batch_id} (mẻ đã huỷ?)"
+            if code == 413:
+                return False, f"ảnh quá lớn ({len(jpg) // 1024} KB)"
+            if 400 <= code < 500:
+                return False, f"web từ chối ảnh (HTTP {code}): {self._detail(data)}"
+            last = f"không kết nối được server ({data})" if code == 0 else f"lỗi server HTTP {code}"
+            if attempt < len(delays):
+                time.sleep(delays[attempt])
         return False, last
 
     def finish_batch(self, batch_id):
@@ -1380,30 +1435,40 @@ class AutoCycle:
         """Lưu bản dự phòng, rồi gửi lên web ở luồng nền (chu trình chạy tiếp, không chờ mạng)."""
         self._set_step(f"Khay {tray}: chốt kết quả ({res['count']} viên)")
         batch_id = self.batch_id
-        name = send_result(tray, res, self.pill.jpg, batch_id)
+        jpg = self.pill.jpg                   # ảnh chốt khay này (giữ lại: lần predict sau sẽ thay pill.jpg)
+        name = send_result(tray, res, jpg, batch_id)
         counts = tray_counts(res)
         defects = sum(c["count"] for c in counts if c["label"] == "broken")
         item = {"tray": tray, "count": res["count"], "defective": defects,
                 "classes": res.get("class_counts") or {}, "counts": counts, "file": name,
-                "web": "pending", "web_msg": ""}
+                "web": "pending", "web_msg": "", "image": "pending", "image_msg": ""}
         self.results.append(item)
         if batch_id is None:
-            item.update(web="skip", web_msg="chạy thử - không gửi web (chỉ lưu results/)")
-        elif not counts:
-            item.update(web="skip", web_msg="khay trống - web không nhận kết quả rỗng")
+            item.update(web="skip", web_msg="chạy thử - không gửi web (chỉ lưu results/)",
+                        image="skip", image_msg="")
         else:
             item["web_msg"] = f"đang gửi lên mẻ {batch_id}..."
-            t = threading.Thread(target=self._upload, args=(item, batch_id, tray, counts), daemon=True)
+            t = threading.Thread(target=self._upload, args=(item, batch_id, tray, counts, jpg), daemon=True)
             self._uploads.append(t)
             t.start()
             return
         _note_web_status(name, item["web_msg"])
 
-    def _upload(self, item, batch_id, tray, counts):
+    def _upload(self, item, batch_id, tray, counts, jpg):
+        """Gửi khay vừa chốt: số lượng trước, ảnh ngay sau (khay nào xong gửi khay đó)."""
         ok, msg = self.web.put_tray(batch_id, tray, counts)
         item.update(web="ok" if ok else "error", web_msg=msg)
         print(f"[Web] Mẻ {batch_id} khay {tray}: {msg}")
+        if not ok:
+            item.update(image="skip", image_msg="không gửi ảnh vì số lượng chưa lên web")
+        elif not jpg:
+            item.update(image="skip", image_msg="không có ảnh")
+        else:
+            img_ok, img_msg = self.web.put_tray_image(batch_id, tray, jpg)
+            item.update(image="ok" if img_ok else "error", image_msg=img_msg)
+            print(f"[Web] Mẻ {batch_id} khay {tray} ảnh: {img_msg}")
         _note_web_status(item["file"], msg)
+        _note_web_status(item["file"], item["image_msg"] or item["image"], key="image")
 
     # ---------- chu trình ----------
     def _run(self):
@@ -1692,7 +1757,8 @@ def _api_status():
             "progress": {"shake_s": a["shake_s"], "tmin": a["tmin"], "still_s": a["still_s"],
                          "need_still": a["need_still"], "temp_count": a["temp_count"]},
             "results": [{"tray": r["tray"], "count": r["count"], "defective": r["defective"],
-                         "counts": r["counts"], "web": r["web"], "web_msg": r["web_msg"]}
+                         "counts": r["counts"], "web": r["web"], "web_msg": r["web_msg"],
+                         "image": r.get("image"), "image_msg": r.get("image_msg", "")}
                         for r in a["results"]],
             "server": web.state()}
 
@@ -1733,6 +1799,32 @@ def api_stop():
 @app.route("/api/status")
 def api_status():
     return jsonify(_api_status())
+
+
+@app.route("/api/retry_image", methods=["POST"])
+def api_retry_image():
+    """Web bấm "Thử lại" ảnh khay -> lấy ảnh trong results/ gửi lại lên web (1 lần, trả lời ngay)."""
+    d = request.get_json(silent=True) or {}
+    bid = _batch_id(d)
+    tray = d.get("tray")
+    if bid is None or tray not in (1, 2):
+        return jsonify(ok=False, error="Thiếu hoặc sai batch_id / tray (1 hoặc 2)"), 400
+    name = find_result(bid, tray)
+    jpg_path = os.path.join(RESULT_DIR, name + ".jpg") if name else None
+    if not jpg_path or not os.path.isfile(jpg_path):
+        return jsonify(ok=False, error=f"Pi không còn ảnh khay {tray} của mẻ {bid}"), 404
+    with open(jpg_path, "rb") as f:
+        jpg = f.read()
+    ok, msg = web.put_tray_image(bid, tray, jpg, retry=False)
+    print(f"[API] Web yêu cầu gửi lại ảnh mẻ {bid} khay {tray}: {msg}")
+    if auto.batch_id == bid:                 # cập nhật trạng thái đang hiện trên web
+        for item in auto.results:
+            if item["tray"] == tray:
+                item.update(image="ok" if ok else "error", image_msg=msg)
+    _note_web_status(name, f"gửi lại: {msg}", key="image")
+    if not ok:
+        return jsonify(ok=False, error=msg), 502
+    return jsonify(ok=True, message=msg)
 
 
 @app.route("/auto/config", methods=["POST"])
