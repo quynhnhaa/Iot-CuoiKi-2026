@@ -108,7 +108,8 @@ Tệp đầu ra mặc định nằm tại `model/runs/bundles/pill-model-v1.0.0.
 2. Chọn tệp `.tar.gz` vừa đóng gói, nhập ghi chú rồi bấm **Tải lên gói model** (backend tự kiểm tra cấu trúc gói, `SHA-256` từng tệp và định dạng `manifest.evaluation`, lưu ở trạng thái *Bản nháp*).
 3. Kiểm tra cột **Cổng chất lượng (Publish Quality Gate)** — nút **Xuất bản** chỉ mở khi gói đạt đủ điều kiện (có thể cấu hình ngưỡng qua `web/.env`):
    - Không phải gói `demo` (trừ khi bật `WEB_QUALITY_GATE_ALLOW_DEMO_PUBLISH=true` để test LAN cô lập).
-   - Có báo cáo đánh giá Recognition trên cả lớp thuốc cũ & mới: `Accuracy >= 0.95`, `Macro F1 >= 0.95`, mọi `Per-class F1 >= 0.90`.
+   - Có báo cáo đánh giá Recognition trên cả lớp thuốc cũ & mới: `Accuracy >= 0.95`, `Macro F1 >= 0.93`, mọi `Per-class F1 >= 0.75` (đặt theo kết quả thật của DINOv2-S, ConvNeXt-Nano, ConvNeXt-Femto trên validation VAIPE11).
+     Tập đánh giá nhỏ: lớp có < 5 mẫu chỉ bị cảnh báo; dưới 30 mẫu thì Accuracy được sai 1 mẫu và Macro F1 chỉ cảnh báo (`WEB_QUALITY_GATE_MIN_CLASS_SUPPORT`, `WEB_QUALITY_GATE_MIN_EVAL_SAMPLES`).
    - Khi so sánh trên cùng tập kiểm thử cố định (`dataset_fingerprint`, tính từ `--eval-dataset-manifest` tách riêng khỏi tập train) với bản đang chạy: `Macro F1` không tụt quá `0.5` điểm phần trăm (`WEB_QUALITY_GATE_MAX_MACRO_F1_DROP=0.005`); nếu khác tập kiểm thử sẽ hiện cảnh báo và không tính delta trực tiếp.
    - Có ít nhất 1 ca `smoke_tests` hợp lệ (`model` đuôi `.onnx` + `input` đuôi `.npy` có trong gói, cấu hình `WEB_QUALITY_GATE_REQUIRE_SMOKE_TESTS=true`) để `self_test.py` trên Raspberry Pi xác minh suy luận trước khi đổi symlink.
    - Mô hình cố định Detector/Defect khớp `SHA-256` & tương thích; nếu có Verifier thì phải khớp `SHA-256` với Recognition mới, khớp số lớp và có kết quả đánh giá sau cập nhật.

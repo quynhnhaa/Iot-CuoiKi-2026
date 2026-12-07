@@ -357,6 +357,7 @@ def runtime_inputs(row: dict, spec: dict, mean: np.ndarray, std: np.ndarray) -> 
 def metrics_for(labels: list[int], preds: list[int], classes: list[str]) -> dict:
     result = b.classification_metrics(labels, preds, classes)
     result['per_class_f1'] = {name: float(stats['f1']) for name, stats in result['per_class'].items()}
+    result['per_class_support'] = {name: int(stats['support']) for name, stats in result['per_class'].items()}
     return result
 
 
@@ -602,6 +603,7 @@ def main(argv: list[str] | None = None) -> int:
             accuracy=metrics['accuracy'],
             macro_f1=metrics['macro_f1'],
             per_class_f1=metrics['per_class_f1'],
+            per_class_support=metrics['per_class_support'],
             confusion_matrix=metrics['confusion_matrix'],
             model_file=rec_weights,
             model_sha256=rec_sha,
