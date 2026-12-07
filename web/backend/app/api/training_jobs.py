@@ -18,7 +18,13 @@ from sqlalchemy.orm import Session
 from starlette.background import BackgroundTask
 
 from app.api.deps import require_admin, require_trainer
-from app.api.model_releases import VERSION_RE, _safe_manifest_notes, stream_and_verify_bundle
+from app.api.model_releases import (
+    VERSION_RE,
+    _get_published_release,
+    _safe_manifest_notes,
+    _to_release_read,
+    stream_and_verify_bundle,
+)
 from app.config import get_settings
 from app.db import get_session
 from app.models import (
@@ -38,8 +44,10 @@ from app.schemas.training_job import (
     TrainingJobCreate,
     TrainingJobFail,
     TrainingJobRead,
+    TrainingJobReleaseSummary,
     TrainingJobStatusRead,
 )
+from app.services.quality_gate import ACADEMIC_SCOPE_WARNING
 
 router = APIRouter(prefix='/training-jobs', tags=['training-jobs'])
 LIST_LOG_PREVIEW_CHARS = 240
@@ -56,7 +64,37 @@ def _job_recognizer(job: TrainingJob) -> TrainingRecognizer:
     return TrainingRecognizer(job.recognizer or DEFAULT_TRAINING_RECOGNIZER.value)
 
 
-def _to_job_read(job: TrainingJob, *, truncate_log: bool = False) -> TrainingJobRead:
+def _release_summaries(session: Session, jobs: list[TrainingJob]) -> dict[int, TrainingJobReleaseSummary]:
+    ids = {job.release_id for job in jobs if job.release_id}
+    if not ids:
+        return {}
+    published = _get_published_release(session)
+    summaries: dict[int, TrainingJobReleaseSummary] = {}
+    for release in session.scalars(select(ModelRelease).where(ModelRelease.id.in_(ids))).all():
+        read = _to_release_read(release, published_release=published)
+        gate, m = read.quality_gate, read.quality_gate.metrics
+        summaries[release.id] = TrainingJobReleaseSummary(
+            id=release.id,
+            version=release.version,
+            status=read.status.value,
+            gate_status=gate.status,
+            publishable=gate.publishable,
+            warning_count=sum(1 for item in gate.warnings if item != ACADEMIC_SCOPE_WARNING),
+            accuracy=m.accuracy,
+            macro_f1=m.macro_f1,
+            min_per_class_f1=m.min_per_class_f1,
+            min_per_class_label=m.min_per_class_label,
+            sample_count=m.sample_count,
+        )
+    return summaries
+
+
+def _to_job_read(
+    job: TrainingJob,
+    *,
+    truncate_log: bool = False,
+    release: TrainingJobReleaseSummary | None = None,
+) -> TrainingJobRead:
     created = _as_utc(job.created_at)
     assert created is not None
     log_val = job.log
@@ -71,6 +109,7 @@ def _to_job_read(job: TrainingJob, *, truncate_log: bool = False) -> TrainingJob
         note=job.note,
         recognizer=_job_recognizer(job),
         release_id=job.release_id,
+        release=release,
         log=log_val,
         log_truncated=is_truncated,
         created_at=created,
@@ -122,7 +161,8 @@ def list_training_jobs(
     if before_id is not None:
         stmt = stmt.where(TrainingJob.id < before_id)
     rows = session.scalars(stmt.order_by(TrainingJob.id.desc()).limit(limit)).all()
-    return [_to_job_read(row, truncate_log=True) for row in rows]
+    summaries = _release_summaries(session, list(rows))
+    return [_to_job_read(row, truncate_log=True, release=summaries.get(row.release_id or 0)) for row in rows]
 
 
 @router.get('/{job_id}', response_model=TrainingJobRead, dependencies=[Depends(require_admin)])
@@ -134,7 +174,8 @@ def get_training_job(
     job = session.get(TrainingJob, job_id)
     if job is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, 'Không tìm thấy yêu cầu train')
-    return _to_job_read(job, truncate_log=False)
+    summaries = _release_summaries(session, [job])
+    return _to_job_read(job, truncate_log=False, release=summaries.get(job.release_id or 0))
 
 
 @router.post('', response_model=TrainingJobRead, status_code=status.HTTP_201_CREATED)

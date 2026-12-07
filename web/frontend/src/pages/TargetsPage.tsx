@@ -8,11 +8,13 @@ import {
   trainingRecognizerLabel,
   type Target,
   type TrainingJob,
+  type TrainingJobRelease,
   type TrainingJobStatus,
   type TrainingRecognizer,
 } from '../lib/api'
 import { RoleGate, useAuth } from '../lib/auth'
 import { formatUtcTime, parseUtcDate } from '../lib/date'
+import { formatPercent } from '../lib/format'
 
 const EMPTY_FORM = { code: '', name: '', recognition_label: '', note: '' }
 
@@ -376,6 +378,7 @@ export function TargetsPage() {
                     <th>Phiên bản</th>
                     <th>Model</th>
                     <th>Trạng thái</th>
+                    <th>Kết quả</th>
                     <th>Ghi chú / Nhật ký</th>
                     <th>Tạo lúc</th>
                     <th>Xong lúc</th>
@@ -394,6 +397,9 @@ export function TargetsPage() {
                           <Badge status={isStaleRunning(job) ? 'serious' : look.status}>
                             {isStaleRunning(job) ? 'Mất tín hiệu GPU' : look.label}
                           </Badge>
+                        </td>
+                        <td className="nums">
+                          <JobResult release={job.release} />
                         </td>
                         <td className="cell-reason">
                           {expandedLogs[job.id] ?? job.log ?? job.note ?? '—'}
@@ -415,7 +421,7 @@ export function TargetsPage() {
                         <td>
                           <div className="row-actions">
                             {job.status === 'done' && job.release_id && (
-                              <Link className="btn secondary sm" to="/model-releases">
+                              <Link className="btn secondary sm" to={`/model-releases?release=${job.release_id}`}>
                                 Xem &amp; Xuất bản
                               </Link>
                             )}
@@ -451,5 +457,34 @@ export function TargetsPage() {
         </section>
       </RoleGate>
     </div>
+  )
+}
+
+function gateLook(release: TrainingJobRelease): { status: Status; label: string } {
+  if (release.gate_status === 'demo') return { status: 'warning', label: 'Bản Demo' }
+  if (!release.publishable) return { status: 'critical', label: 'Bị chặn' }
+  if (release.warning_count > 0) return { status: 'warning', label: `Cảnh báo (${release.warning_count})` }
+  return { status: 'good', label: 'Đạt' }
+}
+
+function JobResult({ release }: { release: TrainingJobRelease | null }) {
+  if (!release) return <span className="muted">—</span>
+  const look = gateLook(release)
+  return (
+    <>
+      <Badge status={look.status}>{look.label}</Badge>
+      {release.accuracy !== null && (
+        <div>
+          Acc <strong>{formatPercent(release.accuracy)}</strong> · F1 <strong>{formatPercent(release.macro_f1)}</strong>
+        </div>
+      )}
+      {release.min_per_class_f1 !== null && (
+        <div className="muted">
+          Lớp yếu nhất: {release.min_per_class_label} ({formatPercent(release.min_per_class_f1)})
+        </div>
+      )}
+      {release.sample_count !== null && <div className="muted">{release.sample_count} mẫu đánh giá</div>}
+      {release.status === 'published' && <div className="hint">Đang chạy trên Pi</div>}
+    </>
   )
 }

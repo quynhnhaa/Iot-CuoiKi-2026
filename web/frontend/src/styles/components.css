@@ -1132,3 +1132,7 @@ tfoot td {
   padding: var(--space-3) var(--space-4);
   border-top: 1px solid var(--hairline);
 }
+
+.row-focus td {
+  background: var(--accent-wash);
+}

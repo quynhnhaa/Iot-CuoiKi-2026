@@ -321,6 +321,20 @@ export function trainingRecognizerLabel(value: TrainingRecognizer): string {
   return TRAINING_RECOGNIZERS.find((item) => item.value === value)?.label ?? value
 }
 
+export type TrainingJobRelease = {
+  id: number
+  version: string
+  status: ReleaseStatus
+  gate_status: QualityGateStatus
+  publishable: boolean
+  warning_count: number
+  accuracy: number | null
+  macro_f1: number | null
+  min_per_class_f1: number | null
+  min_per_class_label: string | null
+  sample_count: number | null
+}
+
 export type TrainingJob = {
   id: number
   target_version: string
@@ -328,6 +342,7 @@ export type TrainingJob = {
   note: string | null
   recognizer: TrainingRecognizer
   release_id: number | null
+  release: TrainingJobRelease | null
   log: string | null
   log_truncated: boolean
   created_at: string

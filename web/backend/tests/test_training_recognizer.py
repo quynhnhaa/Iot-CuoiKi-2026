@@ -226,3 +226,46 @@ def test_worker_passes_selected_recognizer_to_train_command_and_rejects_unsafe_n
     worker.process_one_job(client=stub, work_root=tmp_path / 'jobs', demo=False, train_cmd=command)
     assert not seen.exists()
     assert 'Model nhan dien khong hop le' in stub.failed_log
+
+
+def test_job_list_shows_release_metrics_and_gate_summary(client, session_factory):
+    """Bang lich su train hien luon Acc/F1/trang thai Gate cua goi ma job tao ra."""
+    from app.models import ModelRelease, TrainingJob
+
+    admin_hdrs = auth_headers(client, 'rec-admin-sum', 'admin')
+    manifest = {
+        'version': '4.0.0',
+        'bundle_kind': 'production',
+        'evaluation': {
+            'sample_count': 10,
+            'recognition': {
+                'accuracy': 0.9,
+                'macro_f1': 0.87,
+                'per_class_f1': {'a': 0.94, 'b': 0.67},
+                'per_class_support': {'a': 8, 'b': 2},
+            },
+        },
+    }
+    testing_session, _ = session_factory
+    with testing_session() as session:
+        release = ModelRelease(
+            version='4.0.0', filename='b.tar.gz', stored_name='b-4.tar.gz', sha256='0' * 64,
+            size_bytes=1, manifest_json=json.dumps(manifest),
+        )
+        session.add(release)
+        session.flush()
+        session.add(TrainingJob(target_version='4.0.0', status='done', release_id=release.id))
+        session.add(TrainingJob(target_version='4.0.1', status='pending'))
+        session.commit()
+        release_id = release.id
+
+    jobs = {job['target_version']: job for job in client.get('/api/training-jobs', headers=admin_hdrs).json()}
+    assert jobs['4.0.1']['release'] is None
+    summary = jobs['4.0.0']['release']
+    assert summary['id'] == release_id and summary['version'] == '4.0.0'
+    assert (summary['accuracy'], summary['macro_f1'], summary['sample_count']) == (0.9, 0.87, 10)
+    assert (summary['min_per_class_label'], summary['min_per_class_f1']) == ('b', 0.67)
+    assert summary['gate_status'] in ('passed', 'failed')
+    assert isinstance(summary['warning_count'], int)
+    detail = client.get(f'/api/training-jobs/{jobs["4.0.0"]["id"]}', headers=admin_hdrs).json()
+    assert detail['release']['id'] == release_id

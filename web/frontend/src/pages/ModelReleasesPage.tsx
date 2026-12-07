@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 
 import { Alert, Badge, Card, EmptyState, Field, PageHeader, type Status } from '../components/ui'
 import {
@@ -15,6 +15,7 @@ import {
 } from '../lib/api'
 import { useAuth } from '../lib/auth'
 import { formatUtcTime } from '../lib/date'
+import { formatPercent } from '../lib/format'
 
 const RELEASE_BADGE: Record<ReleaseStatus, { status: Status; label: string }> = {
   draft: { status: 'neutral', label: 'Bản nháp (chờ xuất bản)' },
@@ -35,10 +36,6 @@ const VERIFIER_LABEL: Record<string, string> = {
   incompatible: 'Verifier: Không tương thích',
 }
 
-function formatPercent(value: number | null): string {
-  if (value === null || value === undefined) return '—'
-  return `${(value * 100).toFixed(2)}%`
-}
 
 function formatDelta(value: number | null): string {
   if (value === null || value === undefined) return ''
@@ -78,6 +75,9 @@ export function ModelReleasesPage() {
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
+  // Mo tu bang lich su train: /model-releases?release=<id> -> cuon toi va to sang dung ban do.
+  const [searchParams] = useSearchParams()
+  const focusId = Number(searchParams.get('release')) || null
 
   async function reload() {
     const [relList, devList] = await Promise.all([
@@ -119,6 +119,11 @@ export function ModelReleasesPage() {
       .catch((err: Error) => setError(err.message))
       .finally(() => setLoading(false))
   }, [isAdmin])
+
+  useEffect(() => {
+    if (focusId === null || loading) return
+    document.getElementById(`release-${focusId}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+  }, [focusId, loading])
 
   async function upload() {
     if (!file) return
@@ -237,7 +242,11 @@ export function ModelReleasesPage() {
                     (item) => !item.startsWith('Xuất bản OTA chỉ phục vụ thử nghiệm đồ án'),
                   )
                   return (
-                    <tr key={rel.id}>
+                    <tr
+                      key={rel.id}
+                      id={`release-${rel.id}`}
+                      className={rel.id === focusId ? 'row-focus' : undefined}
+                    >
                       <td className="cell-strong">v{rel.version}</td>
                       <td>
                         <Badge status={look.status}>{look.label}</Badge>
@@ -275,7 +284,7 @@ export function ModelReleasesPage() {
                               {m.fixed_components_compatible !== null &&
                                 ` · Detector/Defect: ${m.fixed_components_compatible ? 'Khớp' : 'Lỗi'}`}
                             </div>
-                            <MetricDetails metrics={m} />
+                            <MetricDetails metrics={m} defaultOpen={rel.id === focusId} />
                             {gate.comparison_comparable === false && (
                               <div className="hint">Khác tập kiểm thử — không tính delta</div>
                             )}
@@ -451,11 +460,11 @@ export function ModelReleasesPage() {
 // Muc khuyen nghi cua Quality Gate (web/backend/app/config.py: quality_gate_recommended_per_class_f1).
 const RECOMMENDED_PER_CLASS_F1 = 0.75
 
-function MetricDetails({ metrics }: { metrics: QualityGateMetrics }) {
+function MetricDetails({ metrics, defaultOpen }: { metrics: QualityGateMetrics; defaultOpen: boolean }) {
   const rows = Object.entries(metrics.per_class_f1).sort((a, b) => a[1] - b[1])
   if (rows.length === 0) return null
   return (
-    <details className="metric-details">
+    <details className="metric-details" open={defaultOpen}>
       <summary>
         Chi tiết
         {metrics.recognizer ? ` · ${trainingRecognizerLabel(metrics.recognizer as TrainingRecognizer)}` : ''}
