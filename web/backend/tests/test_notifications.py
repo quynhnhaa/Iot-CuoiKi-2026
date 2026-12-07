@@ -298,6 +298,7 @@ class FakePi:
             200, {'ok': True, 'sections': SECTIONS, 'restart_required': False, 'running': False},
         )
         self.down = False
+        self.preview_reply: tuple[int, bytes, str] = (200, b'\xff\xd8\xffanh', 'image/jpeg')
 
     def get(self, url, timeout):  # noqa: ARG002
         self.calls.append(('GET', url, None))
@@ -313,6 +314,12 @@ class FakePi:
 
     def post(self, url, payload, timeout):  # noqa: ARG002
         return 200, {'ok': True}
+
+    def get_bytes(self, url, timeout):  # noqa: ARG002
+        self.calls.append(('GET', url, None))
+        if self.down:
+            raise httpx.ConnectError('Pi tat')
+        return self.preview_reply
 
 
 @pytest.fixture
@@ -381,7 +388,7 @@ def test_pi_rejecting_values_returns_field_errors_and_no_notification(client, pi
 
 def test_machine_config_errors_map_to_clear_statuses(client, pi):
     admin = auth_headers(client, 'quan-tri', Role.ADMIN)
-    assert client.put('/api/machine/config/camera', headers=admin, json={'values': {}}).status_code == 404
+    assert client.put('/api/machine/config/khong-co', headers=admin, json={'values': {}}).status_code == 404
 
     pi.put_reply = (409, {'ok': False, 'error': 'Chu trình đang chạy'})
     assert client.put(
@@ -397,3 +404,51 @@ def test_machine_config_errors_map_to_clear_statuses(client, pi):
     assert client.put(
         '/api/machine/config/process', headers=admin, json={'values': {'tmin': 30}}
     ).status_code == 503
+
+
+# --- Nhom Camera ---------------------------------------------------------------
+
+
+def test_camera_section_is_forwarded_and_notifies(client, pi):
+    admin = auth_headers(client, 'quan-tri', Role.ADMIN)
+    other = auth_headers(client, 'quan-tri-khac', Role.ADMIN)
+    response = client.put('/api/machine/config/camera', headers=admin, json={'values': {'ev': -1.0, 'mode': '4:3'}})
+    assert response.status_code == 200
+    assert pi.calls[-1] == ('PUT', f'{PI}/api/config/camera', {'values': {'ev': -1.0, 'mode': '4:3'}})
+    item = _inbox(client, other)['items'][0]
+    assert 'camera' in item['message']
+
+
+def test_camera_preview_proxies_jpeg_for_admin_and_operator(client, pi):
+    admin = auth_headers(client, 'quan-tri', Role.ADMIN)
+    operator = auth_headers(client, 'van-hanh', Role.OPERATOR)
+    viewer = auth_headers(client, 'chi-xem', Role.VIEWER)
+    response = client.get('/api/machine/camera-preview', headers=admin)
+    assert response.status_code == 200
+    assert response.headers['content-type'] == 'image/jpeg'
+    assert response.content == b'\xff\xd8\xffanh'
+    assert pi.calls[-1] == ('GET', f'{PI}/api/camera/preview.jpg', None)
+    assert client.get('/api/machine/camera-preview', headers=operator).status_code == 200
+    assert client.get('/api/machine/camera-preview', headers=viewer).status_code == 403
+
+
+def test_camera_preview_overlay_asks_pi_to_draw_predict(client, pi):
+    operator = auth_headers(client, 'van-hanh', Role.OPERATOR)
+    response = client.get('/api/machine/camera-preview?overlay=true', headers=operator)
+    assert response.status_code == 200
+    assert pi.calls[-1] == ('GET', f'{PI}/api/camera/preview.jpg?overlay=1', None)
+
+
+def test_camera_preview_errors(client, pi):
+    admin = auth_headers(client, 'quan-tri', Role.ADMIN)
+    pi.preview_reply = (503, b'{}', 'application/json')
+    assert client.get('/api/machine/camera-preview', headers=admin).status_code == 503
+    pi.preview_reply = (404, b'', 'text/html')
+    assert client.get('/api/machine/camera-preview', headers=admin).status_code == 502
+    pi.down = True
+    assert client.get('/api/machine/camera-preview', headers=admin).status_code == 503
+
+
+def test_camera_preview_without_machine(client):
+    admin = auth_headers(client, 'quan-tri', Role.ADMIN)
+    assert client.get('/api/machine/camera-preview', headers=admin).status_code == 409

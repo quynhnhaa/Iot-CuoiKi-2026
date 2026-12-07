@@ -73,10 +73,11 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
  * `Authorization`, mà thẻ `<a>` thì không gắn header nào. Nên phải fetch lấy
  * blob rồi mới dựng link tạm.
  */
-async function requestFile(path: string): Promise<{ blob: Blob; filename: string }> {
+async function requestFile(path: string, signal?: AbortSignal): Promise<{ blob: Blob; filename: string }> {
   const bearer = tokenStore.read()
   const response = await fetch(`${BASE}${path}`, {
     headers: bearer ? { Authorization: `Bearer ${bearer}` } : {},
+    signal,
   })
 
   if (response.status === 401) {
@@ -253,13 +254,15 @@ export type MachineStatus = {
 
 /** 4 chân GPIO (IN1–IN4) cho từng động cơ bước. */
 export type StepperPins = Record<string, number[]>
-export type MachineConfigValue = number | boolean | null | StepperPins
+export type MachineConfigValue = number | boolean | string | null | StepperPins
 
 /** Mô tả một ô nhập. Do Pi gửi lên: nhãn và giới hạn chỉ có một bản, nằm trên máy. */
 export type MachineConfigField = {
   key: string
   label: string
-  kind: 'int' | 'float' | 'bool' | 'pins'
+  /** choice = chọn một trong `options` (vd khung hình camera 16:9 / 4:3 / 1:1). */
+  kind: 'int' | 'float' | 'bool' | 'pins' | 'choice'
+  options?: { value: string | number; label: string }[] | null
   min: number | null
   max: number | null
   step: number | null
@@ -270,7 +273,7 @@ export type MachineConfigField = {
 }
 
 export type MachineConfigSection = {
-  name: 'hardware' | 'process'
+  name: 'hardware' | 'process' | 'camera'
   title: string
   /** restart = lưu xong phải chạy lại chương trình trên Pi; live = có hiệu lực ngay. */
   apply: 'restart' | 'live'
@@ -556,7 +559,8 @@ export const api = {
       body: JSON.stringify({ batch_id: batchId, tray }),
     }),
   /** Tải file sau API có đăng nhập; path dạng '/api/...' như backend trả về. */
-  getProtectedFile: async (path: string) => (await requestFile(path.replace(/^\/api/, ''))).blob,
+  getProtectedFile: async (path: string, signal?: AbortSignal) =>
+    (await requestFile(path.replace(/^\/api/, ''), signal)).blob,
 
   getMachineConfig: () => request<MachineConfig>('/machine/config'),
   saveMachineConfig: (

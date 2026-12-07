@@ -3,7 +3,7 @@ không gọi thẳng Pi được (khác mạng, khác origin)."""
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -18,7 +18,7 @@ from app.services.notifications import notify
 
 router = APIRouter(prefix='/machine', tags=['machine'])
 
-SECTION_TITLES = {'hardware': 'phần cứng', 'process': 'chu trình tự động'}
+SECTION_TITLES = {'hardware': 'phần cứng', 'process': 'chu trình tự động', 'camera': 'camera'}
 
 
 class MachineConfigUpdate(BaseModel):
@@ -109,3 +109,16 @@ def write_machine_config(
     )
     session.commit()
     return result
+
+
+@router.get('/camera-preview', dependencies=[Depends(require_operator)])
+def camera_preview(overlay: bool = False) -> Response:
+    """Anh camera hien tai: admin xem khi chinh nhom Camera, nguoi van hanh bam "Xem camera" o trang me.
+
+    ?overlay=true: kem khung / nhan cua lan predict gan nhat (trang me).
+    """
+    try:
+        content = machine.camera_preview(overlay)
+    except machine.MachineError as error:
+        raise HTTPException(error.status_code, error.message) from error
+    return Response(content, media_type='image/jpeg', headers={'Cache-Control': 'no-store'})

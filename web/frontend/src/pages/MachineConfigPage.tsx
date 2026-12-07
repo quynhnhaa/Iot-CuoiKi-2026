@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 
+import { CameraPreview } from '../components/CameraPreview'
 import { Alert, Card, EmptyState, Field, PageHeader } from '../components/ui'
 import {
   ApiError,
@@ -15,7 +16,7 @@ import { useNotifications } from '../lib/notifications'
 import { useToast } from '../lib/toast'
 
 /**
- * Trang «Cấu hình máy»: sửa hardware.json và process.json trên Raspberry Pi.
+ * Trang «Cấu hình máy»: sửa hardware.json, process.json và camera.json trên Raspberry Pi.
  *
  * Trang này không biết trước có những khoá nào. Pi gửi lên cả giá trị lẫn mô
  * tả từng ô (nhãn, đơn vị, giới hạn), trang chỉ vẽ lại — nên thêm một khoá
@@ -44,6 +45,7 @@ function toDraft(section: MachineConfigSection): Draft {
   for (const field of section.fields) {
     const value = section.values[field.key]
     if (field.kind === 'bool') draft[field.key] = value === true
+    else if (field.kind === 'choice') draft[field.key] = value === null || value === undefined ? '' : String(value)
     else if (field.kind === 'pins') {
       const pins = isPins(value) ? value : {}
       draft[field.key] = Object.fromEntries(
@@ -60,6 +62,7 @@ function toDraft(section: MachineConfigSection): Draft {
 function formatValue(value: MachineConfigValue | undefined, unit: string): string {
   if (value === null || value === undefined) return 'không dùng'
   if (typeof value === 'boolean') return value ? 'bật' : 'tắt'
+  if (typeof value === 'string') return value
   if (isPins(value)) {
     return Object.entries(value)
       .map(([motor, pins]) => `${MOTOR_LABEL[motor] ?? motor}: ${pins.join(', ')}`)
@@ -86,6 +89,10 @@ function parseNumber(text: string, field: MachineConfigField): Parsed {
 
 function parseField(field: MachineConfigField, raw: Draft[string]): Parsed {
   if (field.kind === 'bool') return { ok: true, value: raw === true }
+  if (field.kind === 'choice') {
+    const option = (field.options ?? []).find((item) => String(item.value) === raw)
+    return option ? { ok: true, value: option.value } : { ok: false, error: 'chưa chọn' }
+  }
   if (field.kind === 'pins') {
     const pins: StepperPins = {}
     for (const [motor, cells] of Object.entries(raw as Record<string, string[]>)) {
@@ -204,6 +211,7 @@ function SectionCard({
 
   return (
     <Card title={section.title} description={APPLY_NOTE[section.apply]}>
+      {section.name === 'camera' && <CameraPreview />}
       {groups.map(([group, fields]) => (
         <div className="config-group" key={group}>
           {group && <h3 className="config-group-title">{group}</h3>}
@@ -249,6 +257,26 @@ function SectionCard({
                     {error && <span className="config-field-error" role="alert">{error}</span>}
                     <span className="field-hint">{hint}</span>
                   </div>
+                )
+              }
+
+              if (field.kind === 'choice') {
+                return (
+                  <Field label={label} className={error ? 'invalid' : undefined} key={field.key}>
+                    <select
+                      value={draft[field.key] as string}
+                      aria-invalid={error ? true : undefined}
+                      onChange={(e) => setValue(field.key, e.target.value)}
+                    >
+                      {(field.options ?? []).map((option) => (
+                        <option key={String(option.value)} value={String(option.value)}>
+                          {option.label}
+                        </option>
+                      ))}
+                    </select>
+                    {error && <span className="config-field-error" role="alert">{error}</span>}
+                    <span className="field-hint">{hint}</span>
+                  </Field>
                 )
               }
 
@@ -336,7 +364,7 @@ export function MachineConfigPage() {
       <div className="stack">
         <PageHeader
           title="Cấu hình máy"
-          description="Thông số phần cứng và chu trình của Raspberry Pi. Giá trị được kiểm tra và lưu trên chính máy đếm."
+          description="Thông số phần cứng, chu trình và camera của Raspberry Pi. Giá trị được kiểm tra và lưu trên chính máy đếm."
           actions={
             <button className="btn secondary" onClick={() => void load()} disabled={loading}>
               Tải lại từ máy

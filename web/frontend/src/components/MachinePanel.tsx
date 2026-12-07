@@ -1,3 +1,7 @@
+import { useState } from 'react'
+
+import { CameraPreview } from './CameraPreview'
+import { RoleGate } from '../lib/auth'
 import type { BatchStatus, MachinePhase, MachineStatus, MachineTray, MachineUpload } from '../lib/api'
 import { Icon, type IconName } from './Icon'
 import { RetryImageButton } from './RetryImageButton'
@@ -135,6 +139,31 @@ function LiveProgress({ status }: { status: MachineStatus }) {
   )
 }
 
+/**
+ * Dòng chữ dưới ảnh "Xem camera": máy đang làm gì và khung predict trên ảnh có tin được không.
+ * Khung là của lần predict gần nhất, nên lúc khay đang lắc / chưa yên thì có thể lệch với hình.
+ * Phân biệt lắc / chờ yên / chốt dựa vào câu `step` của Pi (xem AutoCycle._run); câu lạ thì hiện nguyên câu đó.
+ */
+function cameraCaption(status: MachineStatus, ours: boolean): string {
+  if (!status.running) return 'Ảnh trực tiếp — máy chưa chạy mẻ nên không có khung predict'
+  if (!ours) return `Ảnh trực tiếp — máy đang chạy mẻ #${status.batch_id}`
+  const phase = status.phase
+  const step = status.step ?? ''
+  const p = status.progress
+  if (phase === 'prepare') return 'Đang chuẩn bị chu trình — chưa có khung'
+  if (phase === 'move') return 'Đang chuyển sang khay 2 — chưa có khung'
+  if (phase === 'finishing') return 'Đang gửi kết quả lên web'
+  if (phase !== 'tray1' && phase !== 'tray2') return step || 'Ảnh trực tiếp'
+  const tray = phase === 'tray1' ? 1 : 2
+  if ((status.results ?? []).some((item) => item.tray === tray)) return `Khay ${tray}: đã chốt — khung khớp với hình`
+  if (step.includes('predict đủ')) return `Khay ${tray}: đang chốt kết quả…`
+  if (phase === 'tray1' && step.includes('lắc')) return 'Khay 1: đang lắc — khung có thể lệch với hình'
+  if (p && p.need_still > 0) {
+    return `Khay ${tray}: chờ khay yên ${seconds(p.still_s)} / ${seconds(p.need_still)} — khung có thể lệch`
+  }
+  return `${step} — khung có thể lệch`
+}
+
 function FinishLine({ status }: { status: MachineStatus }) {
   if (!status.finish) return null
   if (status.finish === 'ok') {
@@ -152,6 +181,7 @@ function FinishLine({ status }: { status: MachineStatus }) {
 }
 
 export function MachinePanel({ batchId, batchStatus, status, onRetried }: { batchId: number; batchStatus: BatchStatus; status: MachineStatus | null; onRetried: () => void }) {
+  const [cameraOpen, setCameraOpen] = useState(false)
   if (!status || !status.enabled) return null
 
   const ours = status.batch_id === batchId
@@ -217,7 +247,34 @@ export function MachinePanel({ batchId, batchStatus, status, onRetried }: { batc
   }
 
   return (
-    <Card title="Máy đếm" description="Cập nhật vài giây một lần khi mẻ đang chạy." actions={badge}>
+    <Card
+      title="Máy đếm"
+      description="Cập nhật vài giây một lần khi mẻ đang chạy."
+      actions={
+        <div className="machine-actions">
+          {status.online && (
+            <RoleGate roles={['admin', 'operator']}>
+              <button
+                type="button"
+                className="btn ghost sm"
+                aria-expanded={cameraOpen}
+                onClick={() => setCameraOpen((value) => !value)}
+              >
+                {cameraOpen ? 'Ẩn camera' : 'Xem camera'}
+              </button>
+            </RoleGate>
+          )}
+          {badge}
+        </div>
+      }
+    >
+      {/* Chỉ khi bấm "Xem camera" mới hỏi ảnh Pi; ẩn đi là ngừng hẳn. */}
+      {cameraOpen && status.online && (
+        <div className="machine-camera">
+          {/* Người vận hành hay đứng nhìn cả chu trình mà không đụng chuột -> cho nghỉ muộn hơn (10 phút). */}
+          <CameraPreview overlay idleAfterMs={10 * 60 * 1000} caption={cameraCaption(status, ours)} />
+        </div>
+      )}
       {body}
     </Card>
   )
