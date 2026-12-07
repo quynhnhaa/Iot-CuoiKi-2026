@@ -27,6 +27,7 @@ from app.models import (
     DeviceOtaState,
     DeviceOtaStatus,
     ModelRelease,
+    NotificationLevel,
     ReleaseStatus,
     Role,
     User,
@@ -38,6 +39,7 @@ from app.schemas.model_release import (
     DeviceOtaStatusRead,
     ModelReleaseRead,
 )
+from app.services.notifications import notify
 from app.services.quality_gate import evaluate_quality_gate, validate_manifest_evaluation
 
 VERSION_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$')
@@ -509,6 +511,16 @@ def publish_release(
     release.status = ReleaseStatus.PUBLISHED
     release.published_by = admin.id
     release.published_at = utcnow()
+    notify(
+        session,
+        kind='model.published',
+        title='Đã xuất bản phiên bản AI mới',
+        message=(
+            f'{admin.username} đã xuất bản model v{release.version}. '
+            'Raspberry Pi sẽ tải về ở lần kiểm tra kế tiếp.'
+        ),
+        actor_id=admin.id,
+    )
     try:
         session.commit()
     except IntegrityError:
@@ -594,13 +606,76 @@ def download_model_bundle(version: str, session: Session = Depends(get_session))
     )
 
 
-def _apply_device_report(record: DeviceOtaStatus, payload: DeviceOtaReport) -> None:
+def _notify_device_transition(
+    session: Session,
+    machine: User,
+    *,
+    previous_state: DeviceOtaState | None,
+    previous_version: str | None,
+    record: DeviceOtaStatus,
+) -> None:
+    """Bao khi thiet bi CHUYEN sang mot trang thai dang noi.
+
+    Pi bao cao lap lai theo chu ky, nen chi bao khi trang thai hoac phien ban
+    thuc su doi; neu khong moi lan Pi goi len lai sinh mot thong bao trung.
+    """
+    state = DeviceOtaState(record.state)
+    changed = state is not previous_state or record.current_version != previous_version
+    if not changed:
+        return
+    if state is DeviceOtaState.APPLIED and record.current_version:
+        notify(
+            session,
+            kind='model.applied',
+            level=NotificationLevel.SUCCESS,
+            title='Raspberry Pi đã nhận model mới',
+            message=(
+                f'Thiết bị {machine.username} đã tải về, kiểm tra và áp dụng '
+                f'model v{record.current_version}.'
+            ),
+            actor_id=machine.id,
+        )
+    elif state in (DeviceOtaState.FAILED, DeviceOtaState.ROLLED_BACK):
+        rolled_back = state is DeviceOtaState.ROLLED_BACK
+        target = f' v{record.target_version}' if record.target_version else ''
+        reason = f' Lý do: {record.last_error}' if record.last_error else ''
+        notify(
+            session,
+            kind='model.rolled_back' if rolled_back else 'model.update_failed',
+            level=NotificationLevel.WARNING if rolled_back else NotificationLevel.ERROR,
+            title=(
+                'Raspberry Pi đã quay về model cũ' if rolled_back
+                else 'Raspberry Pi cập nhật model thất bại'
+            ),
+            message=(
+                f'Thiết bị {machine.username} không áp dụng được model{target}'
+                + (f', đang chạy lại v{record.current_version}.' if rolled_back and record.current_version else '.')
+                + reason
+            ),
+            link='/model-releases',
+            audience_role=Role.ADMIN,
+            actor_id=machine.id,
+        )
+
+
+def _apply_device_report(
+    session: Session, machine: User, record: DeviceOtaStatus, payload: DeviceOtaReport
+) -> None:
+    previous_state = DeviceOtaState(record.state) if record.state is not None else None
+    previous_version = record.current_version
     if payload.current_version is not None:
         record.current_version = payload.current_version
     record.target_version = payload.target_version
     record.state = payload.state
     record.last_error = payload.last_error
     record.updated_at = utcnow()
+    _notify_device_transition(
+        session,
+        machine,
+        previous_state=previous_state,
+        previous_version=previous_version,
+        record=record,
+    )
 
 
 @device_router.post('/report', response_model=DeviceOtaStatusRead)
@@ -614,7 +689,7 @@ def report_device_status(
     )
     if record is None:
         record = DeviceOtaStatus(machine_user_id=machine.id)
-        _apply_device_report(record, payload)
+        _apply_device_report(session, machine, record, payload)
         session.add(record)
         try:
             session.commit()
@@ -626,10 +701,10 @@ def report_device_status(
             )
             if record is None:
                 raise
-            _apply_device_report(record, payload)
+            _apply_device_report(session, machine, record, payload)
             session.commit()
     else:
-        _apply_device_report(record, payload)
+        _apply_device_report(session, machine, record, payload)
         session.commit()
 
     session.refresh(record)

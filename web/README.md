@@ -84,6 +84,49 @@ Thiết bị đẩy kết quả soi viên / tải OTA (Raspberry Pi, vai trò `m
 
 Key chỉ hiện một lần lúc phát; phát key mới làm key cũ hết hiệu lực ngay.
 
+## Thông báo trong ứng dụng và toast
+
+Hai thứ khác nhau, cùng hiện ở một góc màn hình:
+
+- **Toast** là kết quả tức thì của một thao tác (đã lưu, lỗi). Trang nào cũng gọi `useToast()`
+  ([`lib/toast.tsx`](frontend/src/lib/toast.tsx)); toast tự tắt sau 6 giây (lỗi: 10 giây), rê chuột
+  vào thì dừng đếm. Lỗi *tải trang* vẫn là `Alert` nằm trong trang, vì nó phải còn đó để đọc lại.
+- **Thông báo** là sự kiện hệ thống, lưu trong CSDL và nằm trong chuông ở thanh trên. Thông báo mới
+  cũng hiện thành toast — trừ việc do chính người đang xem vừa làm, vì trang đã tự báo rồi.
+
+| Sự kiện | Ai nhận |
+|---|---|
+| Admin tạo / huỷ yêu cầu train | mọi admin |
+| Máy GPU nhận việc train | riêng người đã yêu cầu |
+| Train xong (có bản nháp) / train thất bại | mọi admin |
+| Xuất bản một phiên bản AI | mọi người dùng |
+| **Raspberry Pi đã nhận và áp dụng model** | mọi người dùng |
+| Pi cập nhật model thất bại / quay về bản cũ | mọi admin |
+| Máy đếm tự kết thúc mẻ | mọi người dùng |
+| Admin lưu cấu hình máy | mọi admin |
+
+Ba điều được ràng buộc bằng kiểm thử (`test_notifications.py`):
+
+- **Thông báo ghi cùng giao dịch với sự kiện.** `notify()` không tự commit; sự kiện bị từ chối thì
+  không có thông báo nào về một việc đã không xảy ra.
+- **Pi báo cáo lặp lại không sinh thông báo trùng.** Updater trên Pi gọi `/device/model/report`
+  theo chu kỳ; chỉ khi trạng thái hoặc phiên bản thực sự đổi mới có thông báo.
+- **Trạng thái «đã đọc» là của từng người**, kể cả với thông báo phát chung; tài khoản mới không
+  thấy thông báo phát chung có từ trước khi nó được tạo.
+
+Backend không có kênh đẩy: giao diện hỏi `GET /api/notifications?after_id=…` mỗi 10 giây (tab ẩn
+thì nghỉ), nên một thông báo đến trễ tối đa chừng đó.
+
+## Cấu hình máy (Raspberry Pi)
+
+Trang **Cấu hình máy** (chỉ admin) sửa `hardware.json` và `process.json` trên Pi qua
+`WEB_MACHINE_URL`. Web **không** giữ bản sao nào của cấu hình hay của bảng giới hạn: Pi gửi lên cả
+giá trị lẫn mô tả từng ô nhập, trang chỉ vẽ lại, và Pi là nơi quyết định giá trị có hợp lệ không
+(xem [`hardware-pi4/API.md`](../hardware-pi4/API.md)). Pi từ chối thì lỗi hiện đúng ở ô đó.
+
+Cấu hình phần cứng chỉ có hiệu lực sau khi **chạy lại chương trình trên Pi** — trang hiện một dải
+nhắc cho tới khi việc đó được làm. Web chưa tự khởi động lại chương trình trên Pi được.
+
 ## Phân quyền
 
 | | viewer | operator | machine | trainer | admin |
@@ -356,6 +399,10 @@ Các kiểm thử bám vào những ràng buộc dễ bị phá khi sửa về s
 | PATCH | `/api/batches/{id}/events/{event_id}/drop` | machine / operator | cảm biến xác nhận viên đã rơi |
 | GET PUT | `/api/batches/{id}/tray-results` | xem / recorder | xem / cập nhật snapshot AI theo khay |
 | POST | `/api/thingsboard/commands` | bí mật chia sẻ | lệnh start/pause/stop từ dashboard |
+| GET | `/api/notifications` | đã đăng nhập | thông báo của mình, kèm số chưa đọc |
+| POST | `/api/notifications/{id}/read`, `/read-all` | đã đăng nhập | đánh dấu đã đọc |
+| GET | `/api/machine/config` | admin | cấu hình đang lưu trên Pi và mô tả từng ô |
+| PUT | `/api/machine/config/{hardware\|process}` | admin | lưu, hoặc `{"reset": true}` để về mặc định |
 | GET | `/api/stats` | đã đăng nhập | gộp theo ngày / tuần / tháng |
 | GET | `/api/stats/export.csv` | đã đăng nhập | cùng bảng đó, tải về dạng CSV |
 | GET | `/api/ai-runs` | đã đăng nhập | các lần chạy trong `model/runs/pipeline/` |

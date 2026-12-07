@@ -6,8 +6,17 @@ import { RetryImageButton } from '../components/RetryImageButton'
 import { Alert, Badge, BatchStatusBadge, Card, EmptyState, PageHeader, RouteBadge, Tile } from '../components/ui'
 import { api, type BatchDetail, type BatchStatus, type MachineStatus, type PillEvent, type Target, type TrayCount, type TrayResult } from '../lib/api'
 import { RoleGate } from '../lib/auth'
+import { useToast } from '../lib/toast'
 
 const TRAYS = [1, 2, 3] as const
+/** Câu báo sau khi đổi trạng thái thành công. */
+const STATUS_DONE: Record<BatchStatus, string> = {
+  pending: 'Mẻ đã về trạng thái chờ chạy.',
+  running: 'Đã bắt đầu mẻ.',
+  paused: 'Đã tạm dừng mẻ.',
+  done: 'Đã kết thúc mẻ.',
+  aborted: 'Đã huỷ mẻ.',
+}
 const STATUS_ACTIONS: { status: BatchStatus; label: string; variant?: string }[] = [
   { status: 'running', label: 'Bắt đầu' },
   { status: 'paused', label: 'Tạm dừng', variant: 'secondary' },
@@ -51,6 +60,7 @@ function countLabel(counts: TrayCount[]) {
 
 export function BatchDetailPage() {
   const { batchId } = useParams()
+  const toast = useToast()
   const id = Number(batchId)
   const [batch, setBatch] = useState<BatchDetail | null>(null)
   const [events, setEvents] = useState<PillEvent[]>([])
@@ -87,8 +97,8 @@ export function BatchDetailPage() {
     }, batchStatus === 'running' ? POLL_RUNNING : POLL_PENDING)
     return () => window.clearInterval(timer)
   }, [batchStatus, machine?.enabled, loadMachine, reload])
-  async function run(action: () => Promise<unknown>) {
-    try { await action(); setError(null); await reload() } catch (err) { setError((err as Error).message) }
+  async function run(action: () => Promise<unknown>, success: string) {
+    try { await action(); setError(null); toast.success(success); await reload() } catch (err) { toast.error((err as Error).message) }
     void loadMachine()
   }
   // Gửi lại ảnh xong: cập nhật trạng thái máy và tải lại kết quả khay (ảnh mới).
@@ -119,7 +129,7 @@ export function BatchDetailPage() {
       <p><Link to="/batches" className="hint">← Về danh sách mẻ</Link></p>
       {error && <Alert variant="critical"><p>{error}</p></Alert>}
       <RoleGate roles={['admin', 'operator']}><div className="actions">{actions.map((action) => (
-        <button key={action.status} className={`btn ${action.variant ?? ''}`} disabled={!ALLOWED_TRANSITIONS[batch.status].includes(action.status)} onClick={() => void run(() => api.setBatchStatus(id, action.status))}>{action.label}</button>
+        <button key={action.status} className={`btn ${action.variant ?? ''}`} disabled={!ALLOWED_TRANSITIONS[batch.status].includes(action.status)} onClick={() => void run(() => api.setBatchStatus(id, action.status), STATUS_DONE[action.status])}>{action.label}</button>
       ))}</div></RoleGate>
 
       <MachinePanel batchId={batch.id} batchStatus={batch.status} status={machine} onRetried={afterImageRetry} />

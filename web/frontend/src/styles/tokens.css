@@ -44,6 +44,8 @@
   --ink-secondary: #3c4766;
   --ink-muted: #6e6663;
   --ink-on-accent: #ffffff;
+  /* Chữ trên nền --critical (huy hiệu đếm của chuông): trắng đạt 4,9:1 ở cả hai chế độ. */
+  --ink-on-critical: #ffffff;
 
   /* Đường kẻ. #B8ACAA nguyên bản chỉ đạt 2,1:1 trên nền sáng, dưới ngưỡng 3:1
      cho viền ô nhập liệu, nên đường kẻ dùng hai bậc đậm hơn của chính nó. Ở

@@ -22,6 +22,7 @@ Sơ đồ nối dây (số BCM, trong ngoặc là chân vật lý) - xem chi ti�
 Chạy:  python3 stepper2_servo1_cam.py      rồi mở  http://<ip-pi>:5000
 Không có GPIO / camera (chạy trên PC) thì phần đó tự chuyển sang chế độ mô phỏng.
 """
+import copy
 import json
 import math
 import os
@@ -2105,6 +2106,77 @@ def api_retry_image():
     if not ok:
         return jsonify(ok=False, error=msg), 502
     return jsonify(ok=True, message=msg)
+
+
+# ---------- cấu hình cho web quản lý (trang "Cấu hình máy") ----------
+# hardware.json chỉ được đọc lúc khởi động (chân GPIO, PWM đã được cấp cho động cơ), nên lưu
+# xong phải CHẠY LẠI chương trình mới có hiệu lực. HW_SAVED là nội dung đang nằm trong file;
+# HW là cái chương trình đang thực sự dùng. Hai cái khác nhau -> restart_required.
+HW_SAVED = copy.deepcopy(HW)
+PROCESS_FIELDS = [
+    config_files.field(k, label, "int" if float(step).is_integer() else "float", lo, hi, step, unit, group)
+    for k, label, unit, _, lo, hi, step, group in AUTO_FIELDS
+]
+
+
+def _config_sections():
+    return [
+        {"name": "hardware", "title": "Phần cứng", "apply": "restart",
+         "fields": config_files.HARDWARE_FIELDS, "values": HW_SAVED,
+         "defaults": config_files.DEFAULTS["hardware"]},
+        {"name": "process", "title": "Chu trình tự động", "apply": "live",
+         "fields": PROCESS_FIELDS, "values": dict(auto.cfg),
+         "defaults": {spec["key"]: _PD[spec["key"]] for spec in PROCESS_FIELDS}},
+    ]
+
+
+def _config_body(**extra):
+    return {"ok": True, "sections": _config_sections(),
+            "restart_required": HW_SAVED != HW, "running": auto.running, **extra}
+
+
+@app.route("/api/config")
+def api_config():
+    """Cấu hình đang lưu + mô tả từng ô nhập (nhãn, đơn vị, giới hạn) để web vẽ form."""
+    return jsonify(_config_body())
+
+
+@app.route("/api/config/<name>", methods=["PUT"])
+def api_config_save(name):
+    """Lưu một nhóm cấu hình. Body: {"values": {khoá: giá trị}} hoặc {"reset": true}.
+
+    Giá trị sai bị TỪ CHỐI (400, kèm lỗi theo khoá), không tự kéo về giới hạn như form trên Pi.
+    """
+    global HW_SAVED
+    if name not in ("hardware", "process"):
+        return jsonify(ok=False, error=f"Không có nhóm cấu hình {name}"), 404
+    if auto.running:
+        return jsonify(ok=False, error="Chu trình đang chạy - dừng rồi mới đổi cấu hình"), 409
+    d = request.get_json(silent=True) or {}
+    reset = d.get("reset") is True
+
+    if name == "process":
+        if reset:
+            auto.reset_cfg()
+        else:
+            clean, errors = config_files.validate(PROCESS_FIELDS, d.get("values"))
+            if errors:
+                return jsonify(ok=False, errors=errors,
+                               error=config_files.error_text(PROCESS_FIELDS, errors)), 400
+            auto.set_cfg(clean)
+    else:
+        if reset:
+            merged = copy.deepcopy(config_files.DEFAULTS["hardware"])
+        else:
+            clean, errors = config_files.validate_hardware(HW_SAVED, d.get("values"))
+            if errors:
+                return jsonify(ok=False, errors=errors,
+                               error=config_files.error_text(config_files.HARDWARE_FIELDS, errors)), 400
+            merged = {**HW_SAVED, **clean}
+        config_files.save("hardware", merged)
+        HW_SAVED = merged
+    print(f"[API] Web {'đưa về mặc định' if reset else 'lưu'} cấu hình {name} (từ {request.remote_addr})")
+    return jsonify(_config_body())
 
 
 @app.route("/auto/config", methods=["POST"])

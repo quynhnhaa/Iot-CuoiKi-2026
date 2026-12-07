@@ -23,7 +23,9 @@ from app.config import get_settings
 from app.db import get_session
 from app.models import (
     ModelRelease,
+    NotificationLevel,
     ReleaseStatus,
+    Role,
     Target,
     TargetImage,
     TrainingJob,
@@ -39,6 +41,8 @@ from app.schemas.training_job import (
     TrainingJobRead,
     TrainingJobStatusRead,
 )
+
+from app.services.notifications import notify
 
 router = APIRouter(prefix='/training-jobs', tags=['training-jobs'])
 LIST_LOG_PREVIEW_CHARS = 240
@@ -177,6 +181,15 @@ def create_training_job(
         requested_by=admin.id,
     )
     session.add(job)
+    notify(
+        session,
+        kind='training.requested',
+        title='Đã tạo yêu cầu train',
+        message=f'{admin.username} yêu cầu train phiên bản {version}. Máy GPU sẽ tự nhận việc.',
+        link='/targets',
+        audience_role=Role.ADMIN,
+        actor_id=admin.id,
+    )
     try:
         session.commit()
     except IntegrityError:
@@ -189,9 +202,10 @@ def create_training_job(
     return _to_job_read(job)
 
 
-@router.post('/{job_id}/cancel', response_model=TrainingJobRead, dependencies=[Depends(require_admin)])
+@router.post('/{job_id}/cancel', response_model=TrainingJobRead)
 def cancel_training_job(
     job_id: int,
+    admin: User = Depends(require_admin),
     session: Session = Depends(get_session),
 ) -> TrainingJobRead:
     """Cho phep admin huy job PENDING hoac RUNNING (worker poll /status se dung ngay cay tien trinh GPU)."""
@@ -217,9 +231,19 @@ def cancel_training_job(
         if existing is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, 'Không tìm thấy yêu cầu train')
         raise HTTPException(status.HTTP_409_CONFLICT, 'Yêu cầu train đã kết thúc, không thể hủy')
-    session.commit()
     job = session.get(TrainingJob, job_id)
     assert job is not None
+    notify(
+        session,
+        kind='training.cancelled',
+        level=NotificationLevel.WARNING,
+        title='Yêu cầu train đã bị hủy',
+        message=f'{admin.username} đã hủy yêu cầu train #{job.id} (v{job.target_version}).',
+        link='/targets',
+        audience_role=Role.ADMIN,
+        actor_id=admin.id,
+    )
+    session.commit()
     return _to_job_read(job)
 
 
@@ -252,10 +276,26 @@ def claim_next_training_job(
                 last_seen_at=now,
             )
         )
-        session.commit()
         if result.rowcount == 1:
             claimed_job = session.get(TrainingJob, candidate_id)
+            assert claimed_job is not None
+            # Bao rieng cho nguoi da yeu cau: viec cua ho da co may nhan.
+            if claimed_job.requested_by is not None:
+                notify(
+                    session,
+                    kind='training.started',
+                    title='Máy GPU đã bắt đầu train',
+                    message=(
+                        f'Yêu cầu train #{claimed_job.id} (v{claimed_job.target_version}) '
+                        f'đang chạy trên máy {trainer.username}.'
+                    ),
+                    link='/targets',
+                    recipient_id=claimed_job.requested_by,
+                    actor_id=trainer.id,
+                )
+            session.commit()
             break
+        session.commit()
 
     if claimed_job is None:
         return Response(status_code=status.HTTP_204_NO_CONTENT)
@@ -453,6 +493,19 @@ async def complete_training_job(
                 status.HTTP_409_CONFLICT,
                 'Yêu cầu train không còn ở trạng thái đang chạy',
             )
+        notify(
+            session,
+            kind='training.completed',
+            level=NotificationLevel.SUCCESS,
+            title='Train xong, có bản nháp mới',
+            message=(
+                f'Yêu cầu train #{job_id} đã xong. Phiên bản {version} đang ở dạng bản nháp, '
+                'chờ quản trị viên xuất bản.'
+            ),
+            link='/model-releases',
+            audience_role=Role.ADMIN,
+            actor_id=trainer.id,
+        )
         session.commit()
     except IntegrityError:
         session.rollback()
@@ -498,6 +551,16 @@ def fail_training_job(
         session.rollback()
         _require_owned_running_job(session, job_id, trainer)
         raise HTTPException(status.HTTP_409_CONFLICT, 'Yêu cầu train không còn ở trạng thái đang chạy')
+    notify(
+        session,
+        kind='training.failed',
+        level=NotificationLevel.ERROR,
+        title='Train thất bại',
+        message=f'Yêu cầu train #{job_id} thất bại trên máy {trainer.username}. Mở yêu cầu để xem log.',
+        link='/targets',
+        audience_role=Role.ADMIN,
+        actor_id=trainer.id,
+    )
     session.commit()
     session.expire_all()
     updated_job = session.get(TrainingJob, job_id)
