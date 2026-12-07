@@ -58,8 +58,10 @@ def _to_job_read(job: TrainingJob, *, truncate_log: bool = False) -> TrainingJob
     created = _as_utc(job.created_at)
     assert created is not None
     log_val = job.log
+    is_truncated = False
     if truncate_log and log_val and len(log_val) > LIST_LOG_PREVIEW_CHARS:
         log_val = f'…{log_val[-LIST_LOG_PREVIEW_CHARS:]}'
+        is_truncated = True
     return TrainingJobRead(
         id=job.id,
         target_version=job.target_version,
@@ -67,6 +69,7 @@ def _to_job_read(job: TrainingJob, *, truncate_log: bool = False) -> TrainingJob
         note=job.note,
         release_id=job.release_id,
         log=log_val,
+        log_truncated=is_truncated,
         created_at=created,
         started_at=_as_utc(job.started_at),
         last_seen_at=_as_utc(job.last_seen_at),

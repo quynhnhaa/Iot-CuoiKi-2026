@@ -737,12 +737,13 @@ def test_device_ota_quarantines_self_test_failure_and_reports_broken_rollback(tm
     )
     assert mod.read_current_version(models_dir) == '1.0.0'
 
-    # Bay gio server xuat ban v2.0.0 bi do self-test -> chu ky 1 fail & ghi .failed; chu ky 2 BO QUA khong tai lai!
+    # Bay gio server xuat ban v2.0.0 bi do self-test (ma thoat xac dinh EXIT_BUNDLE_INVALID=10)
+    # -> chu ky 1 fail & ghi .failed; chu ky 2 BO QUA khong tai lai!
     client.version, client.sha, client.data = '2.0.0', v2_bad_sha, v2_bad_bytes
     downloads_before = client.downloads
     fail_self_test = tmp_path / 'fail_self_test.py'
     fail_self_test.write_text(
-        'import sys; sys.stderr.write("Self-test ONNX output mismatch\\n"); raise SystemExit(1)\n',
+        'import sys; sys.stderr.write("Self-test ONNX output mismatch\\n"); raise SystemExit(10)\n',
         encoding='utf-8',
     )
     monkeypatch.setattr(mod, 'SELF_TEST_SCRIPT', fail_self_test)
@@ -1048,6 +1049,7 @@ def test_device_ota_retries_sha_mismatch_before_quarantine_and_supports_clear_fa
 
 
 def test_device_ota_batch_lock_keeps_live_pid_past_max_age_and_parses_iso_json(tmp_path):
+    from datetime import datetime, timezone
     import importlib.util
     import os
     import time
@@ -1061,7 +1063,7 @@ def test_device_ota_batch_lock_keeps_live_pid_past_max_age_and_parses_iso_json(t
 
     lock_file = tmp_path / 'batch.running'
 
-    # 1. JSON co started_at dang chuoi ISO-8601 (hoac khong phai float) VẪN phai giu duoc pid hop le!
+    # 1. JSON co started_at dang chuoi ISO-8601 (hoac khong phai float) VAN phai giu duoc pid hop le!
     parsed_pid, parsed_ts = mod._parse_lock_metadata(
         json.dumps({'pid': os.getpid(), 'started_at': '2026-12-05T10:30:00Z'})
     )
@@ -1074,16 +1076,44 @@ def test_device_ota_batch_lock_keeps_live_pid_past_max_age_and_parses_iso_json(t
     assert parsed_pid_bad_ts == os.getpid()
     assert parsed_bad_ts is None
 
-    # 2. Khi PID con song (tien trinh phan cung dang chay me dem keo dai > 4 gio),
+    # 2. Khi PID con song (tien trinh phan cung dang chay me dem keo dai > max_age_seconds),
     #    TUYET DOI KHONG xoa tep khoa ke ca khi tuoi tep > max_age_seconds!
+    #    (a) Tren /proc that cua Linux va Windows: started_at >= thoi diem khoi dong tien trinh hien tai,
+    #        nhung tuoi khoa da vuot max_age_seconds:
     very_old = time.time() - 10 * 3600
+    now_iso = datetime.now(timezone.utc).isoformat().replace('+00:00', 'Z')
     lock_file.write_text(
-        json.dumps({'pid': os.getpid(), 'started_at': '2020-01-01T00:00:00Z'}),
+        json.dumps({'pid': os.getpid(), 'started_at': now_iso}),
         encoding='utf-8',
     )
     os.utime(lock_file, (very_old, very_old))
-    assert mod._is_batch_running(lock_file, max_age_seconds=60) is True
+    time.sleep(0.05)
+    assert mod._is_batch_running(lock_file, max_age_seconds=0.01) is True
     assert lock_file.exists(), 'Khong duoc xoa tep khoa khi tien trinh phan cung (PID) van con song!'
+
+    #    (b) Gia lap tien trinh tren Linux /proc da chay lien tuc 10 gio (> 4 gio mac dinh):
+    clk_tck = (
+        int(os.sysconf('SC_CLK_TCK'))
+        if hasattr(os, 'sysconf') and 'SC_CLK_TCK' in getattr(os, 'sysconf_names', ())
+        else 100
+    )
+    long_proc = tmp_path / 'proc_10h'
+    (long_proc / str(os.getpid())).mkdir(parents=True)
+    boot_ts = int(very_old) - 100
+    (long_proc / 'stat').write_text(f'cpu  1 2 3 4\nbtime {boot_ts}\n', encoding='utf-8')
+    after_comm = ['S'] + ['0'] * 18 + [str(95 * clk_tck), '0', '0']
+    (long_proc / str(os.getpid()) / 'stat').write_text(
+        f'{os.getpid()} (pill-hw) ' + ' '.join(after_comm) + '\n',
+        encoding='utf-8',
+    )
+    very_old_iso = datetime.fromtimestamp(very_old, tz=timezone.utc).isoformat().replace('+00:00', 'Z')
+    lock_file.write_text(
+        json.dumps({'pid': os.getpid(), 'started_at': very_old_iso}),
+        encoding='utf-8',
+    )
+    os.utime(lock_file, (very_old, very_old))
+    assert mod._is_batch_running(lock_file, max_age_seconds=60, proc_root=long_proc) is True
+    assert lock_file.exists()
 
     # 3. Khi PID da chet -> xoa ngay khong can cho max_age_seconds
     lock_file.write_text(json.dumps({'pid': 99999999, 'started_at': '2026-12-05T10:30:00Z'}), encoding='utf-8')
@@ -1095,3 +1125,514 @@ def test_device_ota_batch_lock_keeps_live_pid_past_max_age_and_parses_iso_json(t
     os.utime(lock_file, (very_old, very_old))
     assert mod._is_batch_running(lock_file, max_age_seconds=3600) is False
     assert not lock_file.exists()
+
+
+def test_device_ota_self_test_distinguishes_env_timeout_from_corrupt_bundle(tmp_path, monkeypatch):
+    import importlib.util
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    repo_root = Path(__file__).resolve().parents[3]
+    updater_spec = importlib.util.spec_from_file_location('ota_updater_st_mod', repo_root / 'device' / 'ota_updater.py')
+    self_test_spec = importlib.util.spec_from_file_location('self_test_exit_mod', repo_root / 'device' / 'self_test.py')
+    assert updater_spec and updater_spec.loader and self_test_spec and self_test_spec.loader
+    mod = importlib.util.module_from_spec(updater_spec)
+    st_mod = importlib.util.module_from_spec(self_test_spec)
+    updater_spec.loader.exec_module(mod)
+    self_test_spec.loader.exec_module(st_mod)
+
+    # 1. Kiem tra ma thoat cua device/self_test.py:
+    #    - Thieu onnxruntime/numpy khi chay smoke_tests -> ma thoat 1 (loi moi truong, KHONG phai EXIT_BUNDLE_INVALID)
+    env_err_dir = tmp_path / 'rel_missing_ort'
+    env_err_dir.mkdir()
+    (env_err_dir / 'recognition.onnx').write_bytes(b'fake-onnx')
+    (env_err_dir / 'smoke.npy').write_bytes(b'fake-npy')
+    (env_err_dir / 'manifest.json').write_text(
+        json.dumps(
+            {
+                'schema_version': 1,
+                'version': '1.0.0',
+                'files': {
+                    'recognition.onnx': hashlib.sha256(b'fake-onnx').hexdigest(),
+                    'smoke.npy': hashlib.sha256(b'fake-npy').hexdigest(),
+                },
+                'smoke_tests': [{'model': 'recognition.onnx', 'input': 'smoke.npy'}],
+            }
+        ),
+        encoding='utf-8',
+    )
+    monkeypatch.setitem(sys.modules, 'onnxruntime', None)
+    assert st_mod.main(['--model-dir', str(env_err_dir)]) == 1
+
+    #    - Sai SHA-256 tep trong goi -> ma thoat EXIT_BUNDLE_INVALID (10)
+    corrupt_dir = tmp_path / 'rel_corrupt_sha'
+    corrupt_dir.mkdir()
+    (corrupt_dir / 'model.stub').write_bytes(b'tampered')
+    (corrupt_dir / 'manifest.json').write_text(
+        json.dumps({'schema_version': 1, 'version': '1.0.0', 'files': {'model.stub': '0' * 64}}),
+        encoding='utf-8',
+    )
+    assert st_mod.main(['--model-dir', str(corrupt_dir)]) == st_mod.EXIT_BUNDLE_INVALID
+
+    # 2. Kiem tra ota_updater.run_once:
+    #    - Loi tam thoi / moi truong o self-test (TimeoutExpired hoac ma thoat != 10 nhu thieu onnxruntime)
+    #      PHAI giu lai thu muc da giai nen (khong tai lai goi 500 MB moi 2 phut!),
+    #      va sau N=3 lan loi lien tiep thi cach ly .failed kem bao cao ly do!
+    mf = json.dumps(
+        {'schema_version': 1, 'version': '1.0.0', 'files': {'model.stub': hashlib.sha256(b'ok').hexdigest()}}
+    ).encode('utf-8')
+    bundle_bytes = _build_custom_tar([('manifest.json', mf), ('model.stub', b'ok')])
+    bundle_sha = hashlib.sha256(bundle_bytes).hexdigest()
+
+    class _CountingClient:
+        def __init__(self) -> None:
+            self.downloads = 0
+            self.reports: list[dict] = []
+
+        def get_latest(self):
+            return {'version': '1.0.0', 'sha256': bundle_sha, 'download_url': '/api/device/model/1.0.0/download'}
+
+        def download_bundle(self, _url: str, destination: Path) -> None:
+            self.downloads += 1
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_bytes(bundle_bytes)
+
+        def report(self, **kwargs) -> None:
+            self.reports.append(kwargs)
+
+    # (a) Chu ky 1 self-test timeout -> giu thu muc giai nen; chu ky 2 self-test OK -> ap dung ma KHONG tai lai!
+    models_timeout_recover = tmp_path / 'models-st-timeout-recover'
+    client_recover = _CountingClient()
+    orig_subproc_run = mod.subprocess.run
+
+    def _timeout_run(cmd, **_kwargs):
+        raise subprocess.TimeoutExpired(cmd=cmd, timeout=1.0)
+
+    monkeypatch.setattr(mod.subprocess, 'run', _timeout_run)
+    assert (
+        mod.run_once(
+            client=client_recover,
+            models_dir=models_timeout_recover,
+            batch_lock_file=None,
+            service_name='pill-ai.service',
+            use_systemd=False,
+            health_wait_seconds=0.0,
+            keep_releases=3,
+        )
+        == 1
+    )
+    assert client_recover.downloads == 1
+    assert (models_timeout_recover / 'releases' / 'v1.0.0').is_dir(), 'Phai giu lai thu muc da qua kiem SHA'
+    assert not (models_timeout_recover / 'staging' / 'v1.0.0.failed').exists()
+
+    monkeypatch.setattr(mod.subprocess, 'run', orig_subproc_run)
+    ok_st_script = tmp_path / 'ok_st.py'
+    ok_st_script.write_text('raise SystemExit(0)\n', encoding='utf-8')
+    monkeypatch.setattr(mod, 'SELF_TEST_SCRIPT', ok_st_script)
+    assert (
+        mod.run_once(
+            client=client_recover,
+            models_dir=models_timeout_recover,
+            batch_lock_file=None,
+            service_name='pill-ai.service',
+            use_systemd=False,
+            health_wait_seconds=0.0,
+            keep_releases=3,
+            self_test_python=sys.executable,
+        )
+        == 0
+    )
+    assert client_recover.downloads == 1, 'Chu ky 2 phai dung lai thu muc da giai nen, KHONG tai lai goi!'
+    assert mod.read_current_version(models_timeout_recover) == '1.0.0'
+
+    # (b) Loi moi truong (ma thoat 1: chua cai onnxruntime) lap lai:
+    #     - Lan 1 & 2: KHONG tai lai (downloads giu nguyen = 1), chua ghi .failed
+    #     - Lan 3: dat nguong -> ghi .failed, xoa thu muc giai nen va bao failed kem ly do
+    #     - Lan 4: bo qua ngay (return 0, khong tai lai, khong chay self-test nua)
+    models_env_streak = tmp_path / 'models-st-env-streak'
+    client_streak = _CountingClient()
+    env_fail_script = tmp_path / 'env_fail_st.py'
+    env_fail_script.write_text(
+        'import sys; sys.stderr.write("No module named onnxruntime\\n"); raise SystemExit(1)\n',
+        encoding='utf-8',
+    )
+    monkeypatch.setattr(mod, 'SELF_TEST_SCRIPT', env_fail_script)
+
+    for attempt in (1, 2):
+        assert (
+            mod.run_once(
+                client=client_streak,
+                models_dir=models_env_streak,
+                batch_lock_file=None,
+                service_name='pill-ai.service',
+                use_systemd=False,
+                health_wait_seconds=0.0,
+                keep_releases=3,
+                self_test_python=sys.executable,
+            )
+            == 1
+        )
+        assert client_streak.downloads == 1, f'Lan thu {attempt} khong duoc tai lai goi model!'
+        assert not (models_env_streak / 'staging' / 'v1.0.0.failed').exists()
+
+    assert (
+        mod.run_once(
+            client=client_streak,
+            models_dir=models_env_streak,
+            batch_lock_file=None,
+            service_name='pill-ai.service',
+            use_systemd=False,
+            health_wait_seconds=0.0,
+            keep_releases=3,
+            self_test_python=sys.executable,
+        )
+        == 1
+    )
+    assert client_streak.downloads == 1
+    assert (models_env_streak / 'staging' / 'v1.0.0.failed').is_file()
+    assert not (models_env_streak / 'releases' / 'v1.0.0').exists()
+    assert client_streak.reports[-1]['state'] == 'failed'
+    assert 'onnxruntime' in (client_streak.reports[-1]['last_error'] or '')
+
+    assert (
+        mod.run_once(
+            client=client_streak,
+            models_dir=models_env_streak,
+            batch_lock_file=None,
+            service_name='pill-ai.service',
+            use_systemd=False,
+            health_wait_seconds=0.0,
+            keep_releases=3,
+            self_test_python=sys.executable,
+        )
+        == 0
+    )
+    assert client_streak.downloads == 1
+
+
+def test_device_ota_idle_gate_skips_download_and_self_test_during_batch_and_guards_pid_reuse(
+    tmp_path, monkeypatch
+):
+    import importlib.util
+    import os
+    from pathlib import Path
+
+    updater_path = Path(__file__).resolve().parents[3] / 'device' / 'ota_updater.py'
+    spec = importlib.util.spec_from_file_location('ota_updater_idle_mod', updater_path)
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    mf = json.dumps(
+        {'schema_version': 1, 'version': '1.0.0', 'files': {'model.stub': hashlib.sha256(b'ok').hexdigest()}}
+    ).encode('utf-8')
+    bundle_bytes = _build_custom_tar([('manifest.json', mf), ('model.stub', b'ok')])
+    bundle_sha = hashlib.sha256(bundle_bytes).hexdigest()
+
+    class _TrackingClient:
+        def __init__(self) -> None:
+            self.downloads = 0
+            self.reports: list[dict] = []
+
+        def get_latest(self):
+            return {'version': '1.0.0', 'sha256': bundle_sha, 'download_url': '/api/device/model/1.0.0/download'}
+
+        def download_bundle(self, _url: str, destination: Path) -> None:
+            self.downloads += 1
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_bytes(bundle_bytes)
+
+        def report(self, **kwargs) -> None:
+            self.reports.append(kwargs)
+
+    self_test_runs = 0
+
+    def _spy_self_test(_release_dir: Path, **_kwargs) -> None:
+        nonlocal self_test_runs
+        self_test_runs += 1
+
+    monkeypatch.setattr(mod, '_run_self_test', _spy_self_test)
+    models_dir = tmp_path / 'models-idle-gate'
+    lock_file = tmp_path / 'batch.running'
+    lock_file.write_text(str(os.getpid()), encoding='utf-8')
+    client = _TrackingClient()
+
+    # 1. Me dem dang chay TRUOC khi tai -> hoan ngay o dau chu ky (0 download, 0 self-test)!
+    assert (
+        mod.run_once(
+            client=client,
+            models_dir=models_dir,
+            batch_lock_file=lock_file,
+            service_name='pill-ai.service',
+            use_systemd=False,
+            health_wait_seconds=0.0,
+            keep_releases=3,
+        )
+        == 0
+    )
+    assert client.downloads == 0
+    assert self_test_runs == 0
+    assert client.reports[-1]['state'] == 'idle'
+
+    # 2. Gia lap goi da tai & ghi .verified tu truoc khi me bat dau -> 3 chu ky timer giua me
+    #    TUYET DOI KHONG chay lai _run_self_test (tranh tranh chap CPU voi pipeline dem thuoc)!
+    rel_v1 = models_dir / 'releases' / 'v1.0.0'
+    rel_v1.mkdir(parents=True)
+    (rel_v1 / 'manifest.json').write_bytes(mf)
+    (rel_v1 / 'model.stub').write_bytes(b'ok')
+    (models_dir / 'staging').mkdir(parents=True, exist_ok=True)
+    (models_dir / 'staging' / 'v1.0.0.verified').write_text(bundle_sha, encoding='utf-8')
+
+    for _ in range(3):
+        assert (
+            mod.run_once(
+                client=client,
+                models_dir=models_dir,
+                batch_lock_file=lock_file,
+                service_name='pill-ai.service',
+                use_systemd=False,
+                health_wait_seconds=0.0,
+                keep_releases=3,
+            )
+            == 0
+        )
+    assert self_test_runs == 0
+    assert client.downloads == 0
+
+    # Khi me dem ket thuc -> chay _run_self_test dung 1 lan truoc khi doi symlink sang v1.0.0!
+    lock_file.unlink()
+    assert (
+        mod.run_once(
+            client=client,
+            models_dir=models_dir,
+            batch_lock_file=lock_file,
+            service_name='pill-ai.service',
+            use_systemd=False,
+            health_wait_seconds=0.0,
+            keep_releases=3,
+        )
+        == 0
+    )
+    assert self_test_runs == 1
+    assert mod.read_current_version(models_dir) == '1.0.0'
+
+    # 3. Kiem tra chong tai su dung PID bang truong starttime (field 22 cua /proc/<pid>/stat, don vi clock ticks)
+    #    ma KHONG bi anh huong khi Raspberry Pi khong co RTC va NTP nhay gio dong ho tuong (btime thay doi)!
+    fake_proc = tmp_path / 'fake_proc'
+    pid_dir = fake_proc / str(os.getpid())
+    pid_dir.mkdir(parents=True)
+    # Gia lap NTP vua nhay btime len nam 2026 (1_796_500_000), starttime = 50_000 ticks
+    (fake_proc / 'stat').write_text('cpu  1 2 3 4\nbtime 1796500000\n', encoding='utf-8')
+    after_comm = ['S'] + ['0'] * 18 + ['50000', '0', '0']
+    (pid_dir / 'stat').write_text(f'{os.getpid()} (python3) ' + ' '.join(after_comm) + '\n', encoding='utf-8')
+
+    # (a) Pi khoi dong chua co mang (gio tuong con o nam 2020), phan cung chi ghi started_at nam 2020 (khong co starttime):
+    #     Khi co mang va NTP nhay gio, TUYET DOI KHONG duoc xoa nham khoa cua me dang chay!
+    lock_file.write_text(
+        json.dumps({'pid': os.getpid(), 'started_at': '2020-01-01T00:00:10Z'}),
+        encoding='utf-8',
+    )
+    assert mod._is_batch_running(lock_file, proc_root=fake_proc) is True
+    assert lock_file.exists(), 'NTP nhay gio tren Pi khong RTC khong duoc lam mat khoa me dang chay!'
+
+    # (b) Phan cung ghi starttime (field 22 cua /proc/self/stat):
+    #     - starttime lech (25000 != 50000 -> PID da bi tai su dung sau khi crash) -> xoa khoa!
+    lock_file.write_text(json.dumps({'pid': os.getpid(), 'starttime': 25000}), encoding='utf-8')
+    assert mod._is_batch_running(lock_file, proc_root=fake_proc) is False
+    assert not lock_file.exists()
+
+    #     - starttime khop (50000 == 50000 -> dung chu khoa ke ca khi started_at lech do NTP) -> giu khoa!
+    lock_file.write_text(
+        json.dumps({'pid': os.getpid(), 'starttime': 50000, 'started_at': '2020-01-01T00:00:10Z'}),
+        encoding='utf-8',
+    )
+    assert mod._is_batch_running(lock_file, proc_root=fake_proc) is True
+    assert lock_file.exists()
+
+    # 4. --clear-failed giu khoa .ota.lock (neu 1 tien trinh ota_updater khac dang giu khoa thi khong dua tranh)
+    (models_dir / 'staging').mkdir(parents=True, exist_ok=True)
+    (models_dir / 'staging' / 'v2.0.0.failed').write_text('deadbeef', encoding='utf-8')
+    with mod._acquire_updater_lock(models_dir) as acquired:
+        assert acquired is True
+        rc_busy = mod.main(['--models-dir', str(models_dir), '--clear-failed', '--lock-wait', '0.05'])
+        assert rc_busy == 1
+        assert (models_dir / 'staging' / 'v2.0.0.failed').is_file()
+    assert mod.main(['--models-dir', str(models_dir), '--clear-failed']) == 0
+    assert not (models_dir / 'staging' / 'v2.0.0.failed').exists()
+
+
+def test_device_ota_truncates_long_last_error_and_re_reports_applied_state(client, tmp_path, monkeypatch):
+    import importlib.util
+    from pathlib import Path
+
+    from app.config import get_settings
+
+    monkeypatch.setattr(get_settings(), 'model_releases_dir', tmp_path / 'releases')
+    admin_hdrs = auth_headers(client, 'ota-r9-admin', 'admin')
+    _, api_key = make_user(client, 'pi-r9-1', 'machine')
+    pi_hdrs = {'X-API-Key': api_key}
+
+    updater_path = Path(__file__).resolve().parents[3] / 'device' / 'ota_updater.py'
+    spec = importlib.util.spec_from_file_location('ota_updater_rep_mod', updater_path)
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    # 1. OtaClient.report cat gon last_error <= 2000 ky tu (giu phan duoi) de server khong tu choi 422!
+    captured_payloads: list[dict] = []
+
+    class _TestClientOpener:
+        def open(self, req, timeout=None):  # noqa: ARG002
+            body = json.loads(req.data.decode('utf-8')) if req.data else None
+            if body is not None:
+                captured_payloads.append(body)
+            path = req.full_url.removeprefix('http://testserver')
+            res = client.request(req.get_method(), path, headers=dict(req.header_items()), content=req.data)
+            assert res.status_code < 400, f'Server rejected {path} with {res.status_code}: {res.text}'
+
+            class _Resp:
+                def read(self, _amt: int = -1) -> bytes:
+                    return res.content
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *_a):
+                    return False
+
+            return _Resp()
+
+    ota_client = mod.OtaClient('http://testserver', api_key)
+    ota_client._opener = _TestClientOpener()
+
+    huge_error = ('onnxruntime warning line\n' * 150) + 'FINAL_SELF_TEST_ROOT_CAUSE'
+    assert len(huge_error) > 3000
+    ota_client.report(
+        state='failed',
+        current_version='1.0.0',
+        target_version='2.0.0',
+        last_error=huge_error,
+    )
+    devices = client.get('/api/model-releases/devices', headers=admin_hdrs).json()
+    assert devices[0]['state'] == 'failed'
+    assert devices[0]['last_error'] is not None
+    assert len(devices[0]['last_error']) <= 2000
+    assert devices[0]['last_error'].endswith('FINAL_SELF_TEST_ROOT_CAUSE')
+
+    # 2. Khi current_version == target_version, run_once VẪN gui report(state='applied')
+    #    de tu phuc hoi neu ban tin applied truoc do bi rot mang va cap nhat updated_at!
+    b_v1 = _make_bundle_bytes('1.0.0')
+    up = client.post(
+        '/api/model-releases',
+        headers=admin_hdrs,
+        files={'file': ('pill-model-v1.0.0.tar.gz', b_v1, 'application/gzip')},
+    ).json()
+    assert client.post(f'/api/model-releases/{up["id"]}/publish', headers=admin_hdrs).status_code == 200
+
+    # Gia lap tren Web dang ket o trang thai cu 'verifying' do lan report applied truoc bi mat mang
+    assert (
+        client.post(
+            '/api/device/model/report',
+            headers=pi_hdrs,
+            json={'current_version': '0.9.0', 'target_version': '1.0.0', 'state': 'verifying'},
+        ).status_code
+        == 200
+    )
+
+    pi_models = tmp_path / 'pi-already-on-v1'
+    v1_dir = pi_models / 'releases' / 'v1.0.0'
+    v1_dir.mkdir(parents=True)
+    (v1_dir / 'manifest.json').write_text(json.dumps({'version': '1.0.0'}), encoding='utf-8')
+    mod.switch_release(pi_models, v1_dir)
+    assert mod.read_current_version(pi_models) == '1.0.0'
+
+    assert (
+        mod.run_once(
+            client=ota_client,
+            models_dir=pi_models,
+            batch_lock_file=None,
+            service_name='pill-ai.service',
+            use_systemd=False,
+            health_wait_seconds=0.0,
+            keep_releases=3,
+        )
+        == 0
+    )
+    devices_after = client.get('/api/model-releases/devices', headers=admin_hdrs).json()
+    assert devices_after[0]['state'] == 'applied'
+    assert devices_after[0]['current_version'] == '1.0.0'
+    assert devices_after[0]['target_version'] == '1.0.0'
+
+
+def test_ota_and_training_complete_reject_truncated_tar_gz_with_422_and_return_utc_timestamps(
+    client, tmp_path, monkeypatch
+):
+    from app.config import get_settings
+
+    settings = get_settings()
+    releases_dir = tmp_path / 'releases'
+    monkeypatch.setattr(settings, 'model_releases_dir', releases_dir)
+    monkeypatch.setattr(settings, 'target_images_dir', tmp_path / 'target-images')
+
+    admin_hdrs = auth_headers(client, 'trunc-admin', 'admin')
+    _, pi_key = make_user(client, 'pi-trunc-1', 'machine')
+    _, trainer_key = make_user(client, 'gpu-trunc-1', 'trainer')
+    pi_hdrs = {'X-API-Key': pi_key}
+    worker_hdrs = {'X-API-Key': trainer_key}
+
+    valid_bundle = _make_bundle_bytes('4.0.0')
+    # Cat nua dau cua goi .tar.gz hop le: tarfile.open('r:gz') qua duoc header dau,
+    # nhung getmembers()/read() nem EOFError / zlib.error giua chung -> PHAI tra 422 thay vi 500!
+    truncated_half = valid_bundle[: len(valid_bundle) // 2]
+
+    res_upload = client.post(
+        '/api/model-releases',
+        headers=admin_hdrs,
+        files={'file': ('truncated.tar.gz', truncated_half, 'application/gzip')},
+    )
+    assert res_upload.status_code == 422
+    if releases_dir.exists():
+        assert list(releases_dir.iterdir()) == [], 'Tep tam .upload-*.tmp phai duoc don sach khi goi cat cut'
+
+    # Kiem tra luon endpoint POST /api/training-jobs/{id}/complete dung chung stream_and_verify_bundle
+    fake_png = b'\x89PNG\r\n\x1a\n' + b'\x00' * 32
+    assert (
+        client.post(
+            '/api/targets/with-images',
+            headers=admin_hdrs,
+            data={'code': 'MC-064', 'name': 'Thuoc 64', 'recognition_label': 'MC-064'},
+            files=[('images', ('a.png', fake_png, 'image/png')), ('images', ('b.png', fake_png, 'image/png'))],
+        ).status_code
+        == 201
+    )
+    assert client.post('/api/training-jobs', headers=admin_hdrs, json={'target_version': '4.0.0'}).status_code == 201
+    claimed = client.post('/api/training-jobs/claim', headers=worker_hdrs).json()
+
+    res_complete = client.post(
+        claimed['complete_url'],
+        headers=worker_hdrs,
+        files={'file': ('truncated-worker.tar.gz', truncated_half, 'application/gzip')},
+    )
+    assert res_complete.status_code == 422
+
+    # Kiem tra cac moc thoi gian tra ve tu /api/model-releases va /api/model-releases/devices co hau to UTC ro rang
+    ok_up = client.post(
+        '/api/model-releases',
+        headers=admin_hdrs,
+        files={'file': ('pill-model-v4.0.1.tar.gz', _make_bundle_bytes('4.0.1'), 'application/gzip')},
+    )
+    assert ok_up.status_code == 201
+    rel_id = ok_up.json()['id']
+    pub = client.post(f'/api/model-releases/{rel_id}/publish', headers=admin_hdrs).json()
+    assert pub['created_at'].endswith(('Z', '+00:00'))
+    assert pub['published_at'].endswith(('Z', '+00:00'))
+
+    rep = client.post(
+        '/api/device/model/report',
+        headers=pi_hdrs,
+        json={'current_version': '4.0.1', 'target_version': '4.0.1', 'state': 'applied'},
+    ).json()
+    assert rep['updated_at'].endswith(('Z', '+00:00'))
+    devs = client.get('/api/model-releases/devices', headers=admin_hdrs).json()
+    assert devs[0]['updated_at'].endswith(('Z', '+00:00'))

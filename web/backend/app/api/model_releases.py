@@ -1,12 +1,15 @@
 """API phat hanh OTA model AI: admin upload/xuat ban, Raspberry Pi tu tai va bao cao."""
 from __future__ import annotations
 
+from datetime import datetime, timezone
+import gzip
 import hashlib
 import json
 import os
 import re
 import tarfile
 import tempfile
+import zlib
 from pathlib import Path, PurePosixPath
 from uuid import uuid4
 
@@ -46,6 +49,12 @@ MAX_UNCOMPRESSED_MULTIPLIER = 4
 
 router = APIRouter(prefix='/model-releases', tags=['model-releases'])
 device_router = APIRouter(prefix='/device/model', tags=['device-ota'])
+
+
+def _as_utc(value: datetime | None) -> datetime | None:
+    if value is None:
+        return None
+    return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value
 
 
 def _resolve_usernames(session: Session, releases: list[ModelRelease]) -> dict[int, str]:
@@ -106,8 +115,8 @@ def _to_release_read(
         quality_gate=quality_gate,
         uploaded_by_username=lookup.get(release.uploaded_by) if release.uploaded_by else None,
         published_by_username=lookup.get(release.published_by) if release.published_by else None,
-        created_at=release.created_at,
-        published_at=release.published_at,
+        created_at=_as_utc(release.created_at) or release.created_at,
+        published_at=_as_utc(release.published_at),
     )
 
 
@@ -171,148 +180,148 @@ def _hash_stream(stream, *, max_bytes: int) -> tuple[str, int]:
 def _verify_bundle_file(bundle_path: Path, *, max_uncompressed_bytes: int) -> tuple[str, dict]:
     """Kiem tra tep .tar.gz tren dia hop le, co manifest.json va khop SHA-256 tung tep."""
     try:
-        archive = tarfile.open(bundle_path, mode='r:gz')
-    except (tarfile.TarError, OSError) as error:
+        with tarfile.open(bundle_path, mode='r:gz') as archive:
+            members: dict[str, tarfile.TarInfo] = {}
+            for member in archive.getmembers():
+                if member.issym() or member.islnk():
+                    raise HTTPException(
+                        status.HTTP_422_UNPROCESSABLE_CONTENT,
+                        'Gói nén không được chứa symlink hoặc hardlink',
+                    )
+                if member.isdev() or member.isfifo():
+                    raise HTTPException(
+                        status.HTTP_422_UNPROCESSABLE_CONTENT,
+                        'Gói nén chứa tệp đặc biệt không được phép',
+                    )
+                if member.isdir():
+                    _normalize_member_name(member.name, allow_empty_dir=True)
+                    continue
+                if not member.isfile():
+                    raise HTTPException(
+                        status.HTTP_422_UNPROCESSABLE_CONTENT,
+                        'Gói nén chứa mục không hợp lệ',
+                    )
+
+                normalized = _normalize_member_name(member.name)
+                if normalized in members:
+                    raise HTTPException(
+                        status.HTTP_422_UNPROCESSABLE_CONTENT,
+                        f'Gói nén chứa nhiều tệp trùng tên "{normalized}"',
+                    )
+                members[normalized] = member
+
+            manifest_member = members.get('manifest.json')
+            if manifest_member is None:
+                raise HTTPException(
+                    status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    'Gói model thiếu tệp manifest.json ở thư mục gốc',
+                )
+            if manifest_member.size > MAX_MANIFEST_BYTES:
+                raise HTTPException(
+                    status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                    'Tệp manifest.json vượt quá dung lượng cho phép',
+                )
+
+            manifest_file = archive.extractfile(manifest_member)
+            if manifest_file is None:
+                raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, 'Không đọc được manifest.json')
+            manifest_raw = manifest_file.read(MAX_MANIFEST_BYTES + 1)
+            if len(manifest_raw) > MAX_MANIFEST_BYTES:
+                raise HTTPException(
+                    status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                    'Tệp manifest.json vượt quá dung lượng cho phép',
+                )
+            try:
+                manifest = json.loads(manifest_raw.decode('utf-8'))
+            except (UnicodeDecodeError, json.JSONDecodeError) as error:
+                raise HTTPException(
+                    status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    'Tệp manifest.json không đúng định dạng JSON',
+                ) from error
+
+            if not isinstance(manifest, dict):
+                raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, 'manifest.json phải là đối tượng JSON')
+
+            try:
+                validate_manifest_evaluation(manifest)
+            except ValueError as error:
+                raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(error)) from error
+
+            version = str(manifest.get('version', '')).strip()
+            if not VERSION_RE.match(version):
+                raise HTTPException(
+                    status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    'Trường version trong manifest.json không hợp lệ',
+                )
+
+            declared_files = manifest.get('files')
+            if not isinstance(declared_files, dict) or not declared_files:
+                raise HTTPException(
+                    status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    'manifest.json phải liệt kê ít nhất một tệp trong mục files',
+                )
+
+            normalized_declared: dict[str, str] = {}
+            for rel_name, expected_hash in declared_files.items():
+                if not isinstance(rel_name, str) or not isinstance(expected_hash, str):
+                    raise HTTPException(
+                        status.HTTP_422_UNPROCESSABLE_CONTENT,
+                        'Mục files trong manifest.json phải là cặp chuỗi tên tệp và SHA-256',
+                    )
+                norm_rel = _normalize_member_name(rel_name)
+                if norm_rel != rel_name or norm_rel == 'manifest.json':
+                    raise HTTPException(
+                        status.HTTP_422_UNPROCESSABLE_CONTENT,
+                        f'Tên tệp "{rel_name}" trong manifest.json không hợp lệ',
+                    )
+                normalized_declared[norm_rel] = expected_hash
+
+            extra_files = sorted(set(members) - {'manifest.json'} - set(normalized_declared))
+            if extra_files:
+                preview = ', '.join(extra_files[:5])
+                raise HTTPException(
+                    status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    f'Gói nén chứa tệp không khai báo trong manifest.json: {preview}',
+                )
+
+            total_uncompressed = len(manifest_raw)
+            if total_uncompressed > max_uncompressed_bytes:
+                raise HTTPException(
+                    status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                    'Dung lượng sau giải nén của gói model vượt quá giới hạn cho phép',
+                )
+
+            for rel_name, expected_hash in normalized_declared.items():
+                member = members.get(rel_name)
+                if member is None:
+                    raise HTTPException(
+                        status.HTTP_422_UNPROCESSABLE_CONTENT,
+                        f'Thiếu tệp "{rel_name}" đã khai báo trong manifest.json',
+                    )
+                extracted = archive.extractfile(member)
+                if extracted is None:
+                    raise HTTPException(
+                        status.HTTP_422_UNPROCESSABLE_CONTENT,
+                        f'Không đọc được tệp "{rel_name}" trong gói nén',
+                    )
+                actual_hash, read_bytes = _hash_stream(
+                    extracted,
+                    max_bytes=max_uncompressed_bytes - total_uncompressed,
+                )
+                total_uncompressed += read_bytes
+                expected = expected_hash.removeprefix('sha256:').strip().lower()
+                if actual_hash != expected:
+                    raise HTTPException(
+                        status.HTTP_422_UNPROCESSABLE_CONTENT,
+                        f'Tệp "{rel_name}" trong gói bị sai mã kiểm tra SHA-256',
+                    )
+    except HTTPException:
+        raise
+    except (tarfile.TarError, gzip.BadGzipFile, zlib.error, EOFError, OSError) as error:
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_CONTENT,
-            'Tệp tải lên phải là gói nén .tar.gz hợp lệ',
+            'Tệp tải lên phải là gói nén .tar.gz hợp lệ (tệp bị lỗi hoặc bị cắt cụt)',
         ) from error
-
-    with archive:
-        members: dict[str, tarfile.TarInfo] = {}
-        for member in archive.getmembers():
-            if member.issym() or member.islnk():
-                raise HTTPException(
-                    status.HTTP_422_UNPROCESSABLE_CONTENT,
-                    'Gói nén không được chứa symlink hoặc hardlink',
-                )
-            if member.isdev() or member.isfifo():
-                raise HTTPException(
-                    status.HTTP_422_UNPROCESSABLE_CONTENT,
-                    'Gói nén chứa tệp đặc biệt không được phép',
-                )
-            if member.isdir():
-                _normalize_member_name(member.name, allow_empty_dir=True)
-                continue
-            if not member.isfile():
-                raise HTTPException(
-                    status.HTTP_422_UNPROCESSABLE_CONTENT,
-                    'Gói nén chứa mục không hợp lệ',
-                )
-
-            normalized = _normalize_member_name(member.name)
-            if normalized in members:
-                raise HTTPException(
-                    status.HTTP_422_UNPROCESSABLE_CONTENT,
-                    f'Gói nén chứa nhiều tệp trùng tên "{normalized}"',
-                )
-            members[normalized] = member
-
-        manifest_member = members.get('manifest.json')
-        if manifest_member is None:
-            raise HTTPException(
-                status.HTTP_422_UNPROCESSABLE_CONTENT,
-                'Gói model thiếu tệp manifest.json ở thư mục gốc',
-            )
-        if manifest_member.size > MAX_MANIFEST_BYTES:
-            raise HTTPException(
-                status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-                'Tệp manifest.json vượt quá dung lượng cho phép',
-            )
-
-        manifest_file = archive.extractfile(manifest_member)
-        if manifest_file is None:
-            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, 'Không đọc được manifest.json')
-        manifest_raw = manifest_file.read(MAX_MANIFEST_BYTES + 1)
-        if len(manifest_raw) > MAX_MANIFEST_BYTES:
-            raise HTTPException(
-                status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-                'Tệp manifest.json vượt quá dung lượng cho phép',
-            )
-        try:
-            manifest = json.loads(manifest_raw.decode('utf-8'))
-        except (UnicodeDecodeError, json.JSONDecodeError) as error:
-            raise HTTPException(
-                status.HTTP_422_UNPROCESSABLE_CONTENT,
-                'Tệp manifest.json không đúng định dạng JSON',
-            ) from error
-
-        if not isinstance(manifest, dict):
-            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, 'manifest.json phải là đối tượng JSON')
-
-        try:
-            validate_manifest_evaluation(manifest)
-        except ValueError as error:
-            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(error)) from error
-
-        version = str(manifest.get('version', '')).strip()
-        if not VERSION_RE.match(version):
-            raise HTTPException(
-                status.HTTP_422_UNPROCESSABLE_CONTENT,
-                'Trường version trong manifest.json không hợp lệ',
-            )
-
-        declared_files = manifest.get('files')
-        if not isinstance(declared_files, dict) or not declared_files:
-            raise HTTPException(
-                status.HTTP_422_UNPROCESSABLE_CONTENT,
-                'manifest.json phải liệt kê ít nhất một tệp trong mục files',
-            )
-
-        normalized_declared: dict[str, str] = {}
-        for rel_name, expected_hash in declared_files.items():
-            if not isinstance(rel_name, str) or not isinstance(expected_hash, str):
-                raise HTTPException(
-                    status.HTTP_422_UNPROCESSABLE_CONTENT,
-                    'Mục files trong manifest.json phải là cặp chuỗi tên tệp và SHA-256',
-                )
-            norm_rel = _normalize_member_name(rel_name)
-            if norm_rel != rel_name or norm_rel == 'manifest.json':
-                raise HTTPException(
-                    status.HTTP_422_UNPROCESSABLE_CONTENT,
-                    f'Tên tệp "{rel_name}" trong manifest.json không hợp lệ',
-                )
-            normalized_declared[norm_rel] = expected_hash
-
-        extra_files = sorted(set(members) - {'manifest.json'} - set(normalized_declared))
-        if extra_files:
-            preview = ', '.join(extra_files[:5])
-            raise HTTPException(
-                status.HTTP_422_UNPROCESSABLE_CONTENT,
-                f'Gói nén chứa tệp không khai báo trong manifest.json: {preview}',
-            )
-
-        total_uncompressed = len(manifest_raw)
-        if total_uncompressed > max_uncompressed_bytes:
-            raise HTTPException(
-                status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-                'Dung lượng sau giải nén của gói model vượt quá giới hạn cho phép',
-            )
-
-        for rel_name, expected_hash in normalized_declared.items():
-            member = members.get(rel_name)
-            if member is None:
-                raise HTTPException(
-                    status.HTTP_422_UNPROCESSABLE_CONTENT,
-                    f'Thiếu tệp "{rel_name}" đã khai báo trong manifest.json',
-                )
-            extracted = archive.extractfile(member)
-            if extracted is None:
-                raise HTTPException(
-                    status.HTTP_422_UNPROCESSABLE_CONTENT,
-                    f'Không đọc được tệp "{rel_name}" trong gói nén',
-                )
-            actual_hash, read_bytes = _hash_stream(
-                extracted,
-                max_bytes=max_uncompressed_bytes - total_uncompressed,
-            )
-            total_uncompressed += read_bytes
-            expected = expected_hash.removeprefix('sha256:').strip().lower()
-            if actual_hash != expected:
-                raise HTTPException(
-                    status.HTTP_422_UNPROCESSABLE_CONTENT,
-                    f'Tệp "{rel_name}" trong gói bị sai mã kiểm tra SHA-256',
-                )
 
     return version, manifest
 
@@ -546,7 +555,7 @@ def list_device_statuses(session: Session = Depends(get_session)) -> list[Device
                 target_version=record.target_version if record else None,
                 state=DeviceOtaState(record.state) if record else DeviceOtaState.IDLE,
                 last_error=record.last_error if record else None,
-                updated_at=record.updated_at if record else None,
+                updated_at=_as_utc(record.updated_at) if record else None,
             )
         )
     return results
@@ -575,7 +584,7 @@ def get_latest_model(session: Session = Depends(get_session)) -> DeviceLatestMod
         size_bytes=release.size_bytes,
         download_url=f'/api/device/model/{release.version}/download',
         manifest=json.loads(release.manifest_json),
-        published_at=release.published_at,
+        published_at=_as_utc(release.published_at),
     )
 
 
@@ -707,5 +716,5 @@ def report_device_status(
         target_version=record.target_version,
         state=DeviceOtaState(record.state),
         last_error=record.last_error,
-        updated_at=record.updated_at,
+        updated_at=_as_utc(record.updated_at),
     )

@@ -155,12 +155,11 @@ Từ lúc này trở đi, `pill-ota.timer` tự chạy mỗi 2 phút:
 6. Nếu dịch vụ lỗi → **tự động rollback** về `previous`, kiểm tra lại dịch vụ sau rollback và báo `rolled_back` (hoặc `failed` nếu cả bản cũ cũng không lên) lên Web Admin.
 
 > **Cơ chế cách ly bản hỏng (`staging/v<version>.failed`) và cách gỡ thủ công:**
-> - Khi một gói model gặp lỗi xác định (cấu trúc `.tar.gz`/`manifest.json` không hợp lệ, trượt `self_test.py`, sai `SHA-256` 3 chu kỳ liên tiếp, hoặc dịch vụ `pill-ai.service` không khởi động được sau khi đổi symlink), `ota_updater.py` ghi mã băm của gói lỗi vào `/opt/pill-counter/models/staging/v<version>.failed` để các chu kỳ 2 phút tiếp theo bỏ qua mã `SHA-256` đó, tránh tải lại hoặc làm gián đoạn dịch vụ đang chạy. Các sự cố tạm thời về mạng/môi trường (đứt kết nối giữa chừng thiếu `Content-Length`, `OSError` đầy đĩa, hoặc HTTP `401/403/404/5xx`) **không** bị ghi `.failed` và sẽ tự thử lại ở chu kỳ kế tiếp.
-> - Khi quản trị viên xuất bản gói mới có `SHA-256` khác trên Web, Pi sẽ tự cập nhật bình thường mà không cần can thiệp. Nếu muốn ép Pi thử lại đúng gói cũ sau khi vừa khắc phục sự cố môi trường trên Pi (ví dụ vừa cài bổ sung `onnxruntime` hoặc sửa cấu hình `pill-ai.service`), chạy lệnh gỡ cách ly:
+> - Khi một gói model gặp lỗi xác định của chính gói đó (cấu trúc `.tar.gz`/`manifest.json` không hợp lệ, trượt kiểm tra toàn vẹn/smoke-test trong `self_test.py` với mã thoát `10`, sai `SHA-256` 3 chu kỳ liên tiếp, hoặc dịch vụ `pill-ai.service` không khởi động được sau khi đổi symlink), `ota_updater.py` ghi mã băm của gói lỗi vào `/opt/pill-counter/models/staging/v<version>.failed` để các chu kỳ 2 phút tiếp theo bỏ qua mã `SHA-256` đó.
+> - Với lỗi tạm thời hoặc môi trường ở bước `self_test.py` (quá thời gian khi Pi bận CPU, hoặc máy chưa cài `onnxruntime`/`numpy`), gói đã qua kiểm `SHA-256` sẽ được **giữ nguyên thư mục giải nén** để chu kỳ sau chỉ chạy lại `self_test.py` mà không tải lại gói `.tar.gz`; nếu lỗi lặp lại **3 chu kỳ liên tiếp**, Pi sẽ tự cách ly vào `.failed` và báo rõ lý do lên Web. Các lỗi mạng/đĩa tạm thời trước khi giải nén (đứt kết nối thiếu `Content-Length`, `OSError` đầy đĩa, HTTP `401/403/404/5xx`) không bị ghi `.failed`.
+> - Khi quản trị viên xuất bản gói mới có `SHA-256` khác trên Web, Pi sẽ tự cập nhật bình thường mà không cần can thiệp. Nếu muốn ép Pi thử lại đúng gói cũ sau khi vừa cài bổ sung `onnxruntime` hoặc sửa cấu hình `pill-ai.service`, chạy lệnh gỡ cách ly (tự động giữ khóa `.ota.lock` để không đua với timer đang chạy):
 >   ```bash
 >   sudo python3 /opt/pill-counter/device/ota_updater.py --models-dir /opt/pill-counter/models --clear-failed
->   # Hoặc xóa trực tiếp tệp đánh dấu:
->   sudo rm -f /opt/pill-counter/models/staging/*.failed
 >   ```
 
 ## 6. Chạy thử mô phỏng OTA ngay trên máy tính Windows (chưa cần Pi thật)
@@ -223,7 +222,7 @@ Hai nhánh **AI + OTA** và **Phần cứng** tách biệt hoàn toàn — bên 
 
 1. **Đường dẫn đọc model cố định:** Dịch vụ chạy chính trên Pi đặt tên là `pill-ai.service` (`systemd`) và luôn nạp model từ `/opt/pill-counter/models/current/`. Khi có bản mới, `ota_updater.py` tự đổi symlink và `systemctl restart pill-ai.service`.
 2. **Tệp khóa chống ngắt ngang mẻ đếm:**
-   - Khi bắt đầu chạy mẻ (bật động cơ): ghi PID tiến trình phần cứng vào `/run/pill-counter/batch.running` (ví dụ `Path('/run/pill-counter/batch.running').write_text(str(os.getpid()))` hoặc JSON `{"pid": 1234, "started_at": "2026-12-05T10:30:00Z"}`). Chừng nào PID còn sống, khóa luôn được giữ kể cả khi mẻ đếm kéo dài nhiều giờ; nếu tiến trình phần cứng crash đột ngột giữa mẻ (PID không còn tồn tại, hoặc tệp khóa không ghi PID và quá hạn `OTA_BATCH_LOCK_MAX_AGE_SECONDS` mặc định 4 giờ), `ota_updater.py` sẽ tự dọn tệp mồ côi để không chặn OTA vĩnh viễn.
+   - Khi bắt đầu chạy mẻ (bật động cơ): ghi PID tiến trình phần cứng vào `/run/pill-counter/batch.running` (ví dụ `Path('/run/pill-counter/batch.running').write_text(str(os.getpid()))`, hoặc ghi kèm trường `starttime` thứ 22 của `/proc/self/stat` theo đơn vị clock ticks không phụ thuộc NTP/RTC: `json.dumps({"pid": os.getpid(), "starttime": int(Path("/proc/self/stat").read_text().rsplit(")", 1)[1].split()[19])})`). Chừng nào PID còn sống (và khớp `starttime` nếu có ghi), khóa luôn được giữ kể cả khi mẻ đếm kéo dài nhiều giờ hoặc NTP chỉnh lại đồng hồ; nếu tiến trình phần cứng crash đột ngột giữa mẻ (PID đã chết, lệch `starttime`, hoặc tệp khóa không ghi PID và quá hạn `OTA_BATCH_LOCK_MAX_AGE_SECONDS` mặc định 4 giờ), `ota_updater.py` sẽ tự dọn tệp mồ côi để không chặn OTA vĩnh viễn.
    - Khi tạm dừng hoặc kết thúc mẻ: xóa tệp `/run/pill-counter/batch.running`.
 3. **Bảng hành động theo 5 nhãn AI & báo cáo về Web (`X-API-Key`):**
 

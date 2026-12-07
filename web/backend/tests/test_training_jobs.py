@@ -307,6 +307,7 @@ def test_training_job_status_heartbeat_cursor_pagination_and_log_preview(client,
 
     page1 = client.get('/api/training-jobs?limit=2', headers=admin_hdrs).json()
     assert [item['id'] for item in page1] == [j3['id'], j2['id']]
+    assert page1[0]['log_truncated'] is False
 
     # Tao them job moi j4 chen giua khi admin dang phan trang -> before_id van tra dung j1 khong bi lap j2!
     j4 = client.post('/api/training-jobs', headers=admin_hdrs, json={'target_version': '3.0.4'}).json()
@@ -314,10 +315,12 @@ def test_training_job_status_heartbeat_cursor_pagination_and_log_preview(client,
 
     page2 = client.get(f'/api/training-jobs?limit=2&before_id={page1[-1]["id"]}', headers=admin_hdrs).json()
     assert [item['id'] for item in page2] == [j1['id']]
+    assert page2[0]['log_truncated'] is True
     assert len(page2[0]['log']) < len(full_log)
     assert page2[0]['log'].endswith('RuntimeError: CUDA_OOM_FINAL_LINE')
 
     detail = client.get(f'/api/training-jobs/{j1["id"]}', headers=admin_hdrs).json()
+    assert detail['log_truncated'] is False
     assert detail['log'] == full_log
 
 
@@ -371,3 +374,16 @@ def test_migration_006_creates_and_upgrades_last_seen_at_without_lifespan_alter(
         assert 'last_seen_at' in cols_legacy
     finally:
         legacy_engine.dispose()
+
+    # 3. Migration 006 chi ho tro SQLite (khong chua nhanh PostgreSQL nua voi voi DATETIME sai kieu)
+    class _FakeDialect:
+        name = 'postgresql'
+
+    class _FakeNonSqliteEngine:
+        dialect = _FakeDialect()
+
+    try:
+        mig_mod.run_migration(_FakeNonSqliteEngine())
+        raise AssertionError('Expected RuntimeError for non-SQLite dialect in migration 006')
+    except RuntimeError as error:
+        assert 'sqlite' in str(error).lower()

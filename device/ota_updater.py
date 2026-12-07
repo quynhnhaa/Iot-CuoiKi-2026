@@ -45,14 +45,27 @@ MAX_BUNDLE_BYTES = 500 * 1024 * 1024
 MAX_MANIFEST_BYTES = 1 * 1024 * 1024
 MAX_EXTRACTED_BYTES = 2 * 1024 * 1024 * 1024
 SELF_TEST_TIMEOUT_SECONDS = 120.0
+SELF_TEST_CORRUPT_EXIT_CODE = 10
 SYSTEMCTL_RESTART_TIMEOUT_SECONDS = 60.0
 SYSTEMCTL_STATUS_TIMEOUT_SECONDS = 15.0
 DEFAULT_BATCH_LOCK_MAX_AGE_SECONDS = 4 * 3600.0
+DEFAULT_CLEAR_LOCK_WAIT_SECONDS = 10.0
 MAX_CONSECUTIVE_SHA_MISMATCHES = 3
+MAX_CONSECUTIVE_SELFTEST_FAILURES = 3
+MAX_REPORT_ERROR_CHARS = 1900
 
 
 class _CorruptBundleError(RuntimeError):
     """Loi xac dinh cua ban than goi model (tar hong, sai manifest, self-test do, sai SHA nhieu lan)."""
+
+
+def _truncate_report_error(last_error: str | None) -> str | None:
+    """Giu phan duoi thong bao loi (<= 2000 ky tu cua DeviceOtaReport) de server khong tu choi 422."""
+    if last_error is None:
+        return None
+    if len(last_error) <= MAX_REPORT_ERROR_CHARS:
+        return last_error
+    return f'…{last_error[-MAX_REPORT_ERROR_CHARS:]}'
 
 
 def sha256_file(path: Path) -> str:
@@ -225,7 +238,7 @@ class OtaClient:
                 'current_version': current_version,
                 'target_version': target_version,
                 'state': state,
-                'last_error': last_error,
+                'last_error': _truncate_report_error(last_error),
             }
         ).encode('utf-8')
         req = urllib.request.Request(
@@ -362,28 +375,42 @@ def _atomic_write_text(path: Path, text: str) -> None:
 
 
 @contextmanager
-def _acquire_updater_lock(models_dir: Path):
-    """Dam bao tai mot thoi diem chi co 1 tien trinh ota_updater chay tren models_dir."""
+def _acquire_updater_lock(models_dir: Path, *, wait_seconds: float = 0.0):
+    """Dam bao tai mot thoi diem chi co 1 tien trinh ota_updater thao tac tren models_dir."""
+    models_dir.mkdir(parents=True, exist_ok=True)
     lock_path = models_dir / '.ota.lock'
     handle = lock_path.open('a+b')
+    deadline = time.monotonic() + max(float(wait_seconds), 0.0)
     try:
-        if os.name != 'nt':
-            try:
-                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                yield False
-                return
-        else:
-            try:
-                handle.seek(0)
-                if handle.tell() == 0 and lock_path.stat().st_size == 0:
-                    handle.write(b'0')
-                    handle.flush()
-                handle.seek(0)
-                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
-            except OSError:
-                yield False
-                return
+        locked = False
+        while True:
+            if os.name != 'nt':
+                try:
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    locked = True
+                    break
+                except BlockingIOError:
+                    pass
+            else:
+                try:
+                    handle.seek(0)
+                    if handle.tell() == 0 and lock_path.stat().st_size == 0:
+                        handle.write(b'0')
+                        handle.flush()
+                    handle.seek(0)
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                    locked = True
+                    break
+                except OSError:
+                    pass
+            if time.monotonic() >= deadline:
+                break
+            time.sleep(0.05)
+
+        if not locked:
+            yield False
+            return
+
         try:
             yield True
         finally:
@@ -503,10 +530,61 @@ def _parse_lock_metadata(raw_text: str) -> tuple[int | None, float | None]:
     return pid_out, ts_out
 
 
+def _parse_lock_starttime_ticks(raw_text: str) -> int | None:
+    """Doc truong starttime (clock ticks tu luc boot, truong 22 cua /proc/<pid>/stat) neu tep khoa co ghi."""
+    cleaned = raw_text.strip()
+    if not cleaned:
+        return None
+    if cleaned.startswith('{'):
+        try:
+            obj = json.loads(cleaned)
+        except json.JSONDecodeError:
+            return None
+        if not isinstance(obj, dict):
+            return None
+        raw_st = obj.get('starttime') if obj.get('starttime') is not None else obj.get('proc_starttime')
+        if raw_st is not None and not isinstance(raw_st, bool):
+            try:
+                return int(raw_st)
+            except (ValueError, TypeError):
+                return None
+        return None
+
+    for tok in cleaned.replace(',', ' ').split():
+        key_val = tok.split('=', 1)
+        if len(key_val) == 2 and key_val[0].lower() in ('starttime', 'proc_starttime'):
+            try:
+                return int(key_val[1])
+            except ValueError:
+                return None
+    return None
+
+
+def read_proc_starttime_ticks(pid: int | None = None, *, proc_root: Path = Path('/proc')) -> int | None:
+    """Doc truong 22 (starttime, don vi clock ticks tu luc boot) trong /proc/<pid>/stat — bat bien khi NTP chinh gio."""
+    if pid is not None and pid <= 0:
+        return None
+    pid_stat = (proc_root / 'self' / 'stat') if pid is None else (proc_root / str(pid) / 'stat')
+    if not pid_stat.is_file():
+        return None
+    try:
+        parts = pid_stat.read_text(encoding='utf-8', errors='replace').rsplit(')', 1)
+        if len(parts) != 2:
+            return None
+        fields_after_comm = parts[1].split()
+        # Theo man 5 proc: truong thu 3 la state (index 0), truong thu 22 la starttime (index 19)
+        if len(fields_after_comm) <= 19:
+            return None
+        return int(fields_after_comm[19])
+    except (OSError, ValueError, IndexError):
+        return None
+
+
 def _is_batch_running(
     batch_lock_file: Path | None,
     *,
     max_age_seconds: float = DEFAULT_BATCH_LOCK_MAX_AGE_SECONDS,
+    proc_root: Path = Path('/proc'),
 ) -> bool:
     if batch_lock_file is None or not batch_lock_file.exists():
         return False
@@ -517,12 +595,22 @@ def _is_batch_running(
         return False
 
     pid, started_ts = _parse_lock_metadata(raw_text)
+    expected_start_ticks = _parse_lock_starttime_ticks(raw_text)
     if pid is not None:
-        if _is_pid_alive(pid):
-            return True
-        print(f'[OTA] Phat hien tep khoa me dem mo coi (PID={pid} da ket thuc); tu dong xoa {batch_lock_file}.')
-        batch_lock_file.unlink(missing_ok=True)
-        return False
+        if not _is_pid_alive(pid):
+            print(f'[OTA] Phat hien tep khoa me dem mo coi (PID={pid} da ket thuc); tu dong xoa {batch_lock_file}.')
+            batch_lock_file.unlink(missing_ok=True)
+            return False
+        if expected_start_ticks is not None:
+            actual_start_ticks = read_proc_starttime_ticks(pid, proc_root=proc_root)
+            if actual_start_ticks is not None and actual_start_ticks != expected_start_ticks:
+                print(
+                    f'[OTA] Phat hien PID={pid} da duoc tai su dung '
+                    f'(starttime={actual_start_ticks} != {expected_start_ticks}); tu dong xoa {batch_lock_file}.'
+                )
+                batch_lock_file.unlink(missing_ok=True)
+                return False
+        return True
 
     ref_ts = started_ts if started_ts is not None else stat.st_mtime
     if max_age_seconds > 0 and (time.time() - ref_ts) > max_age_seconds:
@@ -705,48 +793,77 @@ def _run_self_test(
             check=False,
         )
     except subprocess.TimeoutExpired as error:
-        raise _CorruptBundleError(f'Self-test qua thoi gian ({timeout:.0f}s)') from error
+        # Timeout khi Raspberry Pi dang ban CPU la loi tam thoi, thu lai o chu ky sau (khong ghi .failed).
+        raise RuntimeError(f'Self-test qua thoi gian ({timeout:.0f}s)') from error
     if test_proc.returncode != 0:
-        raise _CorruptBundleError(test_proc.stderr.strip() or test_proc.stdout.strip() or 'Self-test that bai')
+        detail = test_proc.stderr.strip() or test_proc.stdout.strip() or f'Self-test that bai (exit={test_proc.returncode})'
+        if test_proc.returncode == SELF_TEST_CORRUPT_EXIT_CODE:
+            raise _CorruptBundleError(detail)
+        raise RuntimeError(detail)
 
 
-def _record_sha_mismatch(sha_fail_marker: Path, expected_sha: str) -> int:
+def _record_failure_streak(counter_marker: Path, expected_sha: str) -> int:
     streak = 1
-    if sha_fail_marker.is_file():
+    if counter_marker.is_file():
         try:
-            prev = json.loads(sha_fail_marker.read_text(encoding='utf-8'))
+            prev = json.loads(counter_marker.read_text(encoding='utf-8'))
             if isinstance(prev, dict) and str(prev.get('sha256', '')).strip().lower() == expected_sha:
                 streak = int(prev.get('count', 0)) + 1
         except (OSError, ValueError, TypeError, json.JSONDecodeError):
             streak = 1
     try:
-        sha_fail_marker.parent.mkdir(parents=True, exist_ok=True)
-        _atomic_write_text(sha_fail_marker, json.dumps({'sha256': expected_sha, 'count': streak}))
+        counter_marker.parent.mkdir(parents=True, exist_ok=True)
+        _atomic_write_text(counter_marker, json.dumps({'sha256': expected_sha, 'count': streak}))
     except OSError:
         pass
     return streak
 
 
-def clear_failed_markers(models_dir: Path, version: str | None = None) -> list[Path]:
-    """Xoa tep cach ly .failed (va bo dem .sha_failures) de thu tai/ap dung lai thu cong."""
-    staging_dir = models_dir.resolve() / 'staging'
-    if not staging_dir.is_dir():
-        return []
-    removed: list[Path] = []
-    if version is not None:
-        clean_ver = validate_version(version)
-        candidates = [staging_dir / f'v{clean_ver}.failed']
-        sha_counters = [staging_dir / f'v{clean_ver}.sha_failures']
-    else:
-        candidates = sorted(staging_dir.glob('*.failed'))
-        sha_counters = sorted(staging_dir.glob('*.sha_failures'))
-    for path in candidates:
-        if path.is_file():
-            path.unlink(missing_ok=True)
-            removed.append(path)
-    for counter_path in sha_counters:
-        counter_path.unlink(missing_ok=True)
-    return removed
+def _marker_matches_sha(marker: Path, expected_sha: str) -> bool:
+    if not expected_sha or not marker.is_file():
+        return False
+    try:
+        return marker.read_text(encoding='utf-8').strip().lower() == expected_sha
+    except OSError:
+        return False
+
+
+def clear_failed_markers(
+    models_dir: Path,
+    version: str | None = None,
+    *,
+    lock_wait_seconds: float = DEFAULT_CLEAR_LOCK_WAIT_SECONDS,
+) -> list[Path]:
+    """Xoa tep cach ly .failed (va cac bo dem loi) duoi khoa .ota.lock de khong dua voi chu ky OTA."""
+    resolved_models = models_dir.resolve()
+    with _acquire_updater_lock(resolved_models, wait_seconds=lock_wait_seconds) as acquired:
+        if not acquired:
+            raise RuntimeError(
+                'Khong the xoa .failed vi mot tien trinh ota_updater khac dang giu khoa cap nhat.'
+            )
+        staging_dir = resolved_models / 'staging'
+        if not staging_dir.is_dir():
+            return []
+        removed: list[Path] = []
+        if version is not None:
+            clean_ver = validate_version(version)
+            candidates = [staging_dir / f'v{clean_ver}.failed']
+            aux_counters = [
+                staging_dir / f'v{clean_ver}.sha_failures',
+                staging_dir / f'v{clean_ver}.selftest_failures',
+            ]
+        else:
+            candidates = sorted(staging_dir.glob('*.failed'))
+            aux_counters = sorted(staging_dir.glob('*.sha_failures')) + sorted(
+                staging_dir.glob('*.selftest_failures')
+            )
+        for path in candidates:
+            if path.is_file():
+                path.unlink(missing_ok=True)
+                removed.append(path)
+        for counter_path in aux_counters:
+            counter_path.unlink(missing_ok=True)
+        return removed
 
 
 def run_once(
@@ -807,47 +924,54 @@ def _run_once_locked(
     expected_sha = str(latest.get('sha256', '')).strip().lower()
     if current_version == target_version:
         print(f'[OTA] Dang chay ban moi nhat v{current_version}.')
+        client.report(state='applied', current_version=current_version, target_version=target_version)
         return 0
 
     new_release_dir = (releases_dir / f'v{target_version}').resolve()
     _ensure_within(releases_dir, new_release_dir, 'thu muc release')
+    extracted_marker = staging_dir / f'v{target_version}.extracted'
     verified_marker = staging_dir / f'v{target_version}.verified'
     failed_marker = staging_dir / f'v{target_version}.failed'
     sha_fail_marker = staging_dir / f'v{target_version}.sha_failures'
+    selftest_fail_marker = staging_dir / f'v{target_version}.selftest_failures'
+    _ensure_within(staging_dir, extracted_marker, 'tep danh dau extracted')
     _ensure_within(staging_dir, verified_marker, 'tep danh dau verified')
     _ensure_within(staging_dir, failed_marker, 'tep danh dau failed')
     _ensure_within(staging_dir, sha_fail_marker, 'tep dem sai sha')
+    _ensure_within(staging_dir, selftest_fail_marker, 'tep dem loi self-test')
 
-    if expected_sha and failed_marker.is_file():
-        failed_sha = failed_marker.read_text(encoding='utf-8').strip().lower()
-        if failed_sha == expected_sha:
-            print(
-                f'[OTA] Bo qua ban v{target_version} (sha256={expected_sha[:12]}...) '
-                'vi da bi cach ly do loi xac dinh o chu ky truoc (chay --clear-failed neu muon thu lai).'
-            )
-            return 0
+    if _marker_matches_sha(failed_marker, expected_sha):
+        print(
+            f'[OTA] Bo qua ban v{target_version} (sha256={expected_sha[:12]}...) '
+            'vi da bi cach ly do loi xac dinh o chu ky truoc (chay --clear-failed neu muon thu lai).'
+        )
+        return 0
 
-    already_verified = False
-    if new_release_dir.is_dir() and verified_marker.is_file():
-        if verified_marker.read_text(encoding='utf-8').strip().lower() == expected_sha:
-            try:
-                _run_self_test(new_release_dir, self_test_python=self_test_python)
-                already_verified = True
-                print(f'[OTA] Tai su dung ban v{target_version} da tai va kiem tra truoc do.')
-            except Exception:  # noqa: BLE001
-                already_verified = False
+    # Cong idle som: khong tai, giai nen hay chay self-test ONNX tranh CPU khi may dang dem thuoc.
+    if _is_batch_running(batch_lock_file, max_age_seconds=batch_lock_max_age_seconds):
+        print(f'[OTA] May dang chay me ({batch_lock_file} ton tai). Hoan cap nhat ban v{target_version}.')
+        client.report(state='idle', current_version=current_version, target_version=target_version)
+        return 0
 
-    if not already_verified:
-        print(f'[OTA] Phat hien ban moi: v{target_version} (hien tai: {current_version or "chua co"})')
-        client.report(state='downloading', current_version=current_version, target_version=target_version)
+    already_extracted = new_release_dir.is_dir() and (
+        _marker_matches_sha(extracted_marker, expected_sha)
+        or _marker_matches_sha(verified_marker, expected_sha)
+    )
+    bundle_path = staging_dir / f'pill-model-v{target_version}.tar.gz'
+    _ensure_within(staging_dir, bundle_path, 'tep goi tai ve')
+    extracted_ok = already_extracted
 
-        bundle_path = staging_dir / f'pill-model-v{target_version}.tar.gz'
-        _ensure_within(staging_dir, bundle_path, 'tep goi tai ve')
-        try:
+    try:
+        if already_extracted:
+            print(f'[OTA] Tai su dung ban v{target_version} da tai va kiem tra SHA truoc do.')
+            client.report(state='verifying', current_version=current_version, target_version=target_version)
+        else:
+            print(f'[OTA] Phat hien ban moi: v{target_version} (hien tai: {current_version or "chua co"})')
+            client.report(state='downloading', current_version=current_version, target_version=target_version)
             client.download_bundle(str(latest['download_url']), bundle_path)
             actual_sha = sha256_file(bundle_path)
             if actual_sha != expected_sha:
-                streak = _record_sha_mismatch(sha_fail_marker, expected_sha)
+                streak = _record_failure_streak(sha_fail_marker, expected_sha)
                 if streak >= MAX_CONSECUTIVE_SHA_MISMATCHES:
                     sha_fail_marker.unlink(missing_ok=True)
                     raise _CorruptBundleError(
@@ -861,28 +985,56 @@ def _run_once_locked(
 
             client.report(state='verifying', current_version=current_version, target_version=target_version)
             safe_extract_tar_gz(bundle_path, new_release_dir)
-            _run_self_test(new_release_dir, self_test_python=self_test_python)
             bundle_path.unlink(missing_ok=True)
             staging_dir.mkdir(parents=True, exist_ok=True)
-            _atomic_write_text(verified_marker, expected_sha)
-        except Exception as error:  # noqa: BLE001
+            _atomic_write_text(extracted_marker, expected_sha)
+            extracted_ok = True
+
+        _run_self_test(new_release_dir, self_test_python=self_test_python)
+        selftest_fail_marker.unlink(missing_ok=True)
+        staging_dir.mkdir(parents=True, exist_ok=True)
+        _atomic_write_text(verified_marker, expected_sha)
+    except Exception as error:  # noqa: BLE001
+        bundle_path.unlink(missing_ok=True)
+        verified_marker.unlink(missing_ok=True)
+        report_msg = str(error)
+
+        if isinstance(error, _CorruptBundleError):
+            extracted_marker.unlink(missing_ok=True)
+            selftest_fail_marker.unlink(missing_ok=True)
             shutil.rmtree(new_release_dir, ignore_errors=True)
-            bundle_path.unlink(missing_ok=True)
-            verified_marker.unlink(missing_ok=True)
-            if expected_sha and isinstance(error, _CorruptBundleError):
+            if expected_sha:
                 try:
                     staging_dir.mkdir(parents=True, exist_ok=True)
                     _atomic_write_text(failed_marker, expected_sha)
                 except OSError:
                     pass
-            print(f'[OTA] Loi tai/kiem tra v{target_version}: {error}', file=sys.stderr)
-            client.report(
-                state='failed',
-                current_version=current_version,
-                target_version=target_version,
-                last_error=str(error),
-            )
-            return 1
+        elif extracted_ok:
+            st_streak = _record_failure_streak(selftest_fail_marker, expected_sha) if expected_sha else 1
+            if expected_sha and st_streak >= MAX_CONSECUTIVE_SELFTEST_FAILURES:
+                selftest_fail_marker.unlink(missing_ok=True)
+                extracted_marker.unlink(missing_ok=True)
+                shutil.rmtree(new_release_dir, ignore_errors=True)
+                try:
+                    staging_dir.mkdir(parents=True, exist_ok=True)
+                    _atomic_write_text(failed_marker, expected_sha)
+                except OSError:
+                    pass
+                report_msg = f'Self-test loi {st_streak} chu ky lien tiep (da cach ly): {error}'
+            else:
+                report_msg = f'{error} (thu lai {st_streak}/{MAX_CONSECUTIVE_SELFTEST_FAILURES})'
+        else:
+            extracted_marker.unlink(missing_ok=True)
+            shutil.rmtree(new_release_dir, ignore_errors=True)
+
+        print(f'[OTA] Loi tai/kiem tra v{target_version}: {report_msg}', file=sys.stderr)
+        client.report(
+            state='failed',
+            current_version=current_version,
+            target_version=target_version,
+            last_error=report_msg,
+        )
+        return 1
 
     # Idle gate: khong doi model giua luc me dem dang chay.
     if _is_batch_running(batch_lock_file, max_age_seconds=batch_lock_max_age_seconds):
@@ -931,7 +1083,9 @@ def _run_once_locked(
                     report_state = 'failed'
                     report_error = err_msg
 
+                extracted_marker.unlink(missing_ok=True)
                 verified_marker.unlink(missing_ok=True)
+                selftest_fail_marker.unlink(missing_ok=True)
                 if old_target is None or old_target.resolve() != new_release_dir.resolve():
                     shutil.rmtree(new_release_dir, ignore_errors=True)
                 if expected_sha:
@@ -993,6 +1147,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         action='store_true',
         help='Xoa cac tep cach ly staging/*.failed de thu tai/ap dung lai thu cong',
     )
+    parser.add_argument(
+        '--lock-wait',
+        type=float,
+        default=DEFAULT_CLEAR_LOCK_WAIT_SECONDS,
+        help='Thoi gian cho khoa .ota.lock (giay) khi chay --clear-failed (mac dinh 10s)',
+    )
     parser.add_argument('--no-systemd', action='store_true', help='Bo qua systemctl (dung khi test tren PC)')
     parser.add_argument('--health-wait', type=float, default=10.0)
     parser.add_argument('--keep-releases', type=int, default=3)
@@ -1004,7 +1164,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     if args.clear_failed:
-        removed = clear_failed_markers(args.models_dir)
+        try:
+            removed = clear_failed_markers(args.models_dir, lock_wait_seconds=args.lock_wait)
+        except RuntimeError as error:
+            print(f'[OTA] {error}', file=sys.stderr)
+            return 1
         print(f'[OTA] Da xoa {len(removed)} tep cach ly (.failed) trong {args.models_dir / "staging"}.')
         if not args.once:
             return 0

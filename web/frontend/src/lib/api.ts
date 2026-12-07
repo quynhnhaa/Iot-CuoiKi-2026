@@ -395,6 +395,7 @@ export type TrainingJob = {
   note: string | null
   release_id: number | null
   log: string | null
+  log_truncated: boolean
   created_at: string
   started_at: string | null
   last_seen_at: string | null

@@ -21,6 +21,7 @@ class TrainingJobRead(BaseModel):
     note: str | None
     release_id: int | None
     log: str | None
+    log_truncated: bool = False
     created_at: datetime
     started_at: datetime | None
     last_seen_at: datetime | None = None
