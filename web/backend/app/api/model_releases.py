@@ -40,6 +40,7 @@ from app.schemas.model_release import (
     DeviceOtaStatusRead,
     ModelReleaseRead,
 )
+from app.services import model_sync
 from app.services.notifications import notify
 from app.services.quality_gate import evaluate_quality_gate, validate_manifest_evaluation
 
@@ -518,7 +519,7 @@ def publish_release(
         title='Đã xuất bản phiên bản AI mới',
         message=(
             f'{admin.username} đã xuất bản model v{release.version}. '
-            'Raspberry Pi sẽ tải về ở lần kiểm tra kế tiếp.'
+            'Web đã báo máy đếm cập nhật; máy đang chạy mẻ thì cập nhật khi mẻ kết thúc.'
         ),
         actor_id=admin.id,
     )
@@ -531,11 +532,14 @@ def publish_release(
             'Có thao tác xuất bản khác đang diễn ra, vui lòng thử lại',
         ) from None
     session.refresh(release)
-    return _to_release_read(
+    read = _to_release_read(
         release,
         _resolve_usernames(session, [release]),
         published_release=release,
     )
+    # Bao Pi cap nhat ngay. Pi ban (dang chay me) -> cap nhat khi me ket thuc (batch_state).
+    read.pi_update = model_sync.request_update()
+    return read
 
 
 @router.delete('/{release_id}', status_code=status.HTTP_204_NO_CONTENT)

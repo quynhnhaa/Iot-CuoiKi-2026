@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from sqlalchemy.orm import Session
 
 from app.models import Batch, BatchStatus
-from app.services import machine
+from app.services import machine, model_sync
 
 # Chuyen trang thai hop le; khong cho nhay tuy y tu bat ky dashboard nao.
 #
@@ -63,4 +63,7 @@ def apply_status(batch: Batch, target: BatchStatus, session: Session) -> Batch:
     # Dung / huy: luon doi trang thai, bao may sau; may loi khong chan nguoi van hanh.
     if changed and target in (BatchStatus.PAUSED, BatchStatus.DONE, BatchStatus.ABORTED):
         machine.stop(batch.id)
+    # Me vua ket thuc: neu co model moi dang cho thi bao Pi cap nhat (Pi tu choi khi dang chay me).
+    if changed and target in (BatchStatus.DONE, BatchStatus.ABORTED) and model_sync.needs_update(session):
+        model_sync.request_update_in_background()
     return batch

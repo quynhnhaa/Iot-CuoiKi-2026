@@ -381,6 +381,13 @@ export type ModelRelease = {
   published_by_username: string | null
   created_at: string
   published_at: string | null
+  // Chi co trong response cua publish: ket qua web goi Pi cap nhat ngay.
+  pi_update?: PiUpdateResult | null
+}
+
+export type PiUpdateResult = {
+  state: 'started' | 'busy' | 'offline' | 'disabled' | 'error'
+  message: string
 }
 
 export type DeviceOtaStatus = {
@@ -671,5 +678,6 @@ export const api = {
   publishModelRelease: (id: number) =>
     request<ModelRelease>(`/model-releases/${id}/publish`, { method: 'POST' }),
   listDeviceOtaStatuses: () => request<DeviceOtaStatus[]>('/model-releases/devices'),
+  requestPiModelUpdate: () => request<PiUpdateResult>('/machine/update-model', { method: 'POST' }),
   deleteModelRelease: (id: number) => request<void>(`/model-releases/${id}`, { method: 'DELETE' }),
 }

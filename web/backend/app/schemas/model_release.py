@@ -59,6 +59,8 @@ class ModelReleaseRead(BaseModel):
     published_by_username: str | None = None
     created_at: datetime
     published_at: datetime | None
+    # Ket qua goi Pi cap nhat ngay sau khi xuat ban (chi co trong response cua publish).
+    pi_update: dict[str, Any] | None = None
 
 
 class DeviceLatestModelRead(BaseModel):

@@ -7,6 +7,7 @@ import {
   type DeviceOtaState,
   type DeviceOtaStatus,
   type ModelRelease,
+  type PiUpdateResult,
   type QualityGateMetrics,
   type QualityGateStatus,
   type ReleaseStatus,
@@ -150,9 +151,36 @@ export function ModelReleasesPage() {
     setBusy(true)
     setError(null)
     try {
-      await api.publishModelRelease(release.id)
+      const published = await api.publishModelRelease(release.id)
       notifications.refresh()
-      toast.success(`Đã xuất bản v${release.version}. Các máy Raspberry Pi sẽ tự tải về ở chu kỳ kiểm tra kế tiếp.`)
+      showPiUpdate(`Đã xuất bản v${release.version}.`, published.pi_update)
+      await reload()
+    } catch (err) {
+      toast.error((err as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  function showPiUpdate(prefix: string, result: PiUpdateResult | null | undefined) {
+    const state = result?.state
+    if (state === 'started') {
+      toast.success(`${prefix} Máy đếm đang tải và nạp model mới (vài phút).`)
+    } else if (state === 'busy') {
+      toast.info(`${prefix} Máy đếm đang bận (${result?.message}); sẽ tự cập nhật khi mẻ kết thúc.`)
+    } else if (state === 'disabled') {
+      toast.info(`${prefix} Web chưa nối máy đếm (WEB_MACHINE_URL); Pi sẽ cập nhật khi khởi động lại.`)
+    } else {
+      toast.warning(
+        `${prefix} Không báo được máy đếm (${result?.message ?? 'không rõ'}). Bấm "Cập nhật lại máy" khi máy bật lại, hoặc khởi động lại Pi.`,
+      )
+    }
+  }
+
+  async function requestPiUpdate() {
+    setBusy(true)
+    try {
+      showPiUpdate('', await api.requestPiModelUpdate())
       await reload()
     } catch (err) {
       toast.error((err as Error).message)
@@ -397,6 +425,14 @@ export function ModelReleasesPage() {
       <section className="card">
         <div className="card-header">
           <h2>Trạng thái cập nhật của Raspberry Pi</h2>
+          <button
+            className="btn secondary sm"
+            disabled={busy}
+            title="Nhờ máy đếm tải bản đang phát hành ngay (vd máy tắt lúc xuất bản)"
+            onClick={() => void requestPiUpdate()}
+          >
+            Cập nhật lại máy
+          </button>
         </div>
         {loading ? (
           <div className="empty">
