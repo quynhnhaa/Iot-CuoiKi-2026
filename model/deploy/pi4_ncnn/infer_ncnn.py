@@ -1,4 +1,5 @@
 """EXPERIMENTAL: the Pi 4 pipeline of infer.py with NCNN instead of ONNX Runtime (default 3 models + ConvNeXt recognizers + defect cascade)."""
+import functools
 import inspect
 import os
 import time
@@ -27,6 +28,7 @@ _predict=infer.predict
 _signature=inspect.signature(_predict)
 
 
+@functools.wraps(_predict)  # keep infer.predict's signature visible to inspect (and callers)
 def predict(*args,**kwargs):
     """infer.predict plus the cascade defect option; other options pass straight through."""
     bound=_signature.bind(*args,**kwargs);bound.apply_defaults();options=bound.arguments
