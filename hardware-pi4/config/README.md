@@ -46,7 +46,14 @@ Mọi thông số của chương trình nằm trong 3 file JSON ở thư mục n
 | `zoom`, `pan_x`, `pan_y` | Zoom (1 tới `max_zoom`) và dịch khung (-1 tới 1) |
 | `sharpness`, `ev`, `contrast`, `saturation` | Độ nét, độ sáng (EV), tương phản, độ đậm màu. Mặc định: 1.3, **-1.5**, 1.1, 1.1 |
 | `awb_auto` | `true` = camera tự cân bằng trắng (màu có thể trôi theo vật trong khay). `false` = khoá màu bằng 2 gain dưới. Nút "Khoá bằng giấy trắng" tự đặt `false` |
-| `red_gain`, `blue_gain` | Gain kênh đỏ / xanh dương khi khoá cân bằng trắng (0.3–8). Nút "Khoá bằng giấy trắng" tự tính |
+| `red_gain`, `blue_gain` | Gain kênh đỏ / xanh dương khi khoá cân bằng trắng (0.3–8). Nút "Khoá bằng giấy trắng" tự tính, tự bù màu sẽ tự chỉnh tiếp |
+| `wb_track` | `true` = **tự bù màu**: sau khi khoá bằng giấy trắng, khi ánh sáng đổi màu thì tự chỉnh 2 gain cho ảnh về đúng màu lúc khoá (so với ảnh mốc `config/wb_ref.png`). Kéo tay thanh gain thì tự tắt |
+
+**Tự bù màu.** Lúc bấm "Khoá bằng giấy trắng", chương trình chụp một ảnh mốc thu nhỏ (`config/wb_ref.png`, không commit).
+Sau đó cứ 0.5 giây nó so ảnh camera với ảnh mốc: nền khay, thành khay không đổi màu theo thuốc, nên nếu cả khung cùng ngả
+một màu thì đó là do đèn, và nó chỉnh gain để bù. Ánh sáng lệch lớn (trên 8%) thì tạm ngừng predict, bù xong (thường 3–5 giây) thì predict lại.
+Ảnh mốc bị bỏ khi đổi khung hình, chất lượng, lật, zoom, dịch khung, tương phản hoặc độ đậm màu: khi đó cần bấm khoá lại.
+Không đo được (thuốc che gần hết khung, quá tối) thì giữ nguyên gain. Hai khay phải cùng màu nền thì mới bù đúng cho cả hai.
 
 **Chỉ sửa tay:**
 

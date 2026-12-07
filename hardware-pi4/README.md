@@ -17,6 +17,7 @@ Chương trình chạy trên Raspberry Pi 4 để điều khiển máy đếm th
 | [HUONG_DAN_LAP_MACH_STEPPER.md](HUONG_DAN_LAP_MACH_STEPPER.md) | Linh kiện, sơ đồ nối dây, xử lý sự cố |
 | [test_stepper_pins.py](test_stepper_pins.py) | Kiểm tra dây IN1–IN4 của từng động cơ bước |
 | [test_camera_record.py](test_camera_record.py) | Kiểm tra camera và quay video |
+| [color_track.py](color_track.py), [test_color_track.py](test_color_track.py) | Tự bù màu khi ánh sáng đổi (sau khi khoá bằng giấy trắng) và kiểm thử của nó |
 
 ## Cài đặt (một lần)
 

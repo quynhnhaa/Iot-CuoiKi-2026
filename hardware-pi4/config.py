@@ -52,6 +52,7 @@ DEFAULTS = {
         "awb_auto": True,          # True = camera tự cân bằng trắng. False = dùng red_gain / blue_gain cố định
         "red_gain": 1.6,
         "blue_gain": 1.6,
+        "wb_track": True,          # sau khi khoá bằng giấy trắng: tự bù khi ánh sáng đổi màu (so với ảnh mốc)
         # chỉ sửa tay
         "view_width": 1080,
         "jpeg_quality": 85,

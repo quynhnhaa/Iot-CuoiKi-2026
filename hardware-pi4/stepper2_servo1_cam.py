@@ -44,6 +44,8 @@ except ImportError:
 
 import cv2
 import numpy as np
+
+import color_track
 from flask import (Flask, Response, abort, jsonify, render_template, request,
                    send_from_directory)
 
@@ -105,8 +107,15 @@ IMAGE_TUNING = {
 # Các khoá camera chỉnh trên web (lưu lại vào config/camera.json)
 # Cân bằng trắng: gain kênh đỏ / xanh dương (khoá màu khi awb_auto = False)
 WB_GAIN_RANGE = (0.3, 8.0)
+# Tự bù màu (wb_track): lúc khoá bằng giấy trắng chụp 1 ảnh mốc (config/wb_ref.png). Sau đó mỗi
+# WB_TRACK_EVERY giây so ảnh với mốc: ánh sáng ngả màu -> chỉnh gain cho ảnh về đúng màu lúc khoá.
+WB_REF_FILE = os.path.join(config_files.CONFIG_DIR, "wb_ref.png")
+WB_TRACK_EVERY = 0.5          # giây giữa 2 lần đo
+WB_ADJ = 0.02                 # lệch > 2% thì chỉnh gain (lặng lẽ, không chặn predict)
+WB_BUSY_ON = 0.08             # lệch > 8%: "đang bù màu" -> tạm chưa predict, bù xong thì predict lại
+WB_BUSY_OFF = 0.04            # ... và chỉ hết "đang bù" khi lệch < 4% (ngưỡng trễ: nhiễu đo không bật/tắt liên tục)
 CAM_DEFAULTS = {k: _CD[k] for k in ("mode", "quality", "hflip", "vflip", "zoom", "pan_x", "pan_y",
-                                    *IMAGE_TUNING, "awb_auto", "red_gain", "blue_gain")}
+                                    *IMAGE_TUNING, "awb_auto", "red_gain", "blue_gain", "wb_track")}
 BITRATE = CAM["record_bitrate"]
 VIEW_WIDTH = CAM["view_width"]
 MAX_ZOOM = CAM["max_zoom"]
@@ -436,6 +445,23 @@ class Camera:
         self.base_crop = None
         self.focus, self.focus_peak = None, 0.0
         self.center_rgb = None        # màu trung bình (R, G, B) vùng giữa khung, để so với ảnh huấn luyện
+        # tự bù màu theo ảnh mốc
+        self.wb_ref = None
+        if os.path.isfile(WB_REF_FILE):
+            img = cv2.imread(WB_REF_FILE)
+            if img is not None and img.shape[:2][::-1] == color_track.REF_SIZE:
+                self.wb_ref = img.astype(np.float32)
+        self.wb_mask = color_track.center_mask()
+        self.wb_cast = None           # (đỏ, xanh dương, độ tin cậy) so với lúc khoá
+        self.wb_busy = False          # đang bù (lệch > WB_BUSY_ON, tới khi < WB_BUSY_OFF) -> predict đợi
+        self.wb_seq = 0               # tăng mỗi khi bù xong 1 lần lệch lớn -> predict lại
+        self.wb_note = ""
+        self._wb_t = 0.0
+        self._wb_set_t = 0.0
+        self._wb_big = False
+        self._wb_over = 0             # số lần đo liên tiếp lệch > WB_BUSY_ON
+        self.wb_n = 0                 # đếm số lần đo (chu trình tự động đợi đo thêm sau khi predict chốt)
+        self.wb_big_t = 0.0           # lần cuối đo thấy lệch > WB_BUSY_ON (kể cả thoáng qua)
         self.last_raw = None          # ảnh gốc mới nhất (BGR) cho PillAnalyzer
         self._set_view_size()
         try:
@@ -550,12 +576,95 @@ class Camera:
         if error:
             self._apply_tuning()                 # trả lại cân bằng trắng như trước khi bấm
             return False, error
-        self.cfg.update(awb_auto=False, red_gain=round(r_gain, 3), blue_gain=round(b_gain, 3))
+        self.cfg.update(awb_auto=False, red_gain=round(r_gain, 3), blue_gain=round(b_gain, 3), wb_track=True)
         self._apply_tuning()
+        self._wait_gains((self.cfg["red_gain"], self.cfg["blue_gain"]))
+        # Ảnh mốc cho tự bù màu: trung bình 3 khung, bỏ vùng giữa (giấy trắng sẽ được lấy ra)
+        self.wb_ref = np.mean([color_track.small(p.capture_array("main")) for _ in range(3)], axis=0)
+        os.makedirs(os.path.dirname(WB_REF_FILE), exist_ok=True)
+        cv2.imwrite(WB_REF_FILE, np.clip(self.wb_ref, 0, 255).astype(np.uint8))
+        self._wb_reset()
         self._save_cfg()
         rgb = lambda t: "(%d, %d, %d)" % tuple(round(x) for x in t)
         return True, f"Đã khoá cân bằng trắng: gain đỏ {r_gain:.2f}, xanh dương {b_gain:.2f}. " \
                      f"Vùng giữa {rgb(before)} -> {rgb((r, g, b))}"
+
+    # ---------- tự bù màu khi ánh sáng đổi ----------
+    def _wb_reset(self):
+        self.wb_cast, self.wb_busy, self._wb_big, self.wb_note = None, False, False, ""
+        self._wb_over = 0
+
+    def _wb_drop_ref(self, why):
+        """Khung hình / chỉnh ảnh đổi -> ảnh mốc không còn khớp từng điểm -> bỏ, cần khoá lại."""
+        if self.wb_ref is not None:
+            self.wb_ref = None
+            try:
+                os.remove(WB_REF_FILE)
+            except OSError:
+                pass
+            print(f"[Camera] Bỏ ảnh mốc màu ({why}) - bấm Khoá bằng giấy trắng lại để tự bù màu")
+        self._wb_reset()
+
+    def _track_wb(self, img, md):
+        """Gọi mỗi khung trên luồng camera. Mỗi WB_TRACK_EVERY s: đo lệch màu so với mốc, chỉnh gain bù một nửa."""
+        c = self.cfg
+        if c["awb_auto"] or not c["wb_track"] or self.wb_ref is None:
+            self.wb_busy = False
+            return
+        now = time.monotonic()
+        if now - self._wb_t < WB_TRACK_EVERY:
+            return
+        got = md.get("ColourGains")
+        want = (c["red_gain"], c["blue_gain"])
+        if (got and (abs(got[0] - want[0]) > 0.02 or abs(got[1] - want[1]) > 0.02)
+                and now - self._wb_set_t < 5):
+            return                                   # gain vừa đặt chưa có hiệu lực -> đo sau
+        self._wb_t = now
+        est = color_track.estimate_cast(color_track.small(img), self.wb_ref, self.wb_mask)
+        if est is None:
+            # khay bị che gần hết / quá tối: giữ gain, không chặn predict
+            self.wb_cast, self.wb_busy = None, False
+            self.wb_note = "không đo được (khung khác ảnh mốc quá nhiều / quá tối) - giữ gain"
+            return
+        r, b, agree = est
+        self.wb_cast = (r, b, agree)
+        self.wb_note = ""
+        self.wb_n += 1
+        err = max(abs(r - 1), abs(b - 1))
+        was_busy = self.wb_busy
+        if err > WB_BUSY_ON:
+            self.wb_big_t = now
+            self._wb_over += 1
+            if self._wb_over >= 2:               # 2 lần liên tiếp: đèn đổi thật (1 lần = camera đang chỉnh phơi sáng)
+                self.wb_busy = self._wb_big = True
+        else:
+            self._wb_over = 0
+            if err < WB_BUSY_OFF:
+                self.wb_busy = False
+        if err > WB_ADJ:
+            rg, bg = color_track.corrected_gains(c["red_gain"], c["blue_gain"], (r, b), *WB_GAIN_RANGE)
+            c["red_gain"], c["blue_gain"] = round(rg, 3), round(bg, 3)
+            self.picam.set_controls({"AwbEnable": False, "ColourGains": (c["red_gain"], c["blue_gain"])})
+            self._wb_set_t = now
+        if was_busy and not self.wb_busy:            # vừa bù xong
+            if self._wb_big:
+                self.wb_seq += 1
+                self._wb_big = False
+                print(f"[Camera] Ánh sáng đổi màu -> đã bù xong: gain đỏ {c['red_gain']}, "
+                      f"xanh dương {c['blue_gain']}")
+            self._save_cfg()
+
+    @property
+    def wb_unsettled(self):
+        """Đang bù màu, hoặc lần đo vừa rồi đã thấy lệch lớn (có thể đèn vừa đổi) -> chưa nên predict."""
+        return self.wb_busy or self._wb_over > 0
+
+    def wb_state(self):
+        c = self.cfg
+        return {"track": bool(c["wb_track"]), "ref": self.wb_ref is not None,
+                "active": bool(c["wb_track"] and not c["awb_auto"] and self.wb_ref is not None),
+                "cast": [round(x, 3) for x in self.wb_cast] if self.wb_cast else None,
+                "busy": self.wb_busy, "seq": self.wb_seq, "note": self.wb_note}
 
     def _crop_rect(self, reset=False):
         """Vùng cắt trên cảm biến (x, y, w, h) theo zoom + dịch khung, giữ đúng tỉ lệ khung."""
@@ -615,6 +724,9 @@ class Camera:
             if d.get(k) is not None:
                 new[k] = round(clamp(float(d[k]), *WB_GAIN_RANGE), 3)
                 new["awb_auto"] = False           # kéo thanh gain = chỉnh tay -> tắt AWB tự động
+                new["wb_track"] = False           # và tắt tự bù màu (không thì nó kéo gain về lại)
+        if d.get("wb_track") is not None:
+            new["wb_track"] = bool(d["wb_track"])
         if d.get("reset"):
             new.update(zoom=1.0, pan_x=0.0, pan_y=0.0)
         new["zoom"] = clamp(new["zoom"], 1.0, MAX_ZOOM)
@@ -623,6 +735,13 @@ class Camera:
         need_reconfig = any(new[k] != self.cfg[k] for k in ("mode", "quality", "hflip", "vflip"))
         if need_reconfig and self.encoder is not None:
             return False, "Đang quay video - dừng quay rồi mới đổi khung / chất lượng / lật ảnh"
+        # Ảnh mốc so từng điểm ảnh: đổi khung / lật / zoom / dịch / tương phản / độ đậm màu thì không còn khớp
+        changed = [k for k in ("mode", "quality", "hflip", "vflip", "zoom", "pan_x", "pan_y",
+                               "contrast", "saturation") if new[k] != self.cfg[k]]
+        if changed:
+            self._wb_drop_ref("đổi " + ", ".join(changed))
+        if new["wb_track"] != self.cfg["wb_track"] or new["awb_auto"] != self.cfg["awb_auto"]:
+            self._wb_reset()
         self.cfg = new
         if need_reconfig:
             self._configure()
@@ -636,8 +755,14 @@ class Camera:
     def _grab_view(self):
         # RGB888 của picamera2 = thứ tự BGR, dùng thẳng với OpenCV.
         # (Không dùng luồng lores YUV420: chuyển màu bị đảo đỏ/xanh dương.)
-        img = self.picam.capture_array("main")
+        req = self.picam.capture_request()
+        try:
+            img = req.make_array("main")      # bản sao, dùng được sau khi release
+            md = req.get_metadata()
+        finally:
+            req.release()
         self.last_raw = img
+        self._track_wb(img, md)
         self._n += 1
         if self._n % FOCUS_EVERY == 0:
             self._measure_focus(img)
@@ -723,7 +848,8 @@ class Camera:
                 "elapsed": int(time.time() - self.rec_start) if rec else 0,
                 "frame": {**self.cfg, "info": "%dx%d, %d fps" % (*self._mode()[0], self._mode()[2])},
                 "focus": round((self.focus or 0) * 10), "focus_peak": round(self.focus_peak * 10),
-                "center_rgb": [round(x) for x in self.center_rgb] if self.center_rgb else None}
+                "center_rgb": [round(x) for x in self.center_rgb] if self.center_rgb else None,
+                "wb": self.wb_state()}
 
     def start_record(self):
         return self._call(self._start_record)
@@ -838,7 +964,16 @@ class PillAnalyzer:
             return
         gate = self.MotionGate() if PILL_USE_GATE else None
         last_bgr = None
+        wb_seq = self.camera.wb_seq
         while self.on:
+            if self.camera.wb_unsettled:        # ánh sáng vừa đổi màu, camera đang bù -> chưa predict
+                self.waiting = True
+                time.sleep(0.05)
+                continue
+            if self.camera.wb_seq != wb_seq:    # vừa bù màu xong -> predict lại cảnh hiện tại
+                wb_seq = self.camera.wb_seq
+                if gate is not None:
+                    gate.forget()
             bgr = self.camera.last_raw
             if bgr is None:
                 self.error = "Không có ảnh từ camera"
@@ -855,6 +990,10 @@ class PillAnalyzer:
                 self.waiting = trigger is None
                 if trigger is None:             # cảnh đang động hoặc không đổi -> bỏ qua
                     continue
+            if self.camera.wb_unsettled:        # đèn đổi đúng lúc cảnh vừa yên -> đợi bù xong
+                if gate is not None:
+                    gate.forget()
+                continue
             try:
                 self.run_predict(bgr, trigger)
             except Exception as e:
@@ -1010,6 +1149,8 @@ class PillRecorder:
                 # OpenCV không vẽ được chữ có dấu -> chữ trên video để không dấu / tiếng Anh
                 st = "predict: OFF" if not p.on else ("predict: loading model" if p.loading else
                                                      "predict: waiting for scene change" if p.waiting else "")
+                if self.camera.wb_busy:
+                    st += "  color: correcting light change"
                 secs = int(time.time() - self.start_t)
                 st = (f"REC {secs // 60:02d}:{secs % 60:02d}  " + st).strip()
                 img = draw_pill_overlay(frame, p.last_result if p.on else None, st)
@@ -1416,20 +1557,42 @@ class AutoCycle:
     def _final(self, tray):
         """Predict đủ 3 model. Khay đổi trong lúc predict (vừa lọt viên) -> đợi yên rồi predict lại."""
         c = self.cfg
-        bgr = self.camera.last_raw
+        bgr = self._wait_color(tray) if self.camera.wb_busy else self.camera.last_raw
         for attempt in range(c["max_repredict"] + 1):
             self._check()
             ref = self._gray(bgr)
+            wb_seq = self.camera.wb_seq
+            t_pred = time.monotonic()
             self._set_step(f"Khay {tray}: predict đủ 3 model...")
             res = self.pill.run_predict(bgr, f"chốt khay {tray}")
             gate = self.pill.MotionGate()
             now_bgr = self._frame()
-            if (gate.changed_fraction(self._gray(now_bgr), ref) <= gate.change_fraction
-                    or attempt == c["max_repredict"]):
+            # Đèn đổi đúng lúc đang predict: bộ đo màu (0.5 s/lần) có thể chưa kịp báo -> đợi nó đo thêm 2 lần
+            if self.camera.wb_state()["active"]:
+                n0, end = self.camera.wb_n, time.monotonic() + 3
+                while self.camera.wb_n < n0 + 2 and time.monotonic() < end:
+                    self._sleep(0.05)
+            color_changed = (self.camera.wb_busy or self.camera.wb_seq != wb_seq
+                             or self.camera.wb_big_t > t_pred)
+            if attempt == c["max_repredict"] or (
+                    not color_changed
+                    and gate.changed_fraction(self._gray(now_bgr), ref) <= gate.change_fraction):
                 return res
+            if color_changed:
+                self._set_step(f"Khay {tray}: ánh sáng đổi màu trong lúc predict -> bù màu xong rồi predict lại")
+                bgr = self._wait_color(tray)
+                continue
             self._set_step(f"Khay {tray}: khay thay đổi trong lúc predict -> đợi yên rồi predict lại")
             self.need_still = c["settle"]
             bgr = self._watch(lambda g, now: self.still_s >= c["settle"], count_live=False)
+
+    def _wait_color(self, tray, timeout=10.0):
+        """Đợi camera bù màu xong (tối đa `timeout` s, không kẹt mãi), trả về khung mới nhất."""
+        self._set_step(f"Khay {tray}: ánh sáng đổi màu -> đợi camera bù màu")
+        end = time.monotonic() + timeout
+        while self.camera.wb_busy and time.monotonic() < end:
+            self._sleep(0.1)
+        return self._frame(self.camera.last_raw)
 
     def _send(self, tray, res):
         """Lưu bản dự phòng, rồi gửi lên web ở luồng nền (chu trình chạy tiếp, không chờ mạng)."""
