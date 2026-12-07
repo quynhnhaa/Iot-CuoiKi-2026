@@ -2,12 +2,13 @@ import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 
 import type { AppNotification } from '../lib/api'
+import { parseUtcDate } from '../lib/date'
 import { useNotifications } from '../lib/notifications'
 import { NOTIFICATION_LEVEL_LOOK } from '../lib/toast'
 import { Icon } from './Icon'
 
 function timeAgo(iso: string): string {
-  const then = new Date(iso)
+  const then = parseUtcDate(iso)
   const minutes = Math.floor((Date.now() - then.getTime()) / 60_000)
   if (minutes < 1) return 'Vừa xong'
   if (minutes < 60) return `${minutes} phút trước`
