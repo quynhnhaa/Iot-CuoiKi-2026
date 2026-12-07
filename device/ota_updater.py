@@ -754,6 +754,83 @@ def restart_and_check_service(service_name: str, wait_seconds: float) -> tuple[b
     return True, ''
 
 
+def _manifest_file_hashes(release_dir: Path) -> dict[str, str]:
+    """Doc manifest.files cua mot ban: {duong dan tuong doi: sha256 hex}. Loi -> {}."""
+    try:
+        manifest = json.loads((release_dir / 'manifest.json').read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return {}
+    files = manifest.get('files') if isinstance(manifest, dict) else None
+    if not isinstance(files, dict):
+        return {}
+    hashes: dict[str, str] = {}
+    for name, digest in files.items():
+        value = str(digest).strip().lower().removeprefix('sha256:')
+        if isinstance(name, str) and len(value) == 64:
+            hashes[name] = value
+    return hashes
+
+
+def dedupe_release_files(new_release_dir: Path, releases_dir: Path) -> int:
+    """Thay file trung noi dung voi ban cu bang hard link (detector/defect giong het moi ban).
+
+    Moi ban van du file va doc lap: xoa ban cu chi bot 1 lien ket, file van con cho ban kia.
+    Chi lien ket khi SHA-256 cua file cu (tinh lai that, khong tin manifest) khop SHA cua ban moi.
+    Loi (khac o dia, he thong file khong ho tro...) thi giu ban sao nhu cu. Tra ve so byte tiet kiem.
+    """
+    wanted = _manifest_file_hashes(new_release_dir)
+    if not wanted or not releases_dir.is_dir():
+        return 0
+    new_resolved = new_release_dir.resolve()
+    # sha -> file cu da xac minh noi dung
+    sources: dict[str, Path] = {}
+    checked: set[Path] = set()
+    for other in sorted(releases_dir.iterdir()):
+        if not other.is_dir() or other.name.startswith('.') or other.resolve() == new_resolved:
+            continue
+        for name, digest in _manifest_file_hashes(other).items():
+            if digest in sources or digest not in wanted.values():
+                continue
+            candidate = other / name
+            try:
+                candidate = _ensure_within(other, candidate, 'tep ban cu')
+            except RuntimeError:
+                continue
+            if candidate in checked or not candidate.is_file() or candidate.is_symlink():
+                continue
+            checked.add(candidate)
+            if sha256_file(candidate) == digest:
+                sources[digest] = candidate
+
+    saved = 0
+    for name, digest in wanted.items():
+        source = sources.get(digest)
+        try:
+            target = _ensure_within(new_release_dir, new_release_dir / name, 'tep ban moi')
+        except RuntimeError:
+            continue
+        if source is None or not target.is_file() or target.is_symlink():
+            continue
+        tmp = target.with_name(f'.{target.name}.link-tmp')
+        try:
+            if os.path.samefile(source, target):
+                continue
+            # File moi cung phai dung la noi dung do: khong de hard link che mat goi khai sai SHA.
+            if sha256_file(target) != digest:
+                continue
+            size = target.stat().st_size
+            tmp.unlink(missing_ok=True)
+            os.link(source, tmp)
+            os.replace(tmp, target)
+            saved += size
+        except OSError as error:
+            tmp.unlink(missing_ok=True)
+            print(f'[OTA] Khong tao duoc hard link cho {name} ({error}); giu ban sao.')
+    if saved:
+        print(f'[OTA] Dung chung {saved / 1024 / 1024:.1f} MB voi ban cu (hard link).')
+    return saved
+
+
 def prune_old_releases(models_dir: Path, keep: int, protected: set[Path]) -> None:
     releases_dir = models_dir / 'releases'
     if not releases_dir.is_dir():
@@ -986,6 +1063,8 @@ def _run_once_locked(
             client.report(state='verifying', current_version=current_version, target_version=target_version)
             safe_extract_tar_gz(bundle_path, new_release_dir)
             bundle_path.unlink(missing_ok=True)
+            # Truoc self-test: self-test kiem SHA tung file tren dung bo cuc se chay that.
+            dedupe_release_files(new_release_dir, releases_dir)
             staging_dir.mkdir(parents=True, exist_ok=True)
             _atomic_write_text(extracted_marker, expected_sha)
             extracted_ok = True
