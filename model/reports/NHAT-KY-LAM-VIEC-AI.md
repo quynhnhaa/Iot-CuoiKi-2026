@@ -560,3 +560,351 @@ Chạy đánh giá đồng thời trên 3 tập dữ liệu: (1) 1.943 ROI thu�
 
 
 
+
+## 24–25/11/2026 — Gói Raspberry Pi 4, đếm theo lớp và notebook thử nghiệm dùng chung runtime
+
+**Yêu cầu và phạm vi:** người dùng triển khai trên **Raspberry Pi 4**, cơ cấu có thể giữ viên đứng yên để chụp. Kết quả cần nhận diện từng đối tượng và đếm theo từng lớp thuốc; mỗi viên hoặc mảnh rời rõ ràng tính là một đối tượng. Bộ lọc vụn li ti chỉ bật khi yêu cầu. Chưa tích hợp điều khiển motor/servo hoặc lệnh cho phép thả thuốc.
+
+### Những phần đã triển khai
+
+- Tạo [notebook nhận diện ảnh/video](../notebooks/nhan-dien-thuoc-anh-video.ipynb), hỗ trợ chọn DINOv2 VAIPE 11 lớp, 50 lớp hoặc captured5; xử lý từng bbox và tùy chọn kiểm lỗi.
+- Xuất gói **ONNX FP32 captured5**: YOLOv7 phát hiện, Scale-Aware DINOv2 nhận diện 5 thuốc tự chụp, EfficientNetV2-S kiểm lỗi. Bộ nhận diện 11/50 lớp VAIPE không nằm trong gói Pi mặc định. Không train lại khi chuyển định dạng.
+- Thêm [runtime Pi](../deploy/pi4/infer.py) dùng ONNX Runtime CPU, tiền xử lý tương ứng, nhận diện và kiểm lỗi **từng đối tượng kể cả khi nhiều bbox**. JSON có `count`, `class_counts`, `objects[*].recognition` và `objects[*].defect`; ảnh ghi nhãn, số thứ tự và bảng tổng theo lớp. Viên/mảnh bị dự đoán defective vẫn được đếm. `MULTIPLE_BOXES` chỉ mô tả số hộp, không còn chặn nhận diện.
+- Giữ `--count-only` để chỉ chạy detector; khi đó không có phân loại theo thuốc (`class_counts=null`). Confidence mặc định **0.25**, NMS IoU **0.45**. Lỗi xử lý có `count=null` và exit code khác 0, không coi là ảnh trống.
+- Với nhiều đối tượng trong **một ảnh**, tái sử dụng một ONNX session của từng tầng để chạy lần lượt các crop batch 1; giải phóng session trước khi chuyển sang tầng khác nhằm hạn chế RAM. **Chưa giữ session thường trực giữa các ảnh**; mỗi lần `predict()` vẫn nạp lại các tầng cần dùng.
+
+### Đồng bộ thuật toán đếm và lọc vụn
+
+Đã đọc các mục hiệu chuẩn và bộ lọc mới trong [notebook đếm viên/mảnh](../notebooks/dem-vien-va-manh-vo.ipynb). Hiệu chuẩn trên VAIPE chọn confidence 0.70/NMS 0.45, nhưng trên 14 ảnh multipill camera thì mốc 0.25 đúng 13/14 ảnh, mốc 0.70 đúng 10/14 ảnh. Không tự nâng confidence của gói Pi lên 0.70.
+
+Thêm **`--suppress-dust`, mặc định tắt**, khớp [bộ lọc dùng chung](../src/common/counting_dust.py): sau NMS, cần ít nhất 3 đối tượng score >=0.70 để lấy trung vị diện tích bbox; chỉ loại ứng viên có đồng thời diện tích <=10% mốc và score <0.50. Thiếu mốc thì không loại. Không dùng model defect để loại mảnh.
+
+Bộ lọc chạy **trước nhận diện và cộng theo lớp**. JSON lưu `raw_count`, `raw_detections`, `dust_candidates`, `needs_dust_review` và `dust_policy`; đối tượng bị loại được vẽ màu cam `DUST?`. Tổng và `class_counts` chỉ tính những đối tượng được giữ. Đây là heuristic phát triển; kết quả 14/14 sau thiết kế quy tắc là **development fit**, không phải test độc lập hoặc độ chính xác nghiệm thu camera Pi.
+
+### Thử nghiệm, cấu hình, đóng gói và chia sẻ
+
+- Tạo [notebook thử nghiệm gói Pi](../notebooks/thu-nghiem-goi-pi4.ipynb), nạp lại trực tiếp `infer.py` khi chạy suy luận và dùng cùng ONNX/CPU provider. Có xem kết quả từng đối tượng/theo lớp, so sánh lọc vụn bật/tắt và kiểm tra gói đã cũ hay chưa.
+- Thêm [runtime-config.json](../deploy/pi4/runtime-config.json): cell build lưu tham số đã thử, CLI Pi tự đọc cấu hình bên cạnh `infer.py`; cờ CLI ghi đè cấu hình. Báo lỗi nếu người dùng chỉ định đường dẫn `--config` không tồn tại.
+- Thêm [package.py](../deploy/pi4/package.py), đóng gói các file triển khai theo danh sách cho phép và ghi `package-manifest.json` với hash mã/cấu hình/model. Kiểm tra đồng bộ phát hiện nguồn khác gói; build tạo archive tạm rồi thay gói khi nguồn vẫn khớp. Cell build của notebook chạy test trước khi đóng gói.
+- Gói local: `model/runs/pi4/pill-ai-pi4-fp32.tar.gz`, khoảng **500 MiB nén**, ba model FP32 tổng khoảng **554 MiB**. Gói cần tải về, giải nén, cài requirements rồi chạy `infer.py`; file `.sha256` dùng đối chiếu tính toàn vẹn.
+- Tạo [notebook upload Hugging Face](../notebooks/upload-goi-pi4-huggingface.ipynb): kiểm tra phiên đăng nhập, gọi login khi thiếu/hết hạn token, upload gói/README/checksum và xác minh file trên Hub. Có cell mục 6 upload lại độc lập. README lấy cấu hình thực tế trong gói. Người dùng cho biết đã chuyển repo thành public; khi cập nhật repo đó cần `PRIVATE=False`. Không ghi token vào notebook.
+- Quy trình cập nhật: **lưu thuật toán trong runtime → thử notebook → lưu cấu hình/chạy test/build → upload → tải và giải nén lại trên Pi**. Sửa bảng/ảnh hiển thị trong notebook không tự sửa runtime; đổi checkpoint/kiến trúc vẫn cần xuất và đối chiếu ONNX. Thay đổi local không tự cập nhật Hub hoặc Pi.
+
+### Bằng chứng kiểm chứng đã thực hiện trên PC
+
+- Kiểm tra ONNX/PyTorch trên một ảnh thật: detector đạt allclose rtol/atol 1e-3, sai lệch tuyệt đối lớn nhất khoảng 0.004639; recognition khoảng 3.815e-6, defect khoảng 7.629e-6; lớp dự đoán recognition/defect giữ nguyên. Đây là kiểm tra chuyển đổi bước đầu, không phải benchmark accuracy.
+- ONNX ảnh ghép hai loại trả haxium40=1 và neuropyl800=1; mẫu hai mảnh trả betahistin24at=2. Trên ảnh phát triển có vụn, lọc giữ 9 từ 10 bbox, lưu một ứng viên cần review; mẫu hai mảnh thiếu mốc vẫn giữ cả hai.
+- Output từng đối tượng của notebook thử nghiệm khớp CLI dùng cùng cấu hình trên ảnh thật. Đã thực thi cell build, giải nén toàn bộ gói và chạy runtime ngoài thư mục dự án; kiểm tra tự đọc config và các cờ ghi đè.
+- Lần kiểm tra gần nhất trong phiên: **30 test qua** cho runtime, source-sync/packaging và bộ lọc dùng chung. Hai notebook thử nghiệm/upload hợp lệ; gói cuối đã được kiểm tra khớp mã, cấu hình và model. Không thực hiện upload Hub trực tiếp trong bước tạo notebook thử nghiệm.
+
+### Pi 4 bị chậm: quan sát và hướng tiếp theo, chưa triển khai
+
+Người dùng báo gói chạy trên Pi 4 **rất lag** và đang huấn luyện YOLO11n, YOLO26n; chưa có log thời gian, RAM hoặc kết quả train mới được kiểm chứng trong phiên này. Không suy tốc độ Pi từ số đo CPU/GPU trên PC.
+
+Đã đếm trực tiếp checkpoint captured5: **87.770.561 tham số** cho nhánh nhận diện, gồm backbone DINOv2 ViT-B/14 **86.580.480** và các lớp bổ sung **1.190.081**. Chưa cộng detector/defect. Với nhiều đối tượng, chi phí recognition/defect tăng theo số crop; thay detector riêng chưa chắc giải quyết toàn bộ độ trễ.
+
+Người dùng yêu cầu **giữ chất lượng nhận diện, đếm theo lớp và kiểm lỗi**, không chỉ tăng tốc. Hướng đã thảo luận:
+
+1. Đo riêng cold start/nạp model, detector, recognition, defect, tổng thời gian và RAM trên Pi với ảnh 1/5/10 đối tượng. **Chưa tạo công cụ benchmark Pi chuyên dụng**; hiện JSON runtime đã có thời gian nạp/suy luận từng tầng.
+2. Thử chương trình thường trực/tái sử dụng session **giữa các ảnh nếu RAM cho phép**, giữ nguyên trọng số và tiền xử lý rồi đối chiếu output. **Chưa triển khai tối ưu này**; không nhầm với session đã được tái sử dụng giữa các crop trong một ảnh.
+3. Khi YOLO11n/YOLO26n train xong, so cùng dữ liệu/nhãn, đo đếm thiếu/thừa/mảnh nhỏ và tốc độ trên Pi; có thể đối chứng ONNX/NCNN và kích thước ảnh. Chưa chọn model thắng hoặc thay checkpoint chính.
+4. Nếu DINOv2 vẫn là phần chậm chính, đối chứng MobileNetV3-Large/Small, có thể distillation từ DINOv2; EfficientNetV2-S vẫn làm mốc kiểm lỗi. Đây mới là đề xuất, chưa train/distill/INT8 các ứng viên trong phiên này.
+5. Dùng tập camera mới đã khóa và nhãn được kiểm tra; đánh giá đúng số từng lớp, nhầm giữa thuốc gần giống, bỏ sót lỗi/báo lỗi nhầm, cùng độ trễ/RAM. Chưa xác nhận >=99% trên camera Pi, chưa có nhận diện thuốc lạ hoặc cấp phép thả tự động từ output gói.
+
+
+## 24–25/11/2026 — Bổ sung: đối chứng DINOv2, đếm nhiều viên/mảnh và huấn luyện detector nano
+
+Phần bổ sung này ghi các công việc kiểm chứng/triển khai trong nhánh thử nghiệm, giữ nguyên các mục nhật ký trước đó. Trạng thái train là snapshot từ artifact, không phải kết quả cuối.
+
+### 1. Kiểm tra lại nguồn trọng số và phạm vi từng tầng
+
+- Đối chiếu script, checkpoint và dữ liệu: YOLOv7 hiện tại học **VAIPE-Pill 2022**, một lớp `pill`; split gốc gồm **6.633 ảnh train / 21.103 bbox**, **1.421 validation / 5.794 bbox**, **1.422 test / 5.810 bbox**. Detector chưa được fine-tune bằng `captured`/`multipill` trong đợt này.
+- Script thích nghi dữ liệu nhóm nạp **DINOv2 VAIPE 11 lớp**, bỏ classifier cũ và thay đầu 5 lớp; học tiếp trên34 ảnh normal. Tầng defect dùng44 ảnh tĩnh (34 normal +10 defective) kết hợp dữ liệu nền. Đây là transfer learning, không train từ đầu.
+- Xác nhận có mô hình **DINOv2 50 lớp** và bộ test4.477 ROI; mô hình captured5 chưa tự chuyển sang nguồn khởi tạo 50 lớp. Không có đối chứng11→5 với50→5 để kết luận nguồn nào tốt hơn.
+- Tìm tài liệu gốc về DINOv2/DINOv3, metric learning/ePillID, SupCon, Balanced Softmax, Swin và ConvNeXt V2 để đề xuất hướng thử. Chỉ các thí nghiệm có artifact bên dưới mới được coi là đã chạy; chưa train Swin/ConvNeXt/DINOv3 trong đợt này.
+
+- Đính chính từ lần đối chiếu GT khai báo trong `eval_video_test_3layers.py`: 30 khung gồm **25 normal +5 defective**; số 23/7 ở đoạn nhật ký cũ không khớp script. Đây là đối chiếu nhãn trong mã, không phải một lần chạy lại video.
+
+### 2. Đợt cải tiến DINOv2 50 lớp — đã hoàn thành các ablation chính
+
+Tạo [notebook cải tiến DINOv2](../notebooks/cai-tien-dinov2-50-lop.ipynb) và [script thí nghiệm](../scripts/dinov2_50class_ablation.py). Các run cùng khởi tạo từ checkpoint 50 lớp sau 12 epoch, optimizer mới, thêm tối đa 12 epoch, chọn checkpoint bằng validation không TTA và báo bảng validation có horizontal-flip TTA. Không phải train lại từ đầu; không thay split hoặc dùng test để chọn cấu hình.
+
+| Cấu hình | Epoch bổ sung thực chạy | Validation accuracy có TTA | Validation Macro F1 có TTA |
+|---|---:|---:|---:|
+| DINOv2 50 lớp gốc | — | 96.284% | 93.911% |
+| `schedule` | 11 | 96.261% | 93.508% |
+| `sampler_only` | 12 | 96.239% | 93.621% |
+| `weighted_only` | 12 | 96.239% | 93.668% |
+| `balanced_softmax` | 7 | 96.284% | 93.936% |
+| `resolution448` | 7 | 96.078% | 94.037% |
+| `supcon` | 7 | 96.261% | 93.572% |
+| `attention` | 7 | 96.284% | 93.957% |
+
+- Lịch train dài hơn và các cách cân bằng/loss không cho cải thiện rõ. Attention tăng F1 rất ít;448px có F1 cao nhất nhưng accuracy thấp hơn bản gốc. Chưa xác nhận qua nhiều seed, chưa có đánh giá test mới cho các ablation này.
+- `no_geometry` mới có cấu hình, **chưa chạy đầy đủ**. Chưa kết hợp các biến thể thành mô hình mới hoặc đưa chúng vào pipeline chính.
+- Quyết định hiện tại: giữ DINOv2 50 lớp gốc làm mốc; không tuyên bố cải tiến thành công chỉ từ mức tăng nhỏ trên một seed. Checkpoint từng run giữ riêng tại `model/runs/recognition/dinov2_50class_ablation_20261124/`.
+
+### 3. Bộ đếm nhiều viên và mảnh rời — luồng riêng và phép đo thật
+
+Quy tắc người dùng cập nhật: **mỗi viên hoặc mảnh rời rõ ràng tính1; hai mảnh rời tính2; bụi/vụn li ti không tính**. Không cộng dồn video, không dùng defect để loại mảnh khỏi số đếm.
+
+- Tạo [module metric](../src/common/pill_counting.py): ghép bbox một-một IoU>=0.5; exact count, exact objects, MAE, bỏ sót và phát hiện dư. Đúng tổng không đồng nghĩa đúng từng đối tượng vì FP/FN có thể triệt tiêu.
+- Tạo [CLI đếm ảnh](../scripts/count_pills_image.py): giữ riêng từng bbox sau NMS, xuất số đếm/JSON/ảnh đánh số; không gom nhiều bbox thành một viên. Lỗi xử lý không được coi là ảnh trống.
+- Tạo [notebook đếm](../notebooks/dem-vien-va-manh-vo.ipynb), [benchmark cached](../scripts/evaluate_pill_counting.py), draft gán nhãn và [đánh giá camera có bbox](../scripts/evaluate_camera_counting.py). Đây không phải huấn luyện lại YOLOv7.
+- Trên **dự đoán benchmark cũ**: **1.407/1.422 ảnh đúng tổng =98,945%**, exact objects98,031%;1 ảnh thiếu, 14 ảnh thừa; 13 ảnh đúng tổng nhưng sai đối tượng. Test gồm66 ảnh 1 viên,1.146 ảnh 2–5 viên,210 ảnh 6–10 viên; chưa có ảnh trống. Có 76 nhãn VAIPE gốc trong các ảnh, gồm 107 là nhãn gom thuốc lạ; detector vẫn chỉ có 1 lớp `pill`.
+- Chỉ số cached98,945% **không phải kết quả đo lại CLI runtime mới**. Export cũ dùng luồng benchmark có fuse/FP16, batch8, padding/tiền xử lý khác. Xem [báo cáo baseline](counting-yolov7-baseline-20261124/README.md).
+
+### 4. Hiệu chuẩn confidence/NMS — có lựa chọn bằng validation và ghi nhận lỗi protocol
+
+Tạo [script hiệu chuẩn](../scripts/calibrate_pill_counting.py), xuất candidates trước NMS thay vì tái lọc file đã NMS. Thử 45 cấu hình trên validation 1.421 ảnh:9 mức confidence × 5 mức NMS. Tiêu chí ưu tiên exact objects, rồi exact count, ít tổng FP+FN và gần mặc định. Khóa lựa chọn trước khi so test.
+
+- Run v1 dùng nhầm `objectness*class_confidence`. Đối chiếu mã YOLOv7 cục bộ xác nhận nc=1 dùng **objectness trực tiếp**. Đã dừng run, đánh dấu `INVALID_PROTOCOL.json`, thêm regression đối chiếu NMS gốc và chạy lại v2; không dùng kết quả v1 để triển khai.
+- v2 chọn **confidence 0,70 / NMS 0,45** trên validation. Đã kiểm tra cache khớp bbox bộ đếm trực tiếp trên ảnh thật ở hai ngưỡng.
+
+| Test cùng protocol runtime,1.422 ảnh | Mốc 0,25/0,45 | Chọn bằng validation 0,70/0,45 |
+|---|---:|---:|
+| Exact count | 96.835% | 98.523% |
+| Exact objects | 95.992% | 97.679% |
+| Ảnh thiếu | 1 | 8 |
+| Ảnh thừa | 44 | 13 |
+| Đối tượng bỏ sót | 17 | 24 |
+| Detection dư | 71 | 32 |
+
+Kết quả có đánh đổi: giảm thừa nhưng tăng thiếu. Không ghép mốc cached cũ với runtime mới để tuyên bố tăng chất lượng. Chi tiết tại [báo cáo hiệu chuẩn](counting-calibration-20261124/README.md); run hợp lệ là `model/runs/counting/calibration_20261124_v2/`.
+
+### 5. Multipill camera và quy tắc bỏ vụn — kết quả phát triển
+
+Người dùng cung cấp `data/captured/multipill`, xác nhận tên thư mục là nhãn số lượng: **9-vien:5 ảnh;10-vien:5 ảnh;11-vien:4 ảnh**, tổng **14 ảnh /139 đối tượng**. Đã dùng nhãn số lượng này, không tự tạo bbox GT từ dự đoán. Chưa có bbox/tags tình huống/session độc lập đầy đủ để nghiệm thu detector.
+
+- Tạo [đánh giá nhãn theo thư mục](../scripts/evaluate_multipill_counts.py). So hai cấu hình đã chốt trước khi xem bộ này: confidence 0,25 đúng **13/14**, một ảnh 9 đếm thành 10; confidence 0,70 chỉ đúng **10/14**, bỏ sót ở 4 ảnh. Vì vậy **không đề xuất nâng confidence camera lên0,70**.
+- Quan sát ảnh lỗi: detection số10, score≈0,332, là hạt trắng nhỏ gần vùng bụi thuốc. Người dùng xác nhận bỏ vụn li ti, vẫn đếm mảnh rõ.
+- Thêm [bộ lọc dùng chung](../src/common/counting_dust.py), tùy chọn `--suppress-dust`: sau NMS cần >=3 đối tượng score>=0,70 để tính median diện tích bbox; chỉ gắn cờ loại khi area<=10% median và score<0,50. Thiếu mốc thì không tự xóa. Không loại mảnh chỉ vì score dưới0,70.
+- Giữ mọi ứng viên bị loại, vẽ cam `DUST?`, ghi `raw_count`, `dust_candidates`, `needs_dust_review`; heuristic chưa phải model phân biệt bụi đã huấn luyện. Mảnh thật rất nhỏ/kém tin cậy ở ảnh mới vẫn có nguy cơ bị gắn nhầm.
+- Với confidence 0,25 và bộ lọc: **14/14 ảnh đúng số lượng**, tổng 140→139, loại 1 ứng viên, 1 ảnh cần review. Do đã dùng ảnh lỗi để thiết kế rule, đây là **DEVELOPMENT FIT, không phải test độc lập hoặc độ chính xác100% trên ảnh mới**.
+- Kiểm tra tác dụng phụ trên VAIPE validation: số đối tượng bỏ sót giữ 17, detection dư82→81. Không dùng test để chỉnh bộ lọc này.
+- Draft hiện gồm145 ảnh sau khi thêm 14 ảnh multipill; 14 ảnh có nhãn count theo thư mục, bbox vẫn chờ duyệt. Chưa fine-tune detector/segmentation bằng bộ này. Xem [báo cáo multipill](counting-multipill-20261124/README.md), mục11–12 notebook.
+
+### 6. Hai detector nano cho Pi 4 — smoke xong, full train đang chạy
+
+Tải pretrained chính thức **YOLO11n và YOLO26n**. Mỗi file khoảng 5–6 MB; bản nano khác YOLOv7 tiêu chuẩn 36,5M tham số. Chưa mặc định rằng model nhỏ giữ nguyên chất lượng hoặc tốc độ trên PC bằng Pi.
+
+Tạo [runner nano](../scripts/run_nano_pill_suite.py), [notebook so sánh](../notebooks/so-sanh-yolo11n-yolo26n.ipynb), manifest/hash nguồn, log/CSV và hàng đợi tuần tự:
+
+1. Smoke mỗi model: 32 train +16 val từ split gốc, 1 epoch. **Cả hai qua train, inference, export ONNX và ONNX Runtime load/forward.** YOLO26 đã xác nhận backend end-to-end bằng `nms=False` của Ultralytics8.4.190. Không dùng weights smoke để deploy hoặc báo quality.
+2. Full mỗi model: 30 epoch, 640 px, batch 8, workers 4, seed 20261125, AdamW lr0=0,001,không early-stop; train/validation/test giữ theo VAIPE cũ, không train bằng multipill. Best.pt do validation fitness của trainer chọn.
+3. Sau train: chọn confidence trên validation, khóa trước test; đánh giá AP/count test, count-only multipill DEVELOPMENT, rồi xuất ONNX FP32 batch 1, opset 17. Đầu ra YOLO11 raw và YOLO26 NMS-free cần decoder tương ứng.
+4. Nếu lỗi, hàng đợi dừng và giữ log; `--resume` kiểm tra manifest. Code review phát hiện checkpoint có thể đã đủ epoch/strip optimizer nhưng chưa có training_done do final validation lỗi. Đã bổ sung `resume_strategy`, regression và kiểm chứng khôi phục thật trên bản sao smoke trong/tmp bằng CPU; không gián đoạn GPU train.
+
+**Snapshot lúc ghi: 25/11/2026 00:55:12 UTC+7** (mtime `train-progress.json`, giờ Việt Nam): suite `running`, model hiện tại `yolo11n`; YOLO11n đã hoàn thành **8/30 epoch**, YOLO26n đang chờ. **Chưa có kết quả full-test/ONNX full cuối để chọn model thắng**. Snapshot này không tự cập nhật khi epoch thay đổi.
+
+Full artifact: `model/runs/detector/nano_pill_comparison_20261125/`; smoke: `model/runs/detector/nano_pill_smoke_20261125/`. ONNX smoke xác nhận hình dạng11n `[1,5,8400]`,26n `[1,300,6]`; chưa xuất NCNN/INT8 hoặc đo FPS/RAM/độ chính xác trên Pi 4 trong nhánh này.
+
+### 7. Kiểm chứng và việc còn lại
+
+- Kiểm chứng gần nhất cho mã thí nghiệm: **63 test qua** bằng `PYTHONPATH=model .venv/bin/python -m pytest model/tests -q`. Notebook đếm26 cell và notebook nano 14 cell đã thực thi; không dùng smoke metrics làm kết quả cuối.
+- Chưa thay checkpoint chính bằng các ablation DINOv2 hoặc detector nano. Các thay đổi đóng gói/runtime Pi đã có mục riêng phía trên; cập nhật source/checkpoint local không tự cập nhật Hub hoặc thiết bị.
+- Cần hoàn tất full train/evaluate/export hai nano, đo end-to-end trên Pi 4, kiểm chứng bộ lọc bằng phiên ảnh camera mới và bbox/tags đã duyệt. Chưa chứng minh≥99% đếm đúng trên camera mới, chưa xác nhận hai nano giữ chất lượng/tốc độ triển khai thực tế.
+
+## 25/11/2026 — MobileNetV3-Large học VAIPE 11 lớp, CE-only và distillation
+
+Người dùng yêu cầu học VAIPE trước khi thích nghi 5 thuốc, lấy DINOv2 11 lớp làm mốc chất lượng. Đã train hai MobileNetV3-Large + hình học 6 chiều từ cùng khởi tạo ImageNet: CE-only và CE+KD (T=4, alpha=0.5), cùng 20 epoch và sampling. Teacher đóng băng; cache bốn view augment khớp input/geometry của student. Teacher336, student bilinear224 từ cùng tensor336 đã normalize; so sánh không TTA.
+
+Train **6.984**, validation **2.524**, test **2.439 ROI**; group-disjoint. Test là 11 lớp lấy từ export test50 lịch sử, không phải ảnh camera mới. Checkpoint chỉ chọn theo macro-F1 validation: CE epoch15, KD epoch16. Test chỉ chấm sau khi chọn xong cả hai.
+
+| Model | Tham số | Test accuracy | Test macro F1 | PC CPU median ms/ROI |
+|---|---:|---:|---:|---:|
+| DINOv2 11 lớp | 87.774.017 | 95,12% | 92,49% | 312,39 |
+| MobileNet CE-only | 3.968.881 | 95,12% | 91,04% | 6,05 |
+| MobileNet CE+KD | 3.968.881 | 94,34% | 90,52% | 5,79 |
+
+CPU là PyTorch FP32, batch1, 4 threads, warm-up5/đo20, chỉ forward synthetic input; không gồm decode/nạp model/detector/defect, **không phải tốc độ Pi**. Student giảm tham số22,12 lần, checkpoint khoảng15,33 MiB so teacher334,89 MiB. Cả teacher và CE đúng2320/2439; KD2301/2439.
+
+**Kết luận:** CE bằng accuracy tổng nhưng kém macro-F1 và ID7/46/70; ID70 recall teacher65%, CE48%, KD56%. KD giúp70 so CE nhưng giảm lớp khác (đặc biệt46), chưa cải thiện kết quả tổng trong cấu hình này. Chưa thay gói Pi, chưa fine-tune captured5, chưa xuất/deploy student trên Pi. Cần tiếp tục đánh giá chất lượng trước khi chọn bản nhẹ; không kết luận KD luôn tốt/xấu từ một cấu hình/seed.
+
+Đã có **6 test qua**, audit split độc lập, notebook so sánh đã chạy với kết quả cuối và báo cáo đã được rà soát. Hai lượt train lần lượt khoảng13,69 và13,80 phút; không ngắt tác vụ GPU khác.
+
+Tệp: [script](../scripts/train_mobilenet_vaipe_distillation.py), [notebook so sánh](../notebooks/so-sanh-mobilenet-dinov2-vaipe11.ipynb), [báo cáo và F1 từng lớp](mobilenet-vaipe11-distillation-20261125.md), [kết quả JSON](../runs/recognition/mobilenet_vaipe11_distillation_20261125/comparison.json). Cấu hình/hash teacher/dữ liệu, environment/hash mã train, cache logits, history và checkpoint được lưu trong thư mục run riêng.
+
+## 25/11/2026 — Hoàn tất so sánh nano và triển khai ROI tự động cho YOLO11n
+
+### Trạng thái hai mô hình nano
+
+- YOLO11n và YOLO26n đã hoàn tất 30 epoch, đánh giá và xuất ONNX trong `model/runs/detector/nano_pill_comparison_20261125/`. Đây là cập nhật trạng thái sau mốc đang chạy được ghi trước đó.
+- Với confidence .25, YOLO11n đạt 13/14 ảnh multipill đúng số lượng; YOLO26n đạt 10/14. Kết quả lựa chọn confidence trên validation và kết quả test nằm trong từng thư mục mô hình; không chọn cấu hình theo test.
+
+### Cải tiến ROI tự động đã thực hiện
+
+- Mã chính: `model/src/common/counting_roi.py`; CLI: `model/scripts/count_pills_nano.py`. Đây là pipeline nano riêng, bật bằng `--refine-roi`, chưa thay gói triển khai Pi4 hiện tại.
+- Giữ nguyên trọng số YOLO11n, kích thước 640, confidence đếm .25 và NMS .45. Candidate .05–.25 chỉ dùng phát hiện vùng nghi ngờ, không được cộng trực tiếp vào tổng đếm.
+- Candidate nhỏ nằm phần lớn trong một khung mạnh, lệch tâm đủ lớn thì đề xuất ROI có padding theo kích thước khung. Không hard-code tên ảnh, tọa độ lỗi hoặc số lượng nhãn.
+- Tối đa 3 ROI/ảnh. Chỉ thay khung cụm khi có 2–4 khung mới tự tin ≥.5, riêng biệt, diện tích hợp phủ đủ vùng cụm; kiểm tra IoU và containment để tránh đếm lại viên lân cận hoặc khung lồng nhau. Lỗi crop giữ nguyên khung và ghi sự kiện.
+- Bộ lọc bụi cũ là tùy chọn độc lập `--suppress-dust`; không bật trong lượt đánh giá này.
+
+### Kết quả kiểm chứng
+
+- Lượt cuối: `model/runs/counting/yolo11n_roi_final_20261125/` gồm `summary.json`, `records.json`, `validation.json` và ảnh khoanh khung.
+- Multipill: trước ROI **13/14**, tổng dự đoán 138/139; sau ROI **14/14**, tổng 139/139. Chỉ gọi thêm một crop và chấp nhận một lần thay khung. Hai mảnh trắng trong ảnh lỗi được tách riêng với score khoảng .876 và .848; ảnh minh chứng `012.jpg`.
+- Đây là **bộ phát triển đã được xem để thiết kế thuật toán**, chưa chứng minh chính xác 100% trên camera mới. Nhãn thư mục chỉ có số lượng, chưa có bbox được duyệt cho từng đối tượng.
+- VAIPE validation: 1.421 ảnh / 5.794 đối tượng. Trước và sau đều đúng số lượng **98,311%**, đúng toàn bộ đối tượng theo IoU .5 **97,115%**; thiếu 28, thừa 43. Một ROI được thử nhưng không được chấp nhận, nên không thay kết quả. Không chạy tối ưu trên test.
+- Validation được suy luận toàn bộ bằng các chốt hình học ban đầu; chốt từ chối khung mới lồng nhau bổ sung sau đó được replay bằng candidate đã lưu trên mọi ROI validation, xác nhận không thay đổi detections. Nguồn, mã băm và bằng chứng replay trong `validation.json`. Công cụ chạy lại đầy đủ bản cuối: `model/scripts/evaluate_nano_roi_validation.py`.
+- 63 kiểm thử liên quan đi qua; notebook **`model/notebooks/dem-thuoc-yolo11n-roi.ipynb`** đã thực thi 11 cell, không có cell lỗi. Review đã phát hiện và sửa lỗi tính phủ chồng nhau và containment trước khi hoàn tất.
+- Chưa đo latency trên Raspberry Pi 4. Cần kiểm chứng bằng ảnh camera khác phiên chụp, có bbox được duyệt, trước khi quyết định bật mặc định.
+
+
+## 25/11/2026 — MobileNetV3-Large 336: kiểm tra tác động độ phân giải
+
+Theo yêu cầu người dùng, giữ cấu hình thí nghiệm VAIPE11 trước, tăng student 224→336; train CE và logit KD alpha 0.5/T4, mỗi arm 20 epoch, seed 20261125, 4 paired augmented views, 6.984 train / 2.524 validation. Chọn checkpoint theo validation macro F1; không chấm test trong lượt này. Student 336 nhận nguyên normalized teacher 336 tensor, giữ geometry; không downsample 224.
+
+- CE 336 best epoch 8: validation accuracy 95,92%, macro F1 **92,55%**; CE 224 là 95,96%/92,05%.
+- KD 336 best epoch 19: accuracy 95,84%, macro F1 **91,64%**; KD 224 là 95,80%/91,46%.
+- DINOv2 mốc validation 98,10%/96,10%. CE 336 vẫn kém 3,54 điểm macro F1.
+- F1 lớp 7/46/70: CE 224 79,34/78,57/69,44%; CE 336 82,20/76,42/77,33%; DINOv2 88,99/87,04/87,18%. Tăng ảnh giúp 7/70 nhưng 46 vẫn yếu; không chỉ nhìn accuracy.
+- MobileNet giữ 3.968.881 tham số. PC CPU forward-only batch 1 / 4 threads: CE 336 9,89 ms, KD 336 10,15 ms; CE 224 6,05 ms. Đây không phải số Pi 4 và không gồm loading/preprocess/detector/defect.
+- Chưa thay gói Pi/captured5, chưa export student. Validation đã dùng phát triển nhiều lần, cần camera/đánh giá độc lập trước triển khai. Feature distillation mới là đề xuất tiếp theo, chưa thực hiện.
+
+Mã hỗ trợ `--student-size 336 --validation-only`; kiểm thử đầu vào 336 khớp teacher, giữ hồi quy 224: 7 tests pass. Kết quả: `model/runs/recognition/mobilenet_vaipe11_336_20261125/`. Đã cập nhật mục 6 notebook [so sánh](../notebooks/so-sanh-mobilenet-dinov2-vaipe11.ipynb). [Báo cáo chi tiết](mobilenet336-vaipe11-validation-20261125.md).
+
+
+### Kết luận và hướng tiếp theo sau thử nghiệm 336
+
+- MobileNet CE 336 là ứng viên tốt nhất trong các student đã thử theo validation macro F1, nhưng **chưa đủ bằng chứng để thay DINOv2**: tăng khoảng 0,50 điểm so với CE 224 và vẫn thấp hơn teacher khoảng 3,54 điểm. Không nhầm các số validation này với bảng test của lượt 224 phía trên.
+- Tăng độ phân giải có đánh đổi: CPU PC của CE 336 khoảng **1,63 lần** CE 224 trong các lần đo; cần đo lại trên Pi 4 để biết chi phí thực tế.
+- Hướng nghiên cứu tiếp theo là **distillation đặc trưng trên student 336**, đối chiếu CE 336 cùng ngân sách huấn luyện và chọn bằng validation. Đây mới là đề xuất, chưa triển khai hay khởi chạy.
+- Notebook so sánh đã được thực thi sau khi bổ sung mục 6: **6 cell code chạy, không có lỗi**. Mã huấn luyện khớp SHA256 lưu trong run; hai history đủ 20 epoch và mỗi ma trận validation đủ 2.524 mẫu. Kiểm thử gần nhất: **7 passed**.
+- Gói Pi và checkpoint captured5 đang dùng không thay đổi trong thí nghiệm này; chưa xuất ONNX MobileNet, chưa upload model mới lên Hugging Face.
+
+
+## 25/11/2026 — Điều tra vì sao MobileNet 336 CE còn kém DINOv2
+
+Audit checkpoint CE epoch8, không train thêm và không đọc test. Suy luận validation khớp toàn bộ confusion matrix đã lưu; cache teacher cũng khớp mốc cùng2524ảnh. Mobile sai103, DINO sai48;76ảnh DINO đúng/Mobile sai,21ảnh ngược lại. Train sạch của Mobile: accuracy99,64%, macroF1 99,53%, so validation95,92%/92,55%; có dấu hiệu khoảng cách tổng quát hóa. Lỗi tập trung vào70→7(25),89→99(19),99→89(17),51→46(14),7→46(7);82/103lỗi ở6nhóm ảnh. Lớp46 cả hai đúng47/51, Mobile F1 thấp do false positives25 so teacher10, không phải recall thấp hơn.
+
+Student lớp70 chỉ93ảnh train, dùng4augmentation views cố định; teacher dùng augmentation mới và lịch fine-tune khác. Mobile có feature map11×11, DINO patch grid24×24; khác cả pretrained và capacity. Đây là các giả thuyết/cơ chế cần đối chứng, chưa chứng minh một nguyên nhân đơn lẻ. Zero geometry inference làm macroF1 giảm92,55→92,25%, không đủ kết luận thiếu geometry là nguyên nhân chính. Đề xuất kiểm tra CE336 augmentation mới mỗi epoch trước hoặc đối chứng featureKD; chưa khởi chạy.
+
+[Báo cáo audit](mobilenet336-gap-audit-20261125.md), dự đoán từng ảnh, montage và mã tái lập trong `model/runs/recognition/mobilenet336_error_audit_20261125/`; notebook so sánh có mục7 dẫn tới bằng chứng. Gói Pi không đổi.
+
+
+## 25/11/2026 — Đối chứng augmentation mới và distillation đặc trưng MobileNet336
+
+Người dùng đồng ý thử cải tiến. Thực hiện hai lượt độc lập, mỗi lượt 20 epoch, cùng 6.984 train / 2.524 validation, seed 20261125, ảnh 336, sampler/optimizer/LR và khởi tạo ImageNet. Không đọc ảnh test, không thay gói Pi/captured5.
+
+|Model|Epoch chọn|Validation accuracy|Validation macro F1|Clean train macro F1|
+|---|---:|---:|---:|---:|
+|DINOv2 mốc|—|98,10%|96,10%|Không đo ở đây|
+|CE 336 bốn view mốc|8|95,92%|92,55%|99,53%|
+|CE 336 augmentation mới mỗi epoch|6|96,24%|92,23%|98,91%|
+|CE 336 + feature KD|17|95,68%|91,29%|99,95%|
+
+**Augmentation:** chỉ đổi 4 view luân phiên thành 20 view, mỗi row/epoch một view xác định, row lặp trong cùng epoch dùng cùng view. Bốn epoch đầu khớp chính xác loss/accuracy/macro F1 mốc, hỗ trợ tính tương đương phép đối chứng. Không thay biên độ augmentation. Lớp 89/99 tăng F1 nhưng 70 giảm 77,33→69,12%; tổng macro F1 giảm 0,32 điểm, chưa chọn model.
+
+**Feature KD:** quay lại 4 view mốc, teacher DINOv2 đóng băng/eval, cache 512 chiều sau GELU visual projection trước dropout. Loss=CE có weights/smoothing +0.5×cosine loss(adapter(student_visual),teacher_visual). Adapter 512→512,identity init,biasFalse, chỉ train 262.144 tham số, lưu riêng; checkpoint suy luận vẫn 3.968.881 tham số. F1 lớp 7/46/70=78,86/75,20/66,17%, so mốc82,20/76,42/77,33%. Tổng giảm 1,26 điểm; clean train rất cao nhưng validation thấp hơn, chưa giải quyết tổng quát hóa. Feature loss giảm 0,1675→0,0058 không đồng nghĩa chất lượng tăng.
+
+**Kiểm chứng:** 10 tests pass; review độc lập kiểm tra gradient backbone/adapter, cache view/row alignment, teacher frozen, selection validation-only. Hai history đủ 20 epoch và ma trận validation đủ 2.524 mẫu, checkpoint khớp best. Student suy luận không dùng adapter. PC forward-only median augmentation 10,16 ms, feature KD 8,04 ms, CE 336 mốc 9,89 ms; graph giống nhau nên không coi dao động đo là lợi ích thuật toán hoặc tốc độ Pi.
+
+**Quyết định:** giữ CE 336 bốn view là student tốt nhất theo validation, chưa thay DINOv2. Hai lượt là một seed/cấu hình, validation đã dùng phát triển nhiều lần, chưa có kiểm chứng camera/held-out mới. Hướng tiếp là dữ liệu lớp/nhóm khó, regularization có đối chứng hoặc backbone nhẹ khác; chưa tự chạy các hướng này.
+
+Báo cáo: [augmentation](mobilenet336-freshaug-validation-20261125.md), [featureKD](mobilenet336-featurekd-validation-20261125.md). Notebook [so sánh](../notebooks/so-sanh-mobilenet-dinov2-vaipe11.ipynb) bổ sung mục 8–10. Run: `mobilenet_vaipe11_336_freshaug_20261125/` và `mobilenet_vaipe11_336_featurekd_20261125/` trong `model/runs/recognition/`. Mã feature KD: `model/scripts/train_mobilenet_feature_distillation.py`.
+
+
+## 25/11/2026 — Hoàn tất RepViT-M1.0 + geometry, nhiều tầng và nhánh chi tiết
+
+Theo yêu cầu, chạy3cấu hình độc lập×20epoch, train6.984/validation2.524ROI, seed20261125, ảnh336, geometry6,4augmentationviews. Cùng pretrained/sharedtemplate cho backbone và các tensor head chung, sampler/weights/LR. Batch16 cảba doGPU dùng chung; MobileNet mốc batch32 nên có thêm khác biệt batch/BN/optimizerstepcount khi so backbone. Không suy luận test.
+
+|Cấu hình|Tham số graphtrain|Epoch chọn|Validation accuracy|Macro F1|Clean train F1|
+|---|---:|---:|---:|---:|---:|
+|RepViTbaseline|6.875.645|15|93,82%|88,89%|98,50%|
+|RepViTmultiscale|7.220.733|18|91,68%|86,50%|98,40%|
+|RepViTdetail|7.278.702|20|89,18%|82,56%|96,61%|
+
+Baseline mean+maxfeaturecuối; multiscale thêmstride8/16; detail thêmattentionpoolstride8. Một lượtbackbone/ảnh. Nămtests mới qua, reviewđộc lập xác nhận kiến trúc/khởi tạo/validation-only.699tensorpretrained ngoàiImageNethead khớp sharedinitialstate, không thiếu.
+
+Cảba chưa vượt MobileNetCE33692,55% hoặc DINOv296,10%. Có khoảng cáchtrain–validation; detail fittrain kémhơn vàbestởepoch20. Không kết luận kiến trúc vốn kém hoặc chỉ cần trainthêm. Attention12ảnh đại diện có điểm ởmép/nền, chưa chứng minh họcchữ/rãnh.
+
+Hậu kiểm hợpnhất backbone trênbảnsao bằng `.backbone.fuse()` giữ0/2524argmaxdisagreements FP32 cho cảba, maxlogitdiff khoảng3,3e-5–7,8e-5. Không dùng genericwrapperreparameterize vì APIRepVit.fuse tại chỗ trảNone. TimingCPU PC daođộng do tải dùngchung; bảngđo xen kẽ lưu riêng, chưa đủ xếphạng vàkhôngphảiPi. Chưa exportONNX,uploadHFhay thaygóiPi/captured5.
+
+[Notebook mới](../notebooks/so-sanh-repvit-da-tang-chi-tiet-vaipe11.ipynb), [báocáo](repvit-multiscale-detail-vaipe11-20261125.md), run `model/runs/recognition/repvit_vaipe11_multiscale_detail_20261125/` lưucomparison/config/history/checkpoints/provenance/fusion/attentionvàcáctools táilập.
+
+
+## 25/11/2026 — Đối chứng BatchNorm tìm nguyên nhân student kém
+
+|Model|Trước macro F1|Sau macro F1|Thay đổi điểm %|
+|---|---:|---:|---:|
+|mobilenet|92.55%|91.49%|-1.07|
+|baseline|88.89%|89.94%|+1.05|
+|multiscale|86.50%|85.23%|-1.27|
+|detail|82.56%|80.76%|-1.81|
+
+Chỉ cập nhật BN buffers trên ảnh train sạch/natural sampling; parameter bất biến được assert. MobileNet và RepViT multiscale/detail giảm, baseline tăng1,05điểm nhưng còn thấp. Chưa chứng minh BN là nguyên nhân chính; chưa chọn thay model. [Báo cáo và giới hạn](bn-cause-audit-20261125.md). Kiểm tra nền/mask và tối ưu pretrained vẫn chưa thực hiện.
+
+
+## 25/11/2026 — Đối chứng frozen backbone và learning rate thấp
+
+|Cấu hình|Epoch chọn|Train macro F1|Validation accuracy|Validation macro F1|
+|---|---:|---:|---:|---:|
+|baseline|15|98.50%|93.82%|88.89%|
+|frozen_backbone|19|93.48%|87.12%|81.35%|
+|low_backbone_lr|12|74.51%|75.95%|71.05%|
+
+Mỗi bản20epoch, batch16, sharedtemplate/sampler/augmentation/headLR như baseline; không test. Frozen giữ nguyên mọi backboneparameter/bufferBN, xác minh bitwise. LowLR chỉ đổi backbone3e-4→3e-5, head1e-3 nhưcũ. Cảhai thấp hơn baseline nên chưa hỗtrợ giảthuyết giảmLR hoặc đóngbăng là cáchsửa. Không loại trừ lịchkhác và chưa chứng minh nguyên nhân duynhất. Kiểm tra nền bằng maskđượcduyệt vẫn chưa thực hiện; không chọn modelmới/góiPi khôngđổi. [Báocáo](repvit-optimization-cause-audit-20261125.md).
+
+
+## 25/11/2026 — SAM trên MobileNet CE336
+
+Sau research và người dùng đồng ý, thử SAM không adaptive rho 0,05, optimizer AdamW; giữ init ImageNet / seed 20261125 / batch 32 / 4 view/sampler/classweights/smoothing/LR/cosine 20 epoch như CE336. Hai forward/backward cùng dropout mask, chỉ giữ BN buffer pass 1, restore parameters trước AdamW step. Bằng epoch / step budget nhưng thêm compute train; không tăng inference graph.
+
+Kết quả best epoch 14: validation accuracy 95,92%, macro F1 **92,06%**; mốc CE336 95,92%/**92,55%**. Clean train F1 SAM 99,95% so CE 99,53%. Lớp 7/46/70 F1 SAM 80,50/76,03/72,22%, so CE 82,20/76,42/77,33%. Tổng giảm 0,49 điểm, không chọn model mới. Không suy ra mọi SAM kém hoặc đã tìm ra nguyên nhân duy nhất. LDAM/DKD chưa chạy.
+
+Train 20 epoch khoảng 20,96 phút có GPU tải dùng chung. PC forward-only median 9,07 ms, graph cũ 3.968.881 params; không coi dao động timing là tăng tốc SAM, chưa đo Pi. Bốn SAM unit tests đạt gồm full 2 pass backward rho 0 khớp AdamW/BN/dropout; review độc lập chưa thấy blocker. Không test / camera mới, không export/upload/thay gói Pi/captured5. Notebook so sánh có mục 11; [báo cáo](mobilenet336-sam-validation-20261125.md), run `model/runs/recognition/mobilenet336_sam_20261125/`.
+
+Kiểm chứng cuối: **19 tests passed**, notebook so sánh đã thực thi thành công sau khi thêm kết quả SAM.
+
+
+## 25/11/2026 — DINOv2-S/14 và MobileCLIP2-S0 + geometry
+
+Người dùng chọn DINO-S trước rồi MobileCLIP2-S0. Đã train mỗi model 20 epoch trên 6.984 train / 2.524 validation ROI tách nhóm, seed 20261125, bốn augmentation view, geometry 6 chiều, microbatch 8 tích lũy 4 bước (hiệu dụng 32). AdamW LR backbone 3e-5 / head 3e-4. Không suy luận ảnh test hoặc camera mới.
+
+|Model|Parameters|Epoch chọn|Val accuracy|Val macro F1|Clean train F1|CheckpointMiB|PCforwardms|
+|---|---:|---:|---:|---:|---:|---:|---:|
+|DINO-B mốc|87.774.017|—|98,10%|96,10%|—|334,89|Không đo lại|
+|MobileNetCE336mốc|3.968.881|8|95,92%|92,55%|99,53%|15,33|9,89|
+|DINO-S+geo|22.355.393|6|98,06%|95,70%|99,70%|85,34|201,27|
+|MobileCLIP2-S0+geo|11.683.009|15|97,39%|94,21%|99,79%|45,04|28,75|
+
+DINO-S dùng timm DINO pretrained, ảnh 336 chuẩn hóa ImageNet, CLS + mean/max patch, mở sáu block cuối và norm. MobileCLIP dùng OpenCLIP dfndr2b, chỉ image encoder 512 chiều, native 256 / RGB 0–1 / bilinear / pad giữ tỷ lệ, không center crop; checkpoint không chứa text encoder. Fine-tune toàn image encoder.
+
+Khác pretrained, kiến trúc, input, microbatch, LR và phạm vi fine-tune nên chưa tách được nguyên nhân riêng lẻ. Weighted CE trung bình từng microbatch không hoàn toàn giống global weighted CE; BatchNorm MobileCLIP thấy 8 mẫu.
+
+DINO-S gần teacher về macro F1 (kém 0,39 điểm); MobileCLIP tốt hơn MobileNet 1,66 điểm. Nhưng lớp 70 F1: DINO-B 87,18%, DINO-S 78,62%, MobileCLIP 72,34%, MobileNet 77,33%. Recall DINO-S 64,77% so Base 77,27%. Không tuyên bố ngang teacher mọi lớp hoặc chọn chỉ theo tổng.
+
+Timing PC là PyTorch FP32 forward-only, synthetic input, tải máy khác nhau; chưa suy ra tốc độ hoặc RAM Pi. MobileCLIP graph chưa fuse/reparameterize. Cần ảnh camera mới, fine-tune captured5 và benchmark Pi trước triển khai. Gói Pi hiện tại chưa thay đổi, chưa export/upload model mới.
+
+Đã cài open_clip_torch 3.3.0, ftfy 6.3.1, regex 2026.11.24 trong .venv; torch/torchvision/timm giữ nguyên. **22 kiểm thử liên quan đạt**, notebook mới đã thực thi thành công; strict-load hai best checkpoint, tham số và validation khớp JSON.
+
+Run: `model/runs/recognition/dinosmall_mobileclip2_vaipe11_20261125/`, có config/hash/initial/best/history/predictions. [Notebook](../notebooks/so-sanh-dinov2-small-mobileclip2-vaipe11.ipynb), [báo cáo](dinosmall-mobileclip2-vaipe11-20261125.md).
+
+
+## 25/11/2026 — Fine-tune DINOv2-S và MobileCLIP2-S0 từ VAIPE11 sang captured5
+
+Xác minh mã model Pi hiện tại: DINO-B khởi tạo từ checkpoint 11 lớp VAIPE, thay head 5 lớp và fine-tune trên 34 ảnh normal captured. Đã làm tương tự cho hai model mới từ best VAIPE11 riêng (DINO-S epoch6, MobileCLIP epoch15). Strict-load 11 lớp rồi thay classifier576→5; mọi non-classifier tensor ở captured initial khớp source bitwise. Hash nguồn/final/ảnh train/crop/frame lịch sử đã lưu.
+
+Train 34 normal, không dùng 10 defective hay video test; repeat12, balanced sampling, 6 epoch cố định, seed20261125. Augmentation flip/rotation180/color jitter và geo jitter0,08 như bản gốc. LR backbone2e-5/head5e-4, AdamW/cosine. Microbatch8 tích lũy2 khác BN với bản gốc batch16. DINO mở hai block cuối+norm; Mobile mở laststage/finalconv/projection, frozen BN giữ eval. Native input336 ImageNet hoặc256 RGB0–1.
+
+|Model captured5|Parameters|Checkpoint MiB|Clean train accuracy|Historical recognition|PC forward ms|
+|---|---:|---:|---:|---:|---:|
+|DINO-B hiện tại|87.770.561|—|Không đo lại|30/30|247,46|
+|DINO-S mới|22.351.937|85,33|100%|30/30|70,28|
+|MobileCLIP2-S0 mới|11.679.553|45,03|100%|30/30|24,85|
+
+`final.pt` là epoch6 cố định, không phải best validation. Historical30frame chỉ chấm nhận diện tên thuốc trên cùng YOLOv7 union boxes+8%crop lưu JPEGquality100. Detector phát hiện30/30. Bộ này đã được xem trước, frame tương quan trong cùng video và vài lớp rất ít mẫu; không chứng minh100% trên camera mới. Không đánh giá per-fragment counting hoặc defect. Timing PC PyTorchFP32 forward-only synthetic, không phải Pi; không suy ra tăng tốc chỉ từ số tham số. Mốc DINO-B được chấm lại cùng ROI, khác evaluator cũ dùng crop trực tiếp.
+
+**25 kiểm thử liên quan đạt**, notebook thực thi thành công. Source/initial/final strict-load và hash đã xác minh; review độc lập không phát hiện blocker. Gói Pi/captured5 đang triển khai chưa thay đổi; chưa export ONNX/parity deploy/upload HF. Detector và defect model giữ nguyên.
+
+[Notebook](../notebooks/so-sanh-captured5-dinov2-small-mobileclip2.ipynb), [báo cáo](captured5-small-encoders-20261125.md), run `model/runs/recognition/captured5_small_encoders_20261125/` lưu final checkpoints/provenance/history/predictions/ROI.
+
+
+## 25/11/2026 — Hai notebook sử dụng DINO-S và MobileCLIP captured5
+
+Theo yêu cầu, tạo [DINOv2-S](../notebooks/su-dung-dinov2-small-captured5.ipynb) và [MobileCLIP2-S0](../notebooks/su-dung-mobileclip2-s0-captured5.ipynb), dùng checkpoint final.pt captured5 riêng. Helper chung `model/scripts/infer_captured_small_encoders.py` giữ đúng transform/geometry train, YOLOv7 CPU resident và model nhận diện resident CPU/GPU.
+
+Đầu vào ảnh có EXIF, frameNumPyBGR hoặc video; nhận diện từng box và đếm theo lớp, không chỉ một box. Đầu ra PNG/JSON hoặc videoMP4/JSONL mỗi frame. Video stride dùng fps/stride; thiếuFPS báo lỗi rõ, không tự giả định. Capture/writer giải phóng trong finally. Mỗi frame không có box vẫn ghi count0. Không tracking nên không cộng số viên duy nhất theo thời gian; chưa chạy defect/unknown gate.
+
+Đã thực thi cảhai notebook trên ảnh thật, không cell lỗi. Smoke ảnh9viên: cảhai xuất9đối tượng, tổngclass_counts=9; video thử2processedframes được giải mã lại2frame và JSONLindices0/2. Hậu kiểm video validFPS và zero-detection rows qua; **10 kiểm thử liên quan đạt**, review không còn blocker. Đây là kiểm tra chức năng, không benchmark accuracy độc lập. GóiPi vàHuggingFace không thay đổi.
