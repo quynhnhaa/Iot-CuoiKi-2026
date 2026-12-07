@@ -1,0 +1,5 @@
+# Raspberry Pi OS 64-bit (aarch64), Python >= 3.11.
+# Tạo venv với --system-site-packages để dùng picamera2, gpiozero, opencv, flask, numpy của hệ thống
+# (cài bằng apt: python3-picamera2 python3-gpiozero python3-opencv python3-flask python3-numpy python3-pil).
+# Trong venv chỉ cần cài thêm:
+ncnn==1.0.20261020

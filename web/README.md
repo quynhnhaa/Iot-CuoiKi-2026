@@ -62,11 +62,19 @@ Các tính chất được ràng buộc bằng kiểm thử:
 
 - **Bước mật khẩu không bao giờ trả access token.** Nó trả `mfa_token` mang `kind="mfa"`, và `mfa_token` bị từ chối ở mọi API nghiệp vụ. Ngược lại access token không dùng được cho bước ghi danh.
 - **Một mã TOTP chỉ dùng được một lần.** Backend lưu *bước thời gian mà mã thật sự thuộc về* (không phải bước của đồng hồ hiện tại), nên mã bị nhìn thấy không phát lại được, mà mã kế tiếp trong cùng 30 giây vẫn dùng bình thường.
-- **Chưa ghi danh 2FA thì không vào được gì.** Tài khoản mới đăng nhập lần đầu bị đưa vào luồng ghi danh; không có đường nào phát access token trước khi `totp_enabled` bật.
+- **Chưa ghi danh 2FA thì không vào được gì.** Tài khoản mới đăng nhập lần đầu bị đưa vào luồng ghi danh; không có đường nào phát access token trước khi `totp_enabled` bật (trừ khi tắt 2FA để chạy thử, xem dưới).
 - **8 mã dự phòng**, mỗi mã một lần, chỉ hiện đúng một lần lúc ghi danh, trong DB chỉ lưu dạng bcrypt.
 - **Sai mật khẩu 5 lần** → khoá tạm 15 phút (HTTP 423).
 - **Đổi mật khẩu hoặc bị vô hiệu → token cũ hết hiệu lực ngay**, không đợi hết hạn (`token_version` được ký vào token).
 - Mất thiết bị và hết mã dự phòng: admin khác gọi `POST /api/users/{id}/reset-totp`. Admin **không tự** đặt lại 2FA, tự hạ vai trò hay tự vô hiệu tài khoản của mình — để không ai khoá hết đường vào hệ thống.
+
+### Tắt 2FA khi chạy thử (`WEB_MFA_ENABLED`)
+
+Lúc phát triển, có thể đặt `WEB_MFA_ENABLED=false` trong `web/.env` rồi khởi động lại backend: đăng nhập chỉ cần mật khẩu, `POST /api/auth/login` trả `stage: "authenticated"` kèm `access_token`. **Bản chạy thật phải để `true`** (mặc định, kể cả khi không có dòng này).
+
+- Mật khẩu, khoá tạm sau 5 lần sai và thu hồi token vẫn như cũ. Tài khoản máy vẫn không đăng nhập bằng mật khẩu được.
+- Backend ghi cảnh báo vào log lúc khởi động khi 2FA đang tắt.
+- Token cấp lúc tắt được ký `mfa: false`. Bật lại 2FA thì mọi token đó bị từ chối ngay (401), người dùng phải đăng nhập lại đủ hai lớp. Token đã qua hai lớp thì vẫn dùng được khi tắt.
 
 ### Tài khoản máy dùng API key, không dùng TOTP
 
@@ -75,6 +83,49 @@ Thiết bị đẩy kết quả soi viên / tải OTA (Raspberry Pi, vai trò `m
 - **`trainer` (Máy train GPU):** chỉ nhận yêu cầu train (`/api/training-jobs/claim`), tải `dataset.zip`, và nộp gói `.tar.gz` đã đóng gói (tự lưu ở trạng thái `draft`, không thể tự xuất bản).
 
 Key chỉ hiện một lần lúc phát; phát key mới làm key cũ hết hiệu lực ngay.
+
+## Thông báo trong ứng dụng và toast
+
+Hai thứ khác nhau, cùng hiện ở một góc màn hình:
+
+- **Toast** là kết quả tức thì của một thao tác (đã lưu, lỗi). Trang nào cũng gọi `useToast()`
+  ([`lib/toast.tsx`](frontend/src/lib/toast.tsx)); toast tự tắt sau 6 giây (lỗi: 10 giây), rê chuột
+  vào thì dừng đếm. Lỗi *tải trang* vẫn là `Alert` nằm trong trang, vì nó phải còn đó để đọc lại.
+- **Thông báo** là sự kiện hệ thống, lưu trong CSDL và nằm trong chuông ở thanh trên. Thông báo mới
+  cũng hiện thành toast — trừ việc do chính người đang xem vừa làm, vì trang đã tự báo rồi.
+
+| Sự kiện | Ai nhận |
+|---|---|
+| Admin tạo / huỷ yêu cầu train | mọi admin |
+| Máy GPU nhận việc train | riêng người đã yêu cầu |
+| Train xong (có bản nháp) / train thất bại | mọi admin |
+| Xuất bản một phiên bản AI | mọi người dùng |
+| **Raspberry Pi đã nhận và áp dụng model** | mọi người dùng |
+| Pi cập nhật model thất bại / quay về bản cũ | mọi admin |
+| Máy đếm tự kết thúc mẻ | mọi người dùng |
+| Admin lưu cấu hình máy | mọi admin |
+
+Ba điều được ràng buộc bằng kiểm thử (`test_notifications.py`):
+
+- **Thông báo ghi cùng giao dịch với sự kiện.** `notify()` không tự commit; sự kiện bị từ chối thì
+  không có thông báo nào về một việc đã không xảy ra.
+- **Pi báo cáo lặp lại không sinh thông báo trùng.** Updater trên Pi gọi `/device/model/report`
+  theo chu kỳ; chỉ khi trạng thái hoặc phiên bản thực sự đổi mới có thông báo.
+- **Trạng thái «đã đọc» là của từng người**, kể cả với thông báo phát chung; tài khoản mới không
+  thấy thông báo phát chung có từ trước khi nó được tạo.
+
+Backend không có kênh đẩy: giao diện hỏi `GET /api/notifications?after_id=…` mỗi 10 giây (tab ẩn
+thì nghỉ), nên một thông báo đến trễ tối đa chừng đó.
+
+## Cấu hình máy (Raspberry Pi)
+
+Trang **Cấu hình máy** (chỉ admin) sửa `hardware.json` và `process.json` trên Pi qua
+`WEB_MACHINE_URL`. Web **không** giữ bản sao nào của cấu hình hay của bảng giới hạn: Pi gửi lên cả
+giá trị lẫn mô tả từng ô nhập, trang chỉ vẽ lại, và Pi là nơi quyết định giá trị có hợp lệ không
+(xem [`hardware-pi4/API.md`](../hardware-pi4/API.md)). Pi từ chối thì lỗi hiện đúng ở ô đó.
+
+Cấu hình phần cứng chỉ có hiệu lực sau khi **chạy lại chương trình trên Pi** — trang hiện một dải
+nhắc cho tới khi việc đó được làm. Web chưa tự khởi động lại chương trình trên Pi được.
 
 ## Phân quyền
 
@@ -354,6 +405,10 @@ Các kiểm thử bám vào những ràng buộc dễ bị phá khi sửa về s
 | PATCH | `/api/batches/{id}/events/{event_id}/drop` | machine / operator | cảm biến xác nhận viên đã rơi |
 | GET PUT | `/api/batches/{id}/tray-results` | xem / recorder | xem / cập nhật snapshot AI theo khay |
 | POST | `/api/thingsboard/commands` | bí mật chia sẻ | lệnh start/pause/stop từ dashboard |
+| GET | `/api/notifications` | đã đăng nhập | thông báo của mình, kèm số chưa đọc |
+| POST | `/api/notifications/{id}/read`, `/read-all` | đã đăng nhập | đánh dấu đã đọc |
+| GET | `/api/machine/config` | admin | cấu hình đang lưu trên Pi và mô tả từng ô |
+| PUT | `/api/machine/config/{hardware\|process}` | admin | lưu, hoặc `{"reset": true}` để về mặc định |
 | GET | `/api/stats` | đã đăng nhập | gộp theo ngày / tuần / tháng |
 | GET | `/api/stats/export.csv` | đã đăng nhập | cùng bảng đó, tải về dạng CSV |
 | GET | `/api/ai-runs` | đã đăng nhập | các lần chạy trong `model/runs/pipeline/` |

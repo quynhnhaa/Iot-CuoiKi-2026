@@ -1,0 +1,22 @@
+# Gói model AI: git clone riêng từ Hugging Face (khoảng 560 MB, xem README)
+hf-pill/
+
+# Môi trường Python (có ncnn)
+.venv/
+__pycache__/
+
+# File sinh ra khi chạy
+videos/
+results/
+# file cấu hình cũ (đã chuyển sang config/)
+cam_settings.json
+auto_settings.json
+config/*.tmp
+config/*.bad
+config/wb_ref.png
+robot_state.json
+*.h264
+*.mp4
+
+# Khoá bí mật (API key của web)
+.env

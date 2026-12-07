@@ -15,6 +15,8 @@ import {
 import { RoleGate, useAuth } from '../lib/auth'
 import { formatUtcTime, parseUtcDate } from '../lib/date'
 import { formatPercent } from '../lib/format'
+import { useNotifications } from '../lib/notifications'
+import { useToast } from '../lib/toast'
 
 const EMPTY_FORM = { code: '', name: '', recognition_label: '', note: '' }
 
@@ -45,6 +47,8 @@ function isStaleRunning(job: TrainingJob): boolean {
 
 export function TargetsPage() {
   const { can } = useAuth()
+  const toast = useToast()
+  const notifications = useNotifications()
   const [targets, setTargets] = useState<Target[]>([])
   const [jobs, setJobs] = useState<TrainingJob[]>([])
   const [hasMoreJobs, setHasMoreJobs] = useState(false)
@@ -57,7 +61,6 @@ export function TargetsPage() {
   const [trainRecognizer, setTrainRecognizer] = useState<TrainingRecognizer>('dinov2_small')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [notice, setNotice] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
   const imageInputRef = useRef<HTMLInputElement | null>(null)
 
@@ -100,7 +103,6 @@ export function TargetsPage() {
   async function submitTarget() {
     setBusy(true)
     setError(null)
-    setNotice(null)
     try {
       if (images.length > 0) {
         await api.createTargetWithImages({
@@ -110,7 +112,7 @@ export function TargetsPage() {
           note: form.note || null,
           images,
         })
-        setNotice(`Đã thêm mẫu "${form.code}" kèm ${images.length} ảnh mẫu để phục vụ train.`)
+        toast.success(`Đã thêm mẫu "${form.code}" kèm ${images.length} ảnh mẫu để phục vụ train.`)
       } else {
         await api.createTarget({
           code: form.code,
@@ -118,14 +120,14 @@ export function TargetsPage() {
           recognition_label: form.recognition_label || null,
           note: form.note || null,
         })
-        setNotice(`Đã thêm mẫu "${form.code}".`)
+        toast.success(`Đã thêm mẫu "${form.code}".`)
       }
       setForm(EMPTY_FORM)
       setImages([])
       if (imageInputRef.current) imageInputRef.current.value = ''
       await reload()
     } catch (err) {
-      setError((err as Error).message)
+      toast.error((err as Error).message)
     } finally {
       setBusy(false)
     }
@@ -135,7 +137,6 @@ export function TargetsPage() {
     if (!trainVersion.trim()) return
     setBusy(true)
     setError(null)
-    setNotice(null)
     try {
       const created = await api.createTrainingJob({
         target_version: trainVersion.trim(),
@@ -144,12 +145,13 @@ export function TargetsPage() {
       })
       setTrainVersion('')
       setTrainNote('')
-      setNotice(
+      notifications.refresh()
+      toast.success(
         `Đã tạo yêu cầu train #${created.id} (v${created.target_version}). Máy GPU chạy train_worker.py sẽ tự động tải ảnh về, train và gửi gói .tar.gz trả về mục Phiên bản AI.`,
       )
       await reload()
     } catch (err) {
-      setError((err as Error).message)
+      toast.error((err as Error).message)
     } finally {
       setBusy(false)
     }
@@ -158,13 +160,13 @@ export function TargetsPage() {
   async function cancelTrainJob(job: TrainingJob) {
     setBusy(true)
     setError(null)
-    setNotice(null)
     try {
       const updated = await api.cancelTrainingJob(job.id)
-      setNotice(`Đã hủy yêu cầu train #${updated.id} (v${updated.target_version}).`)
+      notifications.refresh()
+      toast.success(`Đã hủy yêu cầu train #${updated.id} (v${updated.target_version}).`)
       await reload()
     } catch (err) {
-      setError((err as Error).message)
+      toast.error((err as Error).message)
     } finally {
       setBusy(false)
     }
@@ -175,7 +177,7 @@ export function TargetsPage() {
       const detail = await api.getTrainingJob(jobId)
       setExpandedLogs((prev) => ({ ...prev, [jobId]: detail.log ?? '' }))
     } catch (err) {
-      setError((err as Error).message)
+      toast.error((err as Error).message)
     }
   }
 
@@ -189,11 +191,6 @@ export function TargetsPage() {
       {error && (
         <Alert variant="critical">
           <p>{error}</p>
-        </Alert>
-      )}
-      {notice && (
-        <Alert variant="info">
-          <p>{notice}</p>
         </Alert>
       )}
 

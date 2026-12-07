@@ -3,6 +3,7 @@
 Backend nay chi quan ly du lieu nghiep vu va lich su. No khong gui lenh cho
 dong co hay cam bien, va khong tu tinh lai logic ba nhan cua nhanh AI.
 """
+import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
@@ -24,6 +25,10 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     from app import db
 
     Base.metadata.create_all(db.engine)
+    if not get_settings().mfa_enabled:
+        logging.getLogger('uvicorn.error').warning(
+            'WEB_MFA_ENABLED=false: DA TAT xac thuc hai lop, chi dung khi chay thu'
+        )
     yield
 
 

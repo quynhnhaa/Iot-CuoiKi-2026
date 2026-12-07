@@ -1,7 +1,8 @@
 """Xac dinh ai dang goi API va vai tro nao duoc phep.
 
 Hai duong vao:
-- `Authorization: Bearer <access token>` cho nguoi dung da qua hai lop.
+- `Authorization: Bearer <access token>` cho nguoi dung da qua hai lop
+  (hoac chi qua mat khau khi WEB_MFA_ENABLED=false, che do chay thu).
 - `X-API-Key: <key>` cho tai khoan may.
 """
 from fastapi import Depends, Header, HTTPException, status
@@ -9,6 +10,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.config import get_settings
 from app.core.security import TokenError, api_keys_match, decode_token
 from app.db import get_session
 from app.models import Role, User
@@ -35,6 +37,13 @@ def _active_user_from_token(token: str, session: Session, *, expected_kind: str)
     if payload.get('ver') != user.token_version:
         # Mat khau da doi hoac 2FA da bi tat sau khi token nay duoc phat.
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, 'Token đã bị thu hồi')
+    if expected_kind == 'access' and payload.get('mfa') is False and get_settings().mfa_enabled:
+        # Token cap luc tat 2FA (chi qua mat khau); 2FA da bat lai thi phai dang nhap lai du hai lop.
+        raise HTTPException(
+            status.HTTP_401_UNAUTHORIZED,
+            'Đã bật xác thực hai lớp, cần đăng nhập lại',
+            headers={'WWW-Authenticate': 'Bearer'},
+        )
     return user
 
 
@@ -45,7 +54,8 @@ def get_current_user(
 ) -> User:
     if credentials is not None and credentials.credentials:
         user = _active_user_from_token(credentials.credentials, session, expected_kind='access')
-        if user.requires_totp and not user.totp_enabled:
+        # Tat 2FA (chay thu) thi tai khoan chua ghi danh van vao duoc.
+        if user.requires_totp and not user.totp_enabled and get_settings().mfa_enabled:
             raise HTTPException(status.HTTP_403_FORBIDDEN, 'Tài khoản chưa ghi danh xác thực hai lớp')
         return user
 

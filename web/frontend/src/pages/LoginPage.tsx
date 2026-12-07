@@ -43,6 +43,11 @@ export function LoginPage() {
   const submitPassword = () =>
     run(async () => {
       const challenge: LoginChallenge = await api.login(username, password)
+      if (challenge.stage === 'authenticated' && challenge.access_token) {
+        setPassword('')
+        await signIn(challenge.access_token)
+        return
+      }
       setMfaToken(challenge.mfa_token)
       setPassword('')
       if (challenge.stage === 'totp_required') {

@@ -1,0 +1,286 @@
+<!doctype html><html lang="vi"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>2 Động cơ bước + Servo + Camera</title>
+<style>
+ body{font-family:system-ui,sans-serif;background:#111;color:#eee;margin:0;padding:16px}
+ h1{font-size:20px;margin:0 0 12px} .mock{color:#ffb300;font-size:14px}
+ :root{--ar:1/1}
+ .top{display:grid;grid-template-columns:repeat(auto-fit,minmax(380px,1fr));gap:12px;align-items:start}
+ .top+.top{margin-top:12px}
+ .frame{background:#1d1d1d;border:1px solid #333;border-radius:10px;padding:10px}
+ .ftitle{font-size:14px;font-weight:600;color:#ccc;margin:0 0 6px}
+ .frame img,.pillph{display:block;width:100%;aspect-ratio:var(--ar);object-fit:contain;background:#222;border-radius:6px}
+ .pillph{display:flex;align-items:center;justify-content:center;color:#777;font-size:14px}
+ .pill{background:#1d1d1d;border:1px solid #333;border-radius:10px;padding:12px}
+ .pill h2{font-size:16px;margin:0 0 8px}
+ .agrp{font-size:12px;color:#8bc34a;text-transform:uppercase;letter-spacing:.5px;margin:8px 0 4px}
+ .aform{display:grid;grid-template-columns:auto auto auto auto;gap:6px 12px;align-items:center;justify-content:start}
+ .aform label{display:inline;margin:0;color:#ccc;font-size:13px}
+ .aform input{width:72px}
+ .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(290px,1fr));gap:12px;margin-top:12px}
+ .card{background:#1d1d1d;border:1px solid #333;border-radius:10px;padding:14px}
+ .card h2{font-size:16px;margin:0 0 10px} label{display:block;font-size:13px;color:#aaa;margin-top:8px}
+ input[type=range]{width:100%} input[type=number]{width:70px;padding:6px;background:#222;color:#eee;border:1px solid #444;border-radius:6px}
+ .val{float:right;color:#fff;font-weight:600}
+ .row{display:flex;gap:6px;margin-top:10px;flex-wrap:wrap;align-items:center}
+ button{flex:1;padding:9px;border:0;border-radius:6px;background:#333;color:#eee;cursor:pointer;white-space:nowrap}
+ button:hover{background:#444} .go{background:#2d6cdf} .go:hover{background:#3b7bf0}
+ .act{outline:2px solid #8bc34a}
+ .stop{background:#b3261e;width:100%;padding:14px;font-size:18px;margin-top:12px} .stop:hover{background:#d32f2f}
+ .now{font-size:13px;color:#8bc34a;margin-top:8px}
+ .rec{background:#c62828;color:#fff;font-size:17px;font-weight:700} .rec.on{background:#555}
+ .snap{background:#1565c0;color:#fff;font-size:17px}
+ .red{color:#ff5252;font-weight:700}
+ table{width:100%;border-collapse:collapse;font-size:13px} td{padding:5px;border-bottom:1px solid #333}
+ a{color:#64b5f6} .del{color:#ff8a80;cursor:pointer}
+</style></head><body>
+<h1>2 động cơ bước + servo + camera <span id="mock" class="mock"></span></h1>
+<div class="top">
+ <div class="frame"><div class="ftitle">Camera trực tiếp</div>
+  <img id="live" src="/video" alt="camera" onerror="liveRetry()"></div>
+ <div class="frame"><div class="ftitle">Kết quả predict</div>
+  <div class="pillph" id="pillph">Chưa có kết quả — bấm BẬT PREDICT hoặc BẮT ĐẦU</div>
+  <img id="pillimg" alt="kết quả predict" style="display:none"></div>
+</div>
+<div class="top">
+ <div class="pill"><h2>Chu trình tự động</h2>
+  {% for grp in ["Thời gian", "Góc"] %}
+  <div class="agrp">{{grp}}</div>
+  <div class="aform">
+  {% for k, label, unit, d, lo, hi, step, g in afields if g == grp %}
+   <label for="a_{{k}}">{{label}}</label>
+   <span><input type="number" id="a_{{k}}" value="{{acfg[k]}}" min="{{lo}}" max="{{hi}}" step="{{step}}"
+     title="mặc định {{d}}{{unit}}, từ {{lo}} tới {{hi}}"> {{unit}}</span>
+  {% endfor %}
+  </div>
+  {% endfor %}
+  <div class="row">
+   <button onclick="saveAuto()">💾 Lưu thông số</button>
+   <button onclick="resetAuto()">↺ Về mặc định</button>
+  </div>
+  <button id="autoBtn" class="go" style="width:100%;margin-top:8px;font-size:18px;padding:12px" onclick="toggleAuto()">▶ BẮT ĐẦU</button>
+  <div class="now" id="autost"></div>
+ </div>
+ <div class="pill"><h2>Đếm + kiểm lỗi viên thuốc (chạy tay)</h2>
+  <button id="pillBtn" class="snap" style="width:100%;font-size:17px" onclick="post('/pill/toggle',{}).then(show)">▶ BẬT PREDICT</button>
+  <button id="pillRec" class="rec" style="width:100%;margin-top:6px" onclick="togglePillRec()">● RECORD PREDICT</button>
+  <div class="now" id="pillst"></div>
+ </div>
+</div>
+<div class="row" style="max-width:640px;margin:10px auto 0">
+ <button id="recBtn" class="rec" onclick="toggleRec()">● RECORD</button>
+ <button class="snap" onclick="snap()">📷 Chụp ảnh</button>
+</div>
+<div class="now" id="camst" style="text-align:center"></div>
+<div class="card" style="max-width:612px;margin:10px auto 0"><h2>Khung camera</h2>
+ <div class="row">
+  <button id="cm169" onclick="frame({mode:'16:9'})">16:9 (hẹp)</button>
+  <button id="cm43" onclick="frame({mode:'4:3'})">4:3 (rộng nhất)</button>
+  <button id="cm11" onclick="frame({mode:'1:1'})">1:1 (vuông)</button>
+  <button id="chf" onclick="frame({hflip:!cf.hflip})">⇋ Lật ngang</button>
+  <button id="cvf" onclick="frame({vflip:!cf.vflip})">⇵ Lật dọc</button>
+  <button onclick="frame({hflip:!(cf.hflip&&cf.vflip),vflip:!(cf.hflip&&cf.vflip)})">↻ Xoay 180°</button>
+ </div>
+ <label>Zoom <span class="val" id="zv">-</span></label>
+ <input type="range" min="1" max="{{maxzoom}}" step="0.1" id="zoom" oninput="zoomIn()">
+ <label>Dịch ngang ← → <span class="val" id="pxv">-</span></label>
+ <input type="range" min="-1" max="1" step="0.05" id="px" oninput="zoomIn()">
+ <label>Dịch dọc ↑ ↓ <span class="val" id="pyv">-</span></label>
+ <input type="range" min="-1" max="1" step="0.05" id="py" oninput="zoomIn()">
+ <div class="row"><button onclick="frame({reset:true}).then(()=>fillFrame(true))">Đặt lại zoom</button></div>
+</div>
+<div class="card" style="max-width:612px;margin:10px auto 0"><h2>Chất lượng ảnh</h2>
+ <div class="row">
+  <button id="qhq" onclick="frame({quality:'hq'})">Nét cao (1080p)</button>
+  <button id="qfast" onclick="frame({quality:'fast'})">Mượt (30 fps)</button>
+ </div>
+ <div class="now" id="qinfo"></div>
+ <label>Độ nét vùng giữa khung (vặn ống kính sao cho số này CAO nhất) <span class="val" id="fv">-</span></label>
+ <div style="background:#333;border-radius:4px;height:12px;overflow:hidden"><div id="fbar" style="height:100%;width:0;background:#8bc34a;transition:width .3s"></div></div>
+ <div class="row"><button onclick="post('/camera/focus_reset',{})">Đặt lại mốc cao nhất</button></div>
+ {% for k, name in tuning %}
+ <label>{{name}} <span class="val" id="{{k}}v">-</span></label>
+ <input type="range" min="{{tmin[k]}}" max="{{tmax[k]}}" step="0.1" id="{{k}}" oninput="tune()">
+ {% endfor %}
+ <div class="row"><button onclick="frame({reset_tuning:true}).then(()=>fillFrame(true))">Đặt lại chỉnh ảnh</button></div>
+ <h3 style="margin:14px 0 4px">Cân bằng trắng</h3>
+ <label>Màu trung bình vùng giữa khung (R, G, B) <span class="val" id="crgb">-</span></label>
+ <div class="row"><span id="cswatch" style="display:inline-block;width:40px;height:20px;border:1px solid #555;border-radius:4px"></span></div>
+ <div class="row">
+  <button id="awbAuto" onclick="frame({awb_auto:true}).then(()=>fillFrame(true))">Tự động (AWB)</button>
+  <button id="wbCal" onclick="wbCalibrate()">Khoá bằng giấy trắng</button>
+  <button id="wbTrack" onclick="frame({wb_track:!cf.wb_track})">Tự bù màu: -</button>
+ </div>
+ <div class="now" id="wbst">Đặt tờ giấy trắng che kín giữa khay, bật đèn như lúc chạy thật, rồi bấm "Khoá bằng giấy trắng".</div>
+ <div class="now" id="wbtr"></div>
+ <label>Gain đỏ <span class="val" id="red_gainv">-</span></label>
+ <input type="range" min="0.3" max="8" step="0.01" id="red_gain" oninput="wbTune()">
+ <label>Gain xanh dương <span class="val" id="blue_gainv">-</span></label>
+ <input type="range" min="0.3" max="8" step="0.01" id="blue_gain" oninput="wbTune()">
+</div>
+
+<div class="grid">
+{% for k in steppers %}
+ <div class="card"><h2>{{ 'Cả 2 động cơ bước' if k=='all' else 'Động cơ bước '+k }}</h2>
+  <div class="row">
+   <button id="m{{k}}ccw" onclick="st('{{k}}',{mode:'ccw'})">⟲ Ngược</button>
+   <button id="m{{k}}stop" onclick="st('{{k}}',{mode:'stop'})">■ Dừng</button>
+   <button id="m{{k}}cw" onclick="st('{{k}}',{mode:'cw'})">⟳ Thuận</button>
+  </div>
+  <label>Tốc độ <span class="val" id="rv{{k}}">-</span></label>
+  <input type="range" min="1" max="{{maxrpm}}" step="0.5" id="r{{k}}"
+         oninput="$('rv{{k}}').textContent=this.value+' vòng/phút';throttle('r{{k}}',()=>st('{{k}}',{rpm:+this.value}))">
+  <div class="row">
+   <button id="m{{k}}swing" onclick="st('{{k}}',{mode:'swing',swing:+$('sw{{k}}').value})">⇄ Lắc</button>
+   biên độ <input type="number" id="sw{{k}}" value="{{swing}}">°
+  </div>
+  <div class="row">
+   <button class="go" onclick="st('{{k}}',{move:+$('g{{k}}').value})">Quay thêm</button>
+   <input type="number" id="g{{k}}" value="90" title="số âm = quay ngược">°
+   <button onclick="st('{{k}}',{mode:'goto',angle:0})">Về 0</button>
+   <button onclick="st('{{k}}',{zero:true})">Đặt 0</button>
+  </div>
+  <div class="now" id="sn{{k}}"></div>
+ </div>
+{% endfor %}
+ <div class="card"><h2>Servo</h2>
+  <label>Góc <span class="val" id="sav">-</span></label>
+  <input type="range" min="0" max="180" id="sa" oninput="sv()">
+  <label>Tốc độ quay <span class="val" id="ssv">-</span></label>
+  <input type="range" min="5" max="600" id="ss" oninput="sv()">
+  <div class="row">
+   <button onclick="svSet(0)">0°</button><button onclick="svSet(45)">45°</button>
+   <button onclick="svSet(90)">90°</button><button onclick="svSet(135)">135°</button>
+   <button onclick="svSet(180)">180°</button>
+  </div><div class="now" id="svn"></div>
+ </div>
+ <div class="card"><h2>Video / ảnh đã lưu</h2><table id="files"></table></div>
+</div>
+<button class="stop" onclick="post('/stop',{}).then(load)">DỪNG TẤT CẢ (phím Space)</button>
+<script>
+const $=id=>document.getElementById(id);
+const post=(u,b)=>fetch(u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)}).then(r=>r.json());
+let timers={};
+function throttle(key,fn){clearTimeout(timers[key]);timers[key]=setTimeout(fn,80);}
+function st(k,b){return post('/stepper/'+k,b).then(show);}
+function sv(){const a=$('sa').value,s=$('ss').value;$('sav').textContent=a+'°';$('ssv').textContent=s+'°/s';
+ throttle('sv',()=>post('/servo',{angle:+a,speed:+s}));}
+function svSet(a){$('sa').value=a;sv();}
+let rec=false;
+function showCam(c){
+ rec=c.recording;$('recBtn').textContent=rec?'■ STOP':'● RECORD';$('recBtn').classList.toggle('on',rec);
+ if(rec)$('camst').innerHTML='<span class="red">● ĐANG QUAY '+c.elapsed+'s</span> — '+c.file;
+ else if(!c.ok)$('camst').textContent='Không có camera';
+ if(c.wb)showWbTrack(c.wb);
+ if(c.center_rgb){$('crgb').textContent=c.center_rgb.join(', ');$('cswatch').style.background='rgb('+c.center_rgb.join(',')+')';}
+ if(c.focus!==undefined){$('fv').textContent=c.focus+' (cao nhất '+c.focus_peak+')';
+  $('fbar').style.width=(c.focus_peak?Math.min(100,100*c.focus/c.focus_peak):0)+'%';}}
+function toggleRec(){post(rec?'/record/stop':'/record/start',{}).then(r=>{
+ $('camst').textContent=r.ok?(rec?'Đã lưu: ':'Đang quay: ')+r.file:r.error;rec=!rec&&r.ok;loadFiles();});}
+let cf={};
+const TUNE=['sharpness','ev','contrast','saturation'];
+const WB=['red_gain','blue_gain'];
+function fillFrame(force){
+ if(!force&&document.activeElement&&['zoom','px','py',...TUNE,...WB].includes(document.activeElement.id))return;
+ $('zoom').value=cf.zoom;$('px').value=cf.pan_x;$('py').value=cf.pan_y;
+ TUNE.forEach(k=>$(k).value=cf[k]);WB.forEach(k=>$(k).value=cf[k]);labels();}
+function labels(){$('zv').textContent=(+$('zoom').value).toFixed(1)+'x';
+ TUNE.forEach(k=>$(k+'v').textContent=(+$(k).value).toFixed(1));
+ WB.forEach(k=>$(k+'v').textContent=(+$(k).value).toFixed(2)+(cf.awb_auto?' (đang tự động)':''));
+ $('pxv').textContent=(+$('px').value).toFixed(2);$('pyv').textContent=(+$('py').value).toFixed(2);}
+function showFrame(f){if(!f)return;const first=!cf.mode;cf=f;
+ if(f.mode)document.documentElement.style.setProperty('--ar',f.mode.replace(':','/'));
+ $('cm169').classList.toggle('act',f.mode==='16:9');$('cm43').classList.toggle('act',f.mode==='4:3');
+ $('cm11').classList.toggle('act',f.mode==='1:1');
+ $('qhq').classList.toggle('act',f.quality==='hq');$('qfast').classList.toggle('act',f.quality==='fast');
+ if(f.info)$('qinfo').textContent='Video: '+f.info;
+ $('awbAuto').classList.toggle('act',!!f.awb_auto);$('wbCal').classList.toggle('act',f.awb_auto===false);
+ $('chf').classList.toggle('act',f.hflip);$('cvf').classList.toggle('act',f.vflip);if(first)fillFrame(true);}
+function frame(b){return post('/camera/frame',b).then(r=>{if(!r.ok)$('camst').textContent=r.error;
+ showFrame(r.camera.frame);return r;});}
+function tune(){labels();const b={};TUNE.forEach(k=>b[k]=+$(k).value);throttle('tune',()=>post('/camera/frame',b));}
+function wbTune(){labels();throttle('wb',()=>post('/camera/frame',{red_gain:+$('red_gain').value,blue_gain:+$('blue_gain').value}));}
+function showWbTrack(w){
+ $('wbTrack').textContent='Tự bù màu: '+(w.track?'BẬT':'TẮT');$('wbTrack').classList.toggle('act',w.track);
+ let t;
+ if(!w.ref)t='Tự bù màu: chưa có ảnh mốc - bấm "Khoá bằng giấy trắng" (cũng cần bấm lại sau khi đổi khung, zoom, lật, tương phản, độ đậm màu).';
+ else if(!w.active)t='Tự bù màu đang tắt'+(cf.awb_auto?' (đang dùng AWB tự động)':'')+'.';
+ else if(w.note)t='Tự bù màu: '+w.note;
+ else if(w.cast){const p=x=>((x-1)*100>=0?'+':'')+((x-1)*100).toFixed(0)+'%';
+  t=(w.busy?'<span class="red">ĐANG BÙ MÀU</span> - ':'Màu ổn - ')+'lệch so với lúc khoá: đỏ '+p(w.cast[0])+', xanh dương '+p(w.cast[1])+' (tin cậy '+Math.round(w.cast[2]*100)+'%)';}
+ else t='Tự bù màu: đang đo...';
+ $('wbtr').innerHTML=t;}
+function wbCalibrate(){$('wbst').textContent='Đang chỉnh cân bằng trắng... (vài giây)';
+ post('/camera/wb_calibrate',{}).then(r=>{$('wbst').textContent=r.ok?r.msg:'Lỗi: '+r.error;
+  showFrame(r.camera.frame);fillFrame(true);});}
+function zoomIn(){labels();throttle('zoom',()=>post('/camera/frame',{zoom:+$('zoom').value,pan_x:+$('px').value,pan_y:+$('py').value}));}
+function snap(){post('/snapshot',{}).then(r=>{$('camst').textContent=r.ok?'Đã chụp: '+r.file:r.error;loadFiles();});}
+function delFile(n){if(confirm('Xoá '+n+'?'))fetch('/files/'+encodeURIComponent(n),{method:'DELETE'}).then(loadFiles);}
+function loadFiles(){fetch('/files').then(r=>r.json()).then(r=>{
+ $('files').innerHTML=r.files.map(f=>`<tr><td><a href="/files/${f.name}" target="_blank">${f.name}</a></td>
+  <td>${f.size}</td><td><a href="/files/${f.name}" download>Tải</a></td>
+  <td><span class="del" onclick="delFile('${f.name}')">Xoá</span></td></tr>`).join('')||'<tr><td>(chưa có file)</td></tr>';});}
+let wasRec=false,pillSeq=-1,pillRecOn=false,autoOn=false;
+function liveRetry(){setTimeout(()=>{$('live').src='/video?'+Date.now();},1500);}
+const AKEYS={{ afields|map(attribute=0)|list|tojson }};
+function autoCfg(){const c={};AKEYS.forEach(k=>c[k]=+$('a_'+k).value);return c;}
+function fillAuto(c){if(c)AKEYS.forEach(k=>{if(c[k]!==undefined)$('a_'+k).value=c[k];});}
+function toggleAuto(){if(autoOn){post('/auto/stop',{}).then(show);return;}
+ post('/auto/start',autoCfg()).then(r=>{if(!r.ok)alert(r.error);fillAuto(r.state.auto.cfg);show(r.state);});}
+function saveAuto(){post('/auto/config',autoCfg()).then(r=>{if(!r.ok)alert(r.error);else{fillAuto(r.state.auto.cfg);alert('Đã lưu');}});}
+function resetAuto(){if(confirm('Đưa thông số về mặc định trong code?'))post('/auto/config',{reset:true}).then(r=>{if(!r.ok)alert(r.error);else fillAuto(r.state.auto.cfg);});}
+function webLine(w){if(!w||!w.url)return '<span class="red">Server web: chưa cấu hình WEB_SERVER_URL trong .env</span>';
+ const s=w.online===null?'đang kiểm tra...':(w.online?'<b style="color:#4caf50">đã kết nối</b>':'<span class="red">không kết nối được'+(w.error?' ('+w.error+')':'')+'</span>');
+ return 'Server web '+w.url+': '+s+(w.has_key?'':' — <span class="red">thiếu WEB_API_KEY</span>');}
+const WEBST={ok:'✔',error:'✖',pending:'…',skip:'–'};
+function showAuto(a,w){
+ autoOn=a.running;$('autoBtn').textContent=autoOn?'■ DỪNG CHU TRÌNH':'▶ BẮT ĐẦU';
+ $('autoBtn').style.background=autoOn?'#c62828':'';
+ let t='<b>'+a.step+'</b>';
+ t+='<br>'+(a.batch_id?'Mẻ trên web: <b>'+a.batch_id+'</b>':'Chạy thử (không có mẻ) — kết quả chỉ lưu results/');
+ if(autoOn){t+='<br>Đã lắc: '+a.shake_s+'s / tối thiểu '+a.tmin+'s — Khay yên: '+a.still_s+'s / cần '+a.need_still+'s';
+  if(a.temp_count!==null)t+='<br>Đếm tạm: <b>'+a.temp_count+'</b> viên';}
+ if(a.error)t+='<br><span class="red">'+a.error+'</span>';
+ for(const x of (a.warnings||[]))t+='<br><span style="color:#ffb300">⚠ '+x+'</span>';
+ for(const r of a.results)t+='<br>Khay '+r.tray+': '+r.count+' viên, lỗi '+r.defective+
+  ' — '+(WEBST[r.web]||'')+' <span'+(r.web==='error'?' class="red"':'')+'>'+r.web_msg+'</span>';
+ t+='<br><small>'+webLine(w)+'</small>';
+ $('autost').innerHTML=t;}
+function togglePillRec(){post(pillRecOn?'/pill/record/stop':'/pill/record/start',{}).then(r=>{
+ if(!r.ok)alert(r.error);loadFiles();});}
+function showPill(p){
+ const rc=p.rec||{};if(pillRecOn&&!rc.recording)loadFiles();pillRecOn=!!rc.recording;
+ $('pillRec').textContent=pillRecOn?'■ DỪNG QUAY ('+rc.elapsed+'s)':'● RECORD PREDICT';
+ $('pillRec').classList.toggle('on',pillRecOn);
+ $('pillBtn').textContent=p.on?'■ TẮT PREDICT':'▶ BẬT PREDICT';$('pillBtn').style.background=p.on?'#c62828':'';
+ let t='';
+ if(p.error)t='<span class="red">'+p.error+'</span>';
+ else if(p.loading)t='Đang nạp model...';
+ else if(p.result){const r=p.result;
+  t='Tổng: <b>'+r.count+'</b> viên — lỗi: <b>'+r.defective+'</b> — '+r.ms+' ms<br>'+
+    Object.entries(r.classes).map(([k,v])=>k+': '+v).join(' | ')+
+    (p.waiting?'<br>⏸ Chờ cảnh thay đổi (lần predict: '+r.trigger+')':'');}
+ else if(p.on)t='Đang chờ kết quả đầu tiên...';
+ if(rc.error)t+='<br><span class="red">'+rc.error+'</span>';
+ $('pillst').innerHTML=t;
+ if(p.seq!==pillSeq&&p.seq>0){pillSeq=p.seq;$('pillimg').src='/pill/image?'+p.seq;$('pillimg').style.display='block';$('pillph').style.display='none';}}
+function show(s){
+ if(s.pill)showPill(s.pill);
+ if(s.auto)showAuto(s.auto,s.web);
+ const modes=['ccw','stop','cw','swing'];
+ for(const k in s.stepper){const v=s.stepper[k];
+  $('sn'+k).textContent='Góc: '+v.angle+'° — '+v.text+' — '+v.rpm+' vòng/phút';
+  modes.forEach(m=>$('m'+k+m).classList.toggle('act',v.mode===m));}
+ $('svn').textContent='Thực tế: '+s.servo.angle+'°';
+ if(s.camera){showCam(s.camera);showFrame(s.camera.frame);if(wasRec&&!s.camera.recording)loadFiles();wasRec=s.camera.recording;}}
+function load(){fetch('/state').then(r=>r.json()).then(s=>{
+ $('mock').textContent=s.mock?'(MÔ PHỎNG - không có GPIO)':'';
+ for(const k of ['1','2','all']){const v=s.stepper[k]||s.stepper['1'];
+  $('r'+k).value=v.rpm;$('rv'+k).textContent=v.rpm+' vòng/phút';}
+ $('sa').value=s.servo.target;$('ss').value=s.servo.speed;
+ $('sav').textContent=s.servo.target+'°';$('ssv').textContent=s.servo.speed+'°/s';
+ show(s);});}
+setInterval(()=>post('/ping',{}).then(show),400);
+document.addEventListener('keydown',e=>{if(e.code==='Space'&&e.target.tagName!=='INPUT'){e.preventDefault();post('/stop',{}).then(load);}});
+load();loadFiles();
+</script></body></html>

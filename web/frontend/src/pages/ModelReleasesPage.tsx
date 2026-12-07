@@ -16,6 +16,8 @@ import {
 import { useAuth } from '../lib/auth'
 import { formatUtcTime } from '../lib/date'
 import { formatPercent } from '../lib/format'
+import { useNotifications } from '../lib/notifications'
+import { useToast } from '../lib/toast'
 
 const RELEASE_BADGE: Record<ReleaseStatus, { status: Status; label: string }> = {
   draft: { status: 'neutral', label: 'Bản nháp (chờ xuất bản)' },
@@ -63,6 +65,8 @@ const PAGE_SIZE = 50
 
 export function ModelReleasesPage() {
   const { can } = useAuth()
+  const toast = useToast()
+  const notifications = useNotifications()
   const [releases, setReleases] = useState<ModelRelease[]>([])
   const [hasMore, setHasMore] = useState(false)
   const [loadingMore, setLoadingMore] = useState(false)
@@ -73,7 +77,6 @@ export function ModelReleasesPage() {
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [notice, setNotice] = useState<string | null>(null)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   // Mo tu bang lich su train: /model-releases?release=<id> -> cuon toi va to sang dung ban do.
   const [searchParams] = useSearchParams()
@@ -129,16 +132,15 @@ export function ModelReleasesPage() {
     if (!file) return
     setBusy(true)
     setError(null)
-    setNotice(null)
     try {
       const created = await api.uploadModelRelease(file, changelog)
       setFile(null)
       setChangelog('')
       if (fileInputRef.current) fileInputRef.current.value = ''
-      setNotice(`Đã tải lên thủ công bản v${created.version}. Bấm "Xuất bản" để Raspberry Pi tự tải về.`)
+      toast.success(`Đã tải lên thủ công bản v${created.version}. Bấm "Xuất bản" để Raspberry Pi tự tải về.`)
       await reload()
     } catch (err) {
-      setError((err as Error).message)
+      toast.error((err as Error).message)
     } finally {
       setBusy(false)
     }
@@ -147,13 +149,13 @@ export function ModelReleasesPage() {
   async function publish(release: ModelRelease) {
     setBusy(true)
     setError(null)
-    setNotice(null)
     try {
       await api.publishModelRelease(release.id)
-      setNotice(`Đã xuất bản v${release.version}. Các máy Raspberry Pi sẽ tự tải về ở chu kỳ kiểm tra kế tiếp.`)
+      notifications.refresh()
+      toast.success(`Đã xuất bản v${release.version}. Các máy Raspberry Pi sẽ tự tải về ở chu kỳ kiểm tra kế tiếp.`)
       await reload()
     } catch (err) {
-      setError((err as Error).message)
+      toast.error((err as Error).message)
     } finally {
       setBusy(false)
     }
@@ -196,11 +198,6 @@ export function ModelReleasesPage() {
       {error && (
         <Alert variant="critical">
           <p>{error}</p>
-        </Alert>
-      )}
-      {notice && (
-        <Alert variant="info">
-          <p>{notice}</p>
         </Alert>
       )}
 

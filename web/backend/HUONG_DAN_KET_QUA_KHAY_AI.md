@@ -105,7 +105,7 @@ Body mẫu:
 }
 ```
 
-- `counts`: bắt buộc, là mảng không rỗng gồm `{ "label": string, "count": integer > 0 }`.
+- `counts`: bắt buộc, là mảng gồm `{ "label": string, "count": integer > 0 }`. Mảng rỗng `[]` nghĩa là máy đã đếm và khay không có viên nào.
 - `image_path`: tùy chọn; web dùng ảnh này ở phần ảnh theo khay.
 
 Ví dụ PowerShell:
@@ -196,3 +196,24 @@ Email người nhận lấy từ các tài khoản quản trị đang hoạt đ�
 viên tự thêm email trong menu tài khoản ở góc phải trên. Nếu thiếu SMTP host,
 địa chỉ gửi hoặc chưa có email quản trị, API trả lỗi cấu hình thay vì báo gửi
 email thành công.
+
+
+## Ảnh chốt kết quả khay
+
+Sau khi gửi số lượng một khay, máy gửi ảnh nó đã dùng để đếm khay đó:
+
+```http
+PUT /api/batches/{batch_id}/tray-results/{tray_number}/image
+X-API-Key: <machine_api_key>
+Content-Type: image/jpeg
+
+<bytes của file JPEG>
+```
+
+- Body là file ảnh thô (JPEG hoặc PNG, tối đa 5 MB, đổi bằng `WEB_MAX_TRAY_IMAGE_BYTES`). Nội dung phải đúng định dạng khai báo.
+- Phải gửi số lượng của khay trước (chưa có kết quả khay -> 404). Mẻ phải đang `running` (409).
+- Gửi lại thì ảnh mới thay ảnh cũ. Gửi lại số lượng không kèm `image_path` thì ảnh vẫn giữ.
+- Web lưu ảnh ở `data/tray-images/{batch_id}/` (không commit) và đặt `image_path` = `/api/batches/{batch_id}/tray-results/{tray_number}/image`.
+- Xem ảnh: `GET` cùng đường dẫn, cần đăng nhập (admin, operator, viewer). Tài khoản máy chỉ gửi, không xem.
+
+Mã lỗi: 401 sai key, 404 khay chưa có kết quả, 409 mẻ không chạy, 413 ảnh quá lớn, 415 không phải JPG/PNG, 422 nội dung không đúng định dạng hoặc số khay sai.

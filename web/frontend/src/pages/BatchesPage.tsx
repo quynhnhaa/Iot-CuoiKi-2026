@@ -4,6 +4,7 @@ import { Link } from 'react-router-dom'
 import { Alert, BatchStatusBadge, Card, EmptyState, Field, PageHeader } from '../components/ui'
 import { api, type Batch, type Target } from '../lib/api'
 import { RoleGate } from '../lib/auth'
+import { useToast } from '../lib/toast'
 
 export function BatchesPage() {
   const [batches, setBatches] = useState<Batch[]>([])
@@ -11,6 +12,7 @@ export function BatchesPage() {
   const [targetId, setTargetId] = useState<number | ''>('')
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
+  const toast = useToast()
 
   async function reload() {
     const [nextBatches, nextTargets] = await Promise.all([api.listBatches(), api.listTargets()])
@@ -27,11 +29,12 @@ export function BatchesPage() {
   async function createBatch() {
     if (targetId === '') return
     try {
-      await api.createBatch({ target_id: targetId })
+      const created = await api.createBatch({ target_id: targetId })
       setError(null)
+      toast.success(`Đã tạo mẻ #${created.id}.`, { link: `/batches/${created.id}` })
       await reload()
     } catch (err) {
-      setError((err as Error).message)
+      toast.error((err as Error).message, { title: 'Không tạo được mẻ' })
     }
   }
 

@@ -34,10 +34,10 @@ def _auth_error(error: service.AuthError) -> HTTPException:
     return HTTPException(code, str(error))
 
 
-def _access_token(user: User) -> TokenResponse:
+def _access_token(user: User, *, mfa: bool = True) -> TokenResponse:
     settings = get_settings()
     token = security.create_token(
-        user_id=user.id, role=user.role, token_version=user.token_version, kind='access'
+        user_id=user.id, role=user.role, token_version=user.token_version, kind='access', mfa=mfa
     )
     return TokenResponse(
         access_token=token,
@@ -47,15 +47,28 @@ def _access_token(user: User) -> TokenResponse:
     )
 
 
-@router.post('/login', response_model=LoginChallenge)
+@router.post('/login', response_model=LoginChallenge, response_model_exclude_none=True)
 def login(payload: LoginRequest, session: Session = Depends(get_session)) -> LoginChallenge:
-    """Lop thu nhat. Khong bao gio tra access token o buoc nay."""
+    """Lop thu nhat. Khong tra access token o buoc nay.
+
+    Ngoai le duy nhat: WEB_MFA_ENABLED=false (chay thu) -> tra access token ngay,
+    token danh dau mfa=False de bat 2FA lai la token nay het dung duoc.
+    """
     settings = get_settings()
     user = session.scalar(select(User).where(User.username == payload.username))
     try:
         user = service.authenticate_password(user, payload.password, session)
     except service.AuthError as error:
         raise _auth_error(error) from error
+
+    if not settings.mfa_enabled:
+        # Che do chay thu: bo buoc ma TOTP, cap access token ngay.
+        service.mark_login(user, session)
+        access = _access_token(user, mfa=False)
+        return LoginChallenge(
+            stage='authenticated', mfa_token='', expires_in_seconds=access.expires_in_seconds,
+            access_token=access.access_token, role=access.role, username=access.username,
+        )
 
     token = security.create_token(
         user_id=user.id, role=user.role, token_version=user.token_version, kind='mfa'
