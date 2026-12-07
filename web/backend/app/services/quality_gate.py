@@ -240,6 +240,7 @@ def _extract_recognition_summary(manifest: dict[str, Any]) -> tuple[QualityGateM
             min_per_class_label=min_label,
             per_class_f1=per_class,
             per_class_support=per_class_support,
+            recognizer=str(rec['recognizer']).strip() or None if rec.get('recognizer') else None,
             evaluated_classes=evaluated_classes,
             sample_count=sample_count if isinstance(sample_count, int) else None,
             dataset_id=str(evaluation['dataset_id']).strip() if evaluation.get('dataset_id') else None,
@@ -390,50 +391,36 @@ def evaluate_quality_gate(
             reasons.append('SHA-256 mô hình Recognition trong báo cáo đánh giá không khớp tệp trong gói.')
 
     # 3. Kiem tra nguong Recognition (cau hinh qua .env).
-    # Tap danh gia nho thi 1 loi da lam tut % rat manh: noi long co kiem soat thay vi chan het.
-    sample_count = metrics.sample_count
-    small_eval = sample_count is not None and 0 < sample_count < settings.quality_gate_min_eval_samples
+    # Chi chan khi model ro rang hong (duoi san Accuracy). Cac nguong con lai la khuyen nghi:
+    # admin van bam Publish tay va OTA co rollback A/B, nen chi hien canh bao de nguoi duyet quyet dinh.
     if metrics.accuracy < settings.quality_gate_min_recognition_accuracy:
-        errors = round((1.0 - metrics.accuracy) * sample_count) if small_eval else None
-        if small_eval and errors is not None and errors <= 1:
-            warnings.append(
-                f'Recognition Accuracy {_pct(metrics.accuracy)} ({errors}/{sample_count} mẫu sai) dưới ngưỡng '
-                f'{_pct(settings.quality_gate_min_recognition_accuracy)}, nhưng tập đánh giá nhỏ '
-                f'(< {settings.quality_gate_min_eval_samples} mẫu) nên cho phép sai 1 mẫu.'
-            )
-        else:
-            reasons.append(
-                f'Recognition Accuracy đạt {_pct(metrics.accuracy)}, thấp hơn ngưỡng tối thiểu {_pct(settings.quality_gate_min_recognition_accuracy)}.'
-            )
-    if metrics.macro_f1 < settings.quality_gate_min_recognition_macro_f1:
-        message = (
-            f'Recognition Macro F1 đạt {_pct(metrics.macro_f1)}, thấp hơn ngưỡng tối thiểu {_pct(settings.quality_gate_min_recognition_macro_f1)}'
-        )
-        if small_eval:
-            warnings.append(f'{message} — chỉ cảnh báo vì tập đánh giá nhỏ ({sample_count} mẫu).')
-        else:
-            reasons.append(f'{message}.')
-    failing_classes: list[str] = []
-    small_classes: list[str] = []
-    for cls, score in sorted(metrics.per_class_f1.items()):
-        if score >= settings.quality_gate_min_per_class_f1:
-            continue
-        support = metrics.per_class_support.get(cls)
-        label = f'{cls} ({_pct(score)}' + (f', {support} mẫu)' if support is not None else ')')
-        # Thieu so mau (goi cu) thi xu ly nghiem nhu truoc.
-        if support is not None and support < settings.quality_gate_min_class_support:
-            small_classes.append(label)
-        else:
-            failing_classes.append(label)
-    if failing_classes:
         reasons.append(
-            f'Có lớp thuốc có Per-class F1 thấp hơn {_pct(settings.quality_gate_min_per_class_f1)}: {", ".join(failing_classes[:6])}.'
+            f'Recognition Accuracy chỉ đạt {_pct(metrics.accuracy)}, dưới mức sàn {_pct(settings.quality_gate_min_recognition_accuracy)} '
+            '(nhiều khả năng train hỏng hoặc dữ liệu sai nhãn).'
         )
-    if small_classes:
+    elif metrics.accuracy < settings.quality_gate_recommended_accuracy:
         warnings.append(
-            f'Lớp có F1 thấp hơn {_pct(settings.quality_gate_min_per_class_f1)} nhưng có ít hơn '
-            f'{settings.quality_gate_min_class_support} mẫu đánh giá (chưa đủ tin cậy để chặn): {", ".join(small_classes[:6])}. '
-            'Nên bổ sung ảnh mẫu cho các lớp này.'
+            f'Recognition Accuracy {_pct(metrics.accuracy)} thấp hơn mức khuyến nghị {_pct(settings.quality_gate_recommended_accuracy)}.'
+        )
+    if metrics.macro_f1 < settings.quality_gate_recommended_macro_f1:
+        warnings.append(
+            f'Recognition Macro F1 {_pct(metrics.macro_f1)} thấp hơn mức khuyến nghị {_pct(settings.quality_gate_recommended_macro_f1)}.'
+        )
+    weak_classes = [
+        f'{cls} ({_pct(score)}'
+        + (f', {metrics.per_class_support[cls]} mẫu)' if cls in metrics.per_class_support else ')')
+        for cls, score in sorted(metrics.per_class_f1.items(), key=lambda item: item[1])
+        if score < settings.quality_gate_recommended_per_class_f1
+    ]
+    if weak_classes:
+        warnings.append(
+            f'Lớp thuốc có F1 thấp hơn mức khuyến nghị {_pct(settings.quality_gate_recommended_per_class_f1)}: '
+            f'{", ".join(weak_classes[:6])}. Nên bổ sung ảnh mẫu cho các lớp này.'
+        )
+    if metrics.sample_count is not None and metrics.sample_count < settings.quality_gate_min_eval_samples:
+        warnings.append(
+            f'Tập đánh giá chỉ có {metrics.sample_count} mẫu (< {settings.quality_gate_min_eval_samples}): '
+            'các con số % dao động mạnh, chỉ nên xem như tham khảo.'
         )
 
     # 4. Dam bao danh gia tren ca lop cu va lop moi (tranh quen lop).

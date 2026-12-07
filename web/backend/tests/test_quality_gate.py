@@ -175,27 +175,22 @@ def test_quality_gate_thresholds_per_class_and_env_override(client, tmp_path, mo
     monkeypatch.setattr(settings, 'model_releases_dir', tmp_path / 'releases')
     admin_hdrs = auth_headers(client, 'qg-admin-2', 'admin')
 
-    # Truot Accuracy (< 0.95)
-    t_acc, _ = _make_release_tar('1.1.0', evaluation=_valid_eval(accuracy=0.94, macro_f1=0.96))
+    # Accuracy duoi san 80% -> chan
+    t_acc, _ = _make_release_tar('1.1.0', evaluation=_valid_eval(accuracy=0.79, macro_f1=0.96))
     r_acc = _upload(client, admin_hdrs, '1.1.0', t_acc).json()
     assert r_acc['quality_gate']['publishable'] is False
+    assert any('mức sàn' in reason for reason in r_acc['quality_gate']['reasons'])
     assert client.post(f'/api/model-releases/{r_acc["id"]}/publish', headers=admin_hdrs).status_code == 409
 
-    # Truot Macro F1 (< 0.93)
-    t_f1, _ = _make_release_tar('1.1.1', evaluation=_valid_eval(accuracy=0.96, macro_f1=0.929))
-    r_f1 = _upload(client, admin_hdrs, '1.1.1', t_f1).json()
-    assert r_f1['quality_gate']['publishable'] is False
-    assert client.post(f'/api/model-releases/{r_f1["id"]}/publish', headers=admin_hdrs).status_code == 409
-
-    # Truot Per-class F1 (< 0.75) tren 1 lop
+    # Accuracy 94% / Macro F1 92.9% / lop '91' F1 74%: duoi muc khuyen nghi -> chi canh bao, van publish duoc
     t_cls, _ = _make_release_tar(
         '1.1.2',
-        evaluation=_valid_eval(accuracy=0.96, macro_f1=0.955, per_class_f1={'64': 0.99, '91': 0.74}),
+        evaluation=_valid_eval(accuracy=0.94, macro_f1=0.929, per_class_f1={'64': 0.99, '91': 0.74}),
     )
     r_cls = _upload(client, admin_hdrs, '1.1.2', t_cls).json()
-    assert r_cls['quality_gate']['publishable'] is False
-    assert any('91' in reason for reason in r_cls['quality_gate']['reasons'])
-    assert client.post(f'/api/model-releases/{r_cls["id"]}/publish', headers=admin_hdrs).status_code == 409
+    assert r_cls['quality_gate']['publishable'] is True, r_cls['quality_gate']['reasons']
+    warn = ' '.join(r_cls['quality_gate']['warnings'])
+    assert 'Accuracy' in warn and 'Macro F1' in warn and '91 (74.00%)' in warn
 
     # Chua bao gom lop thuoc cu -> chan
     t_forget, _ = _make_release_tar(
@@ -205,9 +200,9 @@ def test_quality_gate_thresholds_per_class_and_env_override(client, tmp_path, mo
     r_forget = _upload(client, admin_hdrs, '1.1.3', t_forget).json()
     assert r_forget['quality_gate']['publishable'] is False
 
-    # Cau hinh nguong qua Settings (.env): ha nguong per_class xuong 0.70 -> 1.1.2 duoc phep publish
-    monkeypatch.setattr(settings, 'quality_gate_min_per_class_f1', 0.70)
-    assert client.post(f'/api/model-releases/{r_cls["id"]}/publish', headers=admin_hdrs).status_code == 200
+    # Cau hinh san qua Settings (.env): nang san len 0.95 -> 1.1.2 bi chan
+    monkeypatch.setattr(settings, 'quality_gate_min_recognition_accuracy', 0.95)
+    assert client.post(f'/api/model-releases/{r_cls["id"]}/publish', headers=admin_hdrs).status_code == 409
 
 
 def test_quality_gate_fixed_components_and_verifier_coupling(client, tmp_path, monkeypatch):
@@ -455,7 +450,6 @@ def test_rollback_always_allowed_for_legacy_demo_or_stricter_thresholds_but_veri
 
     # 3. Nang nguong .env cao hon v5.1.0 (0.99 > 0.98) -> van cho rollback ve ARCHIVED v5.1.0
     monkeypatch.setattr(settings, 'quality_gate_min_recognition_accuracy', 0.99)
-    monkeypatch.setattr(settings, 'quality_gate_min_recognition_macro_f1', 0.99)
     rb_v2 = client.post(f'/api/model-releases/{r_v2["id"]}/publish', headers=admin_hdrs)
     assert rb_v2.status_code == 200
 
@@ -1122,15 +1116,14 @@ def test_bridge_and_smoke_generator_prioritize_recognition_label_and_cross_domai
     assert rep['sample_count'] == 2
 
 
-def test_quality_gate_small_eval_set_warns_instead_of_blocking(client, tmp_path, monkeypatch):
-    """Tap giu lai nho (job train tu Web): 1 loi khong duoc chan ca ban; nhieu loi hoac lop du mau van chan."""
+def test_quality_gate_small_eval_set_only_warns(client, tmp_path, monkeypatch):
     from app.config import get_settings
 
     settings = get_settings()
     monkeypatch.setattr(settings, 'model_releases_dir', tmp_path / 'releases')
     admin_hdrs = auth_headers(client, 'qg-admin-small', 'admin')
 
-    # 10 mau, sai 1: acc 90%, macro 0.87, lop '91' chi 2 mau F1 0.67 -> canh bao, van publish duoc.
+    # 10 mau, sai 1: lop '91' chi 2 mau F1 0.67 -> canh bao kem so mau, van publish duoc.
     t_one, _ = _make_release_tar(
         '1.9.0',
         evaluation=_valid_eval(
@@ -1141,35 +1134,12 @@ def test_quality_gate_small_eval_set_warns_instead_of_blocking(client, tmp_path,
     r_one = _upload(client, admin_hdrs, '1.9.0', t_one).json()
     assert r_one['quality_gate']['publishable'] is True, r_one['quality_gate']['reasons']
     warnings = ' '.join(r_one['quality_gate']['warnings'])
-    assert 'cho phép sai 1 mẫu' in warnings and '91 (67.00%, 2 mẫu)' in warnings
-
-    # 10 mau, sai 2 -> chan vi Accuracy.
-    t_two, _ = _make_release_tar(
-        '1.9.1',
-        evaluation=_valid_eval(
-            accuracy=0.8, macro_f1=0.8, per_class_f1={'64': 0.94, '91': 0.67},
-            sample_count=10, per_class_support={'64': 8, '91': 2},
-        ),
-    )
-    r_two = _upload(client, admin_hdrs, '1.9.1', t_two).json()
-    assert r_two['quality_gate']['publishable'] is False
-    assert any('Accuracy' in reason for reason in r_two['quality_gate']['reasons'])
-
-    # Lop du mau (>= 5) ma F1 thap van bi chan.
-    t_cls, _ = _make_release_tar(
-        '1.9.2',
-        evaluation=_valid_eval(
-            accuracy=0.96, macro_f1=0.94, per_class_f1={'64': 0.99, '91': 0.70},
-            per_class_support={'64': 200, '91': 6},
-        ),
-    )
-    r_cls = _upload(client, admin_hdrs, '1.9.2', t_cls).json()
-    assert r_cls['quality_gate']['publishable'] is False
-    assert any('91' in reason for reason in r_cls['quality_gate']['reasons'])
+    assert '91 (67.00%, 2 mẫu)' in warnings and 'chỉ có 10 mẫu' in warnings
+    assert r_one['quality_gate']['metrics']['per_class_support'] == {'64': 8, '91': 2}
 
 
 def test_default_thresholds_accept_real_vaipe11_validation_results():
-    """Nguong mac dinh phai cho qua ket qua that cua 3 recognizer tren validation VAIPE11 (comparison.json)."""
+    """Muc khuyen nghi mac dinh khong duoc canh bao ket qua that cua 3 recognizer tren validation VAIPE11."""
     from app.config import Settings
 
     s = Settings(secret_key='gate-threshold-test')
@@ -1179,6 +1149,6 @@ def test_default_thresholds_accept_real_vaipe11_validation_results():
         'convnext_femto': (0.9723, 0.9417, 0.804),
     }
     for name, (acc, macro, worst) in real.items():
-        assert acc >= s.quality_gate_min_recognition_accuracy, name
-        assert macro >= s.quality_gate_min_recognition_macro_f1, name
-        assert worst >= s.quality_gate_min_per_class_f1, name
+        assert acc >= s.quality_gate_recommended_accuracy, name
+        assert macro >= s.quality_gate_recommended_macro_f1, name
+        assert worst >= s.quality_gate_recommended_per_class_f1, name

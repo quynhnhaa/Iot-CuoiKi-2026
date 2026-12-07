@@ -15,6 +15,7 @@ class QualityGateMetrics(BaseModel):
     min_per_class_label: str | None = None
     per_class_f1: dict[str, float] = Field(default_factory=dict)
     per_class_support: dict[str, int] = Field(default_factory=dict)
+    recognizer: str | None = None
     evaluated_classes: list[str] = Field(default_factory=list)
     sample_count: int | None = None
     dataset_id: str | None = None
