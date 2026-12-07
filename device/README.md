@@ -153,14 +153,14 @@ Từ lúc này, **Web chủ động báo Pi cập nhật**, Pi không hỏi serv
 2. Pi đang chạy mẻ → trả `409`, không làm gì. Khi mẻ kết thúc (Pi gọi `/finish`, hoặc người vận hành bấm Kết thúc / Huỷ), Web gọi lại (thử lại vài lần trong ~1 phút vì Pi còn đang dừng động cơ, gửi kết quả).
 3. Pi rảnh → trả `202` ngay, rồi chạy nền `sudo -n systemctl start pill-ota.service` (`install_pi.sh` chỉ cho phép đúng lệnh này). Trong lúc này Pi từ chối bắt đầu mẻ mới.
 4. `ota_updater.py --once`: hỏi `GET /api/device/model/latest`, tải gói, kiểm `SHA-256`, giải nén vào `releases/v<version>/`, dùng chung file trùng với bản cũ (hard link), chạy `self_test.py` (đủ tệp, `SHA-256`, smoke test NCNN), rồi đổi symlink `current`.
-5. Chương trình máy đếm thấy `current` đổi → bỏ model cũ, lần predict tới nạp bản mới. Tiến trình xem ở `model` trong `GET /api/status` của Pi.
+5. Chương trình máy đếm thấy `current` đổi → bỏ model cũ, lần predict tới nạp bản mới. Trước mỗi lần predict và lúc bắt đầu mẻ nó cũng so model đang nạp với `current`, nên bản do OTA lúc khởi động máy đổi cũng được nạp. Tiến trình xem ở `model` trong `GET /api/status` của Pi (`version` = bản `current`, `loaded_version` = bản đang nạp thật).
 6. Chương trình máy đếm ghi tệp khoá `/run/pill-counter/batch.running` suốt lúc chạy mẻ, nên cả lần OTA chạy lúc khởi động (`pill-ota.timer`, 90 giây sau khi bật máy, để bắt kịp bản xuất bản lúc Pi tắt) cũng không đổi model giữa mẻ.
 7. Pi tắt hoặc mất mạng lúc xuất bản → bấm **Cập nhật lại máy** trên trang Phiên bản AI, hoặc khởi động lại Pi.
 
 > **Cơ chế cách ly bản hỏng (`staging/v<version>.failed`) và cách gỡ thủ công:**
 > - Khi một gói model gặp lỗi xác định của chính gói đó (cấu trúc `.tar.gz`/`manifest.json` không hợp lệ, trượt kiểm tra toàn vẹn/smoke-test trong `self_test.py` với mã thoát `10`, sai `SHA-256` 3 chu kỳ liên tiếp, ), `ota_updater.py` ghi mã băm của gói lỗi vào `/opt/pill-counter/models/staging/v<version>.failed` để các lần OTA tiếp theo bỏ qua mã `SHA-256` đó.
 > - Với lỗi tạm thời hoặc môi trường ở bước `self_test.py` (quá thời gian khi Pi bận CPU, hoặc máy chưa cài `onnxruntime`/`numpy`), gói đã qua kiểm `SHA-256` sẽ được **giữ nguyên thư mục giải nén** để chu kỳ sau chỉ chạy lại `self_test.py` mà không tải lại gói `.tar.gz`; nếu lỗi lặp lại **3 chu kỳ liên tiếp**, Pi sẽ tự cách ly vào `.failed` và báo rõ lý do lên Web. Các lỗi mạng/đĩa tạm thời trước khi giải nén (đứt kết nối thiếu `Content-Length`, `OSError` đầy đĩa, HTTP `401/403/404/5xx`) không bị ghi `.failed`.
-> - Khi quản trị viên xuất bản gói mới có `SHA-256` khác trên Web, Pi sẽ tự cập nhật bình thường mà không cần can thiệp. Nếu muốn ép Pi thử lại đúng gói cũ sau khi vừa cài bổ sung `onnxruntime` chạy lệnh gỡ cách ly (tự động giữ khóa `.ota.lock` để không đua với timer đang chạy):
+> - Khi quản trị viên xuất bản gói mới có `SHA-256` khác trên Web, Web gọi Pi cập nhật như bình thường mà không cần can thiệp. Nếu muốn ép Pi thử lại đúng gói cũ sau khi vừa cài bổ sung `onnxruntime` chạy lệnh gỡ cách ly (tự động giữ khóa `.ota.lock` để không đua với lần OTA đang chạy):
 >   ```bash
 >   sudo python3 /opt/pill-counter/device/ota_updater.py --models-dir /opt/pill-counter/models --clear-failed
 >   ```

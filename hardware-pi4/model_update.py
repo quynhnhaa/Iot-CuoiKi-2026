@@ -24,6 +24,9 @@ BATCH_LOCK_FILE = os.environ.get("PILL_BATCH_LOCK_FILE", "/run/pill-counter/batc
 # pill-ota.service chạy bằng root (ghi /opt/pill-counter/models). install_pi.sh cho phép đúng lệnh này qua sudo.
 OTA_COMMAND = os.environ.get("PILL_OTA_COMMAND", "sudo -n systemctl start pill-ota.service")
 OTA_TIMEOUT_SECONDS = float(os.environ.get("PILL_OTA_TIMEOUT_SECONDS", "900"))
+# Hết thời gian chờ thì chỉ sudo/systemctl bị huỷ, pill-ota.service vẫn chạy tiếp: hỏi tới khi nó dừng hẳn.
+OTA_ACTIVE_COMMAND = os.environ.get("PILL_OTA_ACTIVE_COMMAND", "systemctl is-active --quiet pill-ota.service")
+OTA_ACTIVE_POLL_SECONDS = 5.0
 
 
 def current_dir(models_dir: str = MODELS_DIR) -> str:
@@ -37,6 +40,11 @@ def model_paths(pill_dir: str, models_dir: str = MODELS_DIR) -> tuple[str, str, 
     if os.path.isfile(os.path.join(cur, "manifest.json")) and os.path.isfile(config):
         return os.path.realpath(cur), config, read_version(cur)
     return os.path.join(pill_dir, "bundle"), os.path.join(pill_dir, "runtime-config.json"), None
+
+
+def loaded_is_stale(loaded_dir: str | None, pill_dir: str, models_dir: str = MODELS_DIR) -> bool:
+    """True nếu model đang nạp không còn là bản current (vd OTA lúc khởi động máy đã đổi current)."""
+    return loaded_dir is not None and model_paths(pill_dir, models_dir)[0] != loaded_dir
 
 
 def read_version(release_dir: str) -> str | None:
@@ -89,10 +97,14 @@ class ModelUpdater:
     """Chạy OTA một lần trên luồng nền rồi gọi on_switched() nếu bản model đã đổi."""
 
     def __init__(self, models_dir: str = MODELS_DIR, command: str = OTA_COMMAND,
-                 timeout: float = OTA_TIMEOUT_SECONDS):
+                 timeout: float = OTA_TIMEOUT_SECONDS, active_command: str = OTA_ACTIVE_COMMAND,
+                 poll_seconds: float = OTA_ACTIVE_POLL_SECONDS, unit_wait_seconds: float = OTA_TIMEOUT_SECONDS):
         self.models_dir = models_dir
         self.command = command
         self.timeout = timeout
+        self.active_command = active_command
+        self.poll_seconds = poll_seconds
+        self.unit_wait_seconds = unit_wait_seconds
         self.lock = threading.Lock()
         self.updating = False
         self.last_ok: bool | None = None
@@ -103,6 +115,30 @@ class ModelUpdater:
     def version(self) -> str | None:
         cur = current_dir(self.models_dir)
         return read_version(cur) if os.path.isdir(cur) else None
+
+    def begin_batch(self, begin) -> bool:
+        """Bắt đầu mẻ dưới cùng khoá với start(): mẻ và cập nhật không thể cùng qua bước kiểm tra.
+
+        begin() đánh dấu mẻ đang chạy (để is_busy() của start() thấy ngay). False nếu đang cập nhật.
+        """
+        with self.lock:
+            if self.updating:
+                return False
+            begin()
+            return True
+
+    def _wait_unit_stopped(self):
+        """Đợi pill-ota.service (còn chạy sau khi hết thời gian chờ) dừng hẳn, tối đa thêm unit_wait_seconds."""
+        deadline = time.monotonic() + self.unit_wait_seconds
+        while time.monotonic() < deadline:
+            try:
+                if subprocess.run(shlex.split(self.active_command), capture_output=True,
+                                  timeout=30).returncode != 0:
+                    return True
+            except (OSError, subprocess.SubprocessError):
+                return True
+            time.sleep(self.poll_seconds)
+        return False
 
     def start(self, is_busy, on_switched) -> tuple[bool, str]:
         """is_busy() -> lý do bận (str) hoặc None. on_switched(): nạp lại model sau khi đổi bản."""
@@ -133,7 +169,13 @@ class ModelUpdater:
             else:
                 ok, msg = True, f"Không có bản mới (đang dùng v{self.version() or 'chép tay'})"
         except subprocess.TimeoutExpired:
-            msg = f"OTA quá thời gian ({self.timeout:.0f}s)"
+            # Giữ updating=True tới khi OTA dừng hẳn: không cho chạy mẻ trong lúc nó còn có thể đổi model.
+            stopped = self._wait_unit_stopped()
+            after = _resolved_current(self.models_dir)
+            if after and after != before:
+                on_switched()
+            msg = (f"OTA quá thời gian ({self.timeout:.0f}s)"
+                   + ("" if stopped else ", vẫn chưa dừng"))
         except Exception as e:  # noqa: BLE001 - báo lên web thay vì làm chết luồng
             msg = f"{type(e).__name__}: {e}"
         finally:

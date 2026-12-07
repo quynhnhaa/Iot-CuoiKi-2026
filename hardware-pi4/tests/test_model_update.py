@@ -140,3 +140,70 @@ def test_batch_lock_left_by_dead_process_is_ignored_by_ota(tmp_path):
     lock_path = tmp_path / 'batch.running'
     lock_path.write_text(json.dumps({'pid': 2 ** 22 + 12345, 'started_at': time.time()}))
     assert ota._is_batch_running(lock_path) is False
+
+
+def test_batch_and_update_cannot_both_start(tmp_path):
+    """Mẻ và cập nhật kiểm tra dưới cùng khoá: bên nào vào trước thì bên kia bị từ chối."""
+    models = tmp_path / 'models'
+    _release(models, '2.0.0')
+    _point_current(models, '2.0.0')
+    state = {'running': False}
+    updater = model_update.ModelUpdater(str(models), _switch_script(tmp_path, models, None))
+
+    assert updater.begin_batch(lambda: state.update(running=True))
+    ok, msg = updater.start(lambda: 'đang chạy mẻ' if state['running'] else None, lambda: None)
+    assert not ok and msg == 'đang chạy mẻ'
+
+    state['running'] = False
+    updater.command = f'{sys.executable} -c "import time; time.sleep(0.5)"'
+    ok, _ = updater.start(lambda: None, lambda: None)
+    assert ok
+    assert not updater.begin_batch(lambda: state.update(running=True)) and not state['running']
+    _wait(updater)
+    assert updater.begin_batch(lambda: state.update(running=True))
+
+
+def test_timeout_waits_for_ota_unit_and_reloads_if_it_switched(tmp_path):
+    """Hết thời gian chờ: vẫn coi là đang cập nhật tới khi pill-ota.service dừng, đổi bản thì nạp lại."""
+    models = tmp_path / 'models'
+    _release(models, '2.0.0')
+    _release(models, '2.1.0')
+    _point_current(models, '2.0.0')
+    marker = tmp_path / 'unit-running'
+    marker.write_text('1')
+    # "Unit" chạy ngầm: 0.6s sau đổi current rồi dừng. Lệnh start chỉ ngủ lâu hơn timeout.
+    unit = tmp_path / 'unit.py'
+    unit.write_text('\n'.join([
+        'import os, pathlib, time', f'm = pathlib.Path({str(models)!r})', 'time.sleep(0.6)',
+        "(m / 'current').unlink()", "(m / 'current').symlink_to(pathlib.Path('releases') / 'v2.1.0')",
+        f'os.unlink({str(marker)!r})']))
+    import subprocess
+    subprocess.Popen([sys.executable, str(unit)])
+    reloaded = []
+    updater = model_update.ModelUpdater(
+        str(models), f'{sys.executable} -c "import time; time.sleep(5)"', timeout=0.2,
+        active_command=f'{sys.executable} -c "import os, sys; sys.exit(0 if os.path.exists({str(marker)!r}) else 3)"',
+        poll_seconds=0.05, unit_wait_seconds=10)
+    ok, _ = updater.start(lambda: None, lambda: reloaded.append(True))
+    assert ok
+    time.sleep(0.3)
+    assert updater.updating, 'unit còn chạy thì chưa được coi là xong'
+    updater._thread.join(10)
+    assert not updater.updating and reloaded == [True] and 'quá thời gian' in updater.last_msg
+
+
+def test_loaded_is_stale_detects_current_switched_outside_the_app(tmp_path):
+    pill_dir = tmp_path / 'hf-pill'
+    models = tmp_path / 'models'
+    assert not model_update.loaded_is_stale(None, str(pill_dir), str(models))
+    loaded, _, _ = model_update.model_paths(str(pill_dir), str(models))      # bundle chép tay
+    assert not model_update.loaded_is_stale(loaded, str(pill_dir), str(models))
+
+    _release(models, '2.0.0')
+    _release(models, '2.1.0')
+    _point_current(models, '2.0.0')                                          # OTA lúc khởi động
+    assert model_update.loaded_is_stale(loaded, str(pill_dir), str(models))
+    loaded, _, _ = model_update.model_paths(str(pill_dir), str(models))
+    assert not model_update.loaded_is_stale(loaded, str(pill_dir), str(models))
+    _point_current(models, '2.1.0')
+    assert model_update.loaded_is_stale(loaded, str(pill_dir), str(models))

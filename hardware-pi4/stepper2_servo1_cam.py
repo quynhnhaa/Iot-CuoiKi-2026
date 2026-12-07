@@ -963,6 +963,7 @@ class PillAnalyzer:
     def __init__(self, camera):
         self.camera = camera
         self.model_version = None
+        self.model_dir = None                   # thư mục model đang nạp: so với current để biết OTA đã đổi bản
         self.on = False
         self.loading = False
         self.waiting = False
@@ -1005,6 +1006,7 @@ class PillAnalyzer:
             self.infer = infer
             self.predictor = infer.Predictor(bundle_dir, keep_loaded=True, **cfg)
             self.model_version = version
+            self.model_dir = bundle_dir
             print(f"[Pill] Đã nạp model {'v' + version if version else '(bundle chép tay)'} từ {bundle_dir}")
         finally:
             self.loading = False
@@ -1067,8 +1069,7 @@ class PillAnalyzer:
         with self.model_lock:
             if self._closed:
                 raise RuntimeError("model đã đóng")
-            if self.predictor is None:          # vừa đổi model OTA (reload) -> nạp bản mới
-                self._load()
+            self._ensure_current_locked()
             res = self.predictor.predict(img, count_only=count_only)
         ok, jpg = cv2.imencode(".jpg", self.infer.annotate(img, res), [cv2.IMWRITE_JPEG_QUALITY, 80])
         defects = sum(1 for o in res["objects"] if o.get("defect", {}).get("status") == "DEFECTIVE")
@@ -1095,10 +1096,30 @@ class PillAnalyzer:
     def reload(self):
         """Bỏ model đang nạp; lần predict tới nạp bản OTA mới (gọi sau khi OTA đổi current)."""
         with self.model_lock:
-            if self.predictor is not None:
-                self.predictor.close()
-            self.predictor = None
-            self.model_version = None
+            self._drop_locked()
+
+    def ensure_loaded(self):
+        """Nạp model nếu chưa nạp hoặc current đã đổi (dùng trước khi chạy mẻ)."""
+        with self.model_lock:
+            if self._closed:
+                raise RuntimeError("model đã đóng")
+            self._ensure_current_locked()
+
+    def _ensure_current_locked(self):
+        # OTA không do chương trình này gọi (lần chạy lúc khởi động máy) cũng đổi current:
+        # thấy model đang nạp không còn là current thì bỏ và nạp bản mới.
+        if model_update.loaded_is_stale(self.model_dir, PILL_DIR):
+            print("[Pill] current đã đổi, nạp lại model")
+            self._drop_locked()
+        if self.predictor is None:
+            self._load()
+
+    def _drop_locked(self):
+        if self.predictor is not None:
+            self.predictor.close()
+        self.predictor = None
+        self.model_version = None
+        self.model_dir = None
 
     def close(self):
         # Đợi lần predict đang chạy dở xong rồi mới giải phóng model
@@ -1561,7 +1582,8 @@ class AutoCycle:
     def _start(self, cfg, batch_id):
         if self.running:
             return False, "Chu trình đang chạy"
-        if model_updater.updating:
+        # Đánh dấu đang chạy dưới cùng khoá với /api/update_model: mẻ và cập nhật model không thể cùng bắt đầu.
+        if not model_updater.begin_batch(lambda: setattr(self, "running", True)):
             return False, "Máy đang cập nhật model AI, thử lại sau ít phút"
         if cfg:
             self.set_cfg(cfg)
@@ -1575,7 +1597,6 @@ class AutoCycle:
         self.finish, self.finish_msg = None, ""
         self._uploads = []
         self.warnings = []
-        self.running = True
         batch_lock.acquire()                    # OTA không đổi model khi đang chạy mẻ
         self._thread = threading.Thread(target=self._run, daemon=True)
         self._thread.start()
@@ -1766,12 +1787,24 @@ class AutoCycle:
         r = self.robot
         c = self.cfg = dict(self.cfg)      # chốt thông số lúc bấm Bắt đầu
         try:
+            self._run_cycle(r, c)
+        except Exception as e:                  # _finish() lỗi (vd gửi web): báo lên trang thay vì chết lặng
+            self.error = f"{type(e).__name__}: {e}"
+            self.phase = "error"
+            self._set_step("Lỗi: " + self.error)
+        finally:
+            # Luôn nhả khoá mẻ, kể cả khi _finish() lỗi: không thì máy từ chối cả mẻ mới lẫn cập nhật model.
+            batch_lock.release()
+            self.running = False
+
+    def _run_cycle(self, r, c):
+        try:
             if self.pill.on:
                 self._set_step("Tắt predict tay...")
                 self.pill.stop_and_wait()
-            if self.pill.predictor is None:
+            if self.pill.predictor is None or model_update.loaded_is_stale(self.pill.model_dir, PILL_DIR):
                 self._set_step("Đang nạp model...")
-                self.pill._load()
+            self.pill.ensure_loaded()
             self._check()
 
             # ----- Khay 1 -----
@@ -1825,8 +1858,6 @@ class AutoCycle:
             finished = False
         if finished:
             self._finish()
-        batch_lock.release()
-        self.running = False
 
     def _finish(self):
         """Hết chu trình: đợi gửi xong kết quả các khay, rồi báo web kết thúc mẻ."""
@@ -2063,7 +2094,7 @@ def _api_status():
                          "image": r.get("image"), "image_msg": r.get("image_msg", "")}
                         for r in a["results"]],
             "server": web.state(),
-            "model": model_updater.state()}
+            "model": {**model_updater.state(), "loaded_version": pill.model_version}}
 
 
 @app.route("/api/start", methods=["POST"])
