@@ -330,6 +330,13 @@ def working_directory(path: Path):
         os.chdir(previous)
 
 
+def public_path(path: Path) -> str:
+    """Duong dan ghi vao goi (di len web va xuong Pi): tuong doi theo repo, ngoai repo chi ghi ten,
+    khong de lo thu muc ca nhan cua may GPU."""
+    path = Path(path).resolve()
+    return str(path.relative_to(ROOT)) if ROOT in path.parents else path.name
+
+
 def export_ncnn(model: nn.Module, size: int, work_dir: Path) -> tuple[Path, Path]:
     """Giong model/deploy/pi4_ncnn/convert.py: pnnx.export tren PyTorch FP32, CPU."""
     import pnnx
@@ -394,7 +401,7 @@ def copy_fixed_components(fixed_bundle: Path, export_dir: Path) -> dict:
             compatible=loadable,
             note=('Tep co dinh lay tu goi NCNN hien tai, khong phu thuoc danh sach lop; NCNN nap duoc.'
                   if loadable else 'NCNN khong nap duoc tep co dinh.'),
-            source=str(fixed_bundle),
+            source=public_path(fixed_bundle),
         )
     return fixed
 
@@ -505,7 +512,7 @@ def main(argv: list[str] | None = None) -> int:
     mean = np.asarray(source['geo_mean'], np.float32)
     std = np.maximum(np.asarray(source['geo_std'], np.float32), 1e-5)
     model = build_model(name, source, len(classes))
-    source_info = dict(source_checkpoint=str(source_path.relative_to(ROOT) if ROOT in source_path.parents else source_path),
+    source_info = dict(source_checkpoint=public_path(source_path),
                        source_sha256=sha256_file(source_path), source_epoch=source.get('epoch'),
                        source_validation_macro_f1=(source.get('validation') or {}).get('macro_f1'))
     del source
