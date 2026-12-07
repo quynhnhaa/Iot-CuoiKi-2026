@@ -218,6 +218,12 @@ python model/scripts/train_worker.py \
 
 ### 7.1. Train lại nhận diện cho gói Pi 4 NCNN (khuyến nghị)
 
+> **Nâng cấp server Web đang có dữ liệu:** chạy một lần migration thêm cột `recognizer`, nếu không trang Train và API `/api/training-jobs` sẽ lỗi 500 (server tự tạo bảng mới nhưng không tự thêm cột vào bảng cũ). Chạy lại nhiều lần không sao.
+>
+> ```bash
+> cd web/backend && .venv/bin/python migrations/007_add_training_job_recognizer.py
+> ```
+
 Trên trang **Mẫu chuẩn**, khi gửi lệnh Train, chọn **Model nhận diện**: DINOv2-S (mặc định), ConvNeXt-Nano hoặc ConvNeXt-Femto. Worker truyền lựa chọn này cho lệnh train qua biến `RECOGNIZER`.
 
 ```bash

@@ -156,6 +156,12 @@ cd web/backend && .venv/Scripts/python migrations/001_requested_count_optional.p
 
 Script dựng lại bảng `batches` cho `requested_count` nhận `NULL`; `users`, `targets` và `pill_events` không bị đụng tới nên tài khoản và mã TOTP còn nguyên. Chạy lại nhiều lần không sao.
 
+Nâng cấp lên bản có chọn model nhận diện khi Train cũng cần chạy một lần (thêm cột `recognizer` vào `training_jobs`; thiếu cột thì `/api/training-jobs` lỗi 500):
+
+```bash
+cd web/backend && .venv/bin/python migrations/007_add_training_job_recognizer.py
+```
+
 ## Thống kê theo ngày, tuần, tháng
 
 Trang **Thống kê** gộp số viên đã qua máy theo kỳ, và cho tải cùng bảng đó về
