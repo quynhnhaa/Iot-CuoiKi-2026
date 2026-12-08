@@ -91,11 +91,11 @@ export function PillChart({ rows, dimmed }: { rows: StatsRow[]; dimmed?: boolean
       <div className="chart-legend">
         <span className="legend-item">
           <span className="legend-swatch good" />
-          Đúng, nguyên
+          Đúng thuốc
         </span>
         <span className="legend-item">
           <span className="legend-swatch rest" />
-          Bị loại
+          Sai thuốc + viên bể
         </span>
       </div>
 
@@ -113,7 +113,7 @@ export function PillChart({ rows, dimmed }: { rows: StatsRow[]; dimmed?: boolean
             onPointerLeave={() => setHovered(null)}
           >
             <title id={titleId}>
-              {`Số viên đã phân tích theo từng kỳ, chia thành viên đúng nguyên và viên bị loại.`}
+              {`Số viên đã phân tích theo từng kỳ, chia thành viên đúng thuốc và viên sai thuốc hoặc bể.`}
               {` Cao nhất ${peak} viên. Số liệu đầy đủ nằm ở bảng bên dưới.`}
             </title>
 
