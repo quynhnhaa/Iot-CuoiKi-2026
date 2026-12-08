@@ -1,0 +1,38 @@
+{
+  "onnx_sha256": "b152a327c8689185481ba0137178ce040889b03f9576f739de4d383dddd4ce85",
+  "threshold": 0.4,
+  "pharmavision_test": {
+    "n": 200,
+    "confusion_rows_normal_defective": [
+      [
+        98,
+        2
+      ],
+      [
+        29,
+        71
+      ]
+    ],
+    "defect_recall": 0.71,
+    "normal_false_alarm": 0.02,
+    "precision": 0.9726027397260274,
+    "f2": 0.7505285412262156
+  },
+  "pillqc_chip_vs_normal": {
+    "n": 192,
+    "confusion_rows_normal_defective": [
+      [
+        137,
+        12
+      ],
+      [
+        12,
+        31
+      ]
+    ],
+    "defect_recall": 0.7209302325581395,
+    "normal_false_alarm": 0.08053691275167785,
+    "precision": 0.7209302325581395,
+    "f2": 0.7209302325581395
+  }
+}

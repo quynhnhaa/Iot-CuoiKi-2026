@@ -1,0 +1,55 @@
+{
+  "selection_sha256": "bd262fb079b6e18085a1ed1fbff49527fcc3cf6394574cd7489ab4a81102903a",
+  "validation_selected": {
+    "split": "validation",
+    "confidence": 0.7,
+    "nms_iou": 0.45,
+    "images": 1421,
+    "gt_objects": 5794,
+    "predicted_objects": 5800,
+    "exact_count_rate": 0.9831104855735397,
+    "exact_objects_rate": 0.9739619985925405,
+    "mae": 0.019704433497536946,
+    "undercount_images": 11,
+    "overcount_images": 13,
+    "missed_objects": 24,
+    "extra_objects": 30,
+    "precision": 0.9948275862068966,
+    "recall": 0.9958577839143942,
+    "count_correct_but_localization_wrong": 13
+  },
+  "test": {
+    "baseline": {
+      "images": 1422,
+      "gt_objects": 5810,
+      "predicted_objects": 5864,
+      "exact_count_rate": 0.9683544303797469,
+      "exact_objects_rate": 0.959915611814346,
+      "mae": 0.03938115330520394,
+      "undercount_images": 1,
+      "overcount_images": 44,
+      "missed_objects": 17,
+      "extra_objects": 71,
+      "precision": 0.9878922237380627,
+      "recall": 0.9970740103270224,
+      "count_correct_but_localization_wrong": 12
+    },
+    "selected": {
+      "images": 1422,
+      "gt_objects": 5810,
+      "predicted_objects": 5818,
+      "exact_count_rate": 0.9852320675105485,
+      "exact_objects_rate": 0.9767932489451476,
+      "mae": 0.016877637130801686,
+      "undercount_images": 8,
+      "overcount_images": 13,
+      "missed_objects": 24,
+      "extra_objects": 32,
+      "precision": 0.9944998281196288,
+      "recall": 0.9958691910499139,
+      "count_correct_but_localization_wrong": 12
+    }
+  },
+  "protocol": "Same model, preprocessing, raw candidates and CPU NMS for baseline/selected. No tuning on test.",
+  "camera_status": "Not validated on camera, touching or fragments; need manually labelled data."
+}

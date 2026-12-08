@@ -18,8 +18,15 @@ from sqlalchemy.orm import Session
 from starlette.background import BackgroundTask
 
 from app.api.deps import require_admin, require_trainer
-from app.api.model_releases import VERSION_RE, _safe_manifest_notes, stream_and_verify_bundle
+from app.api.model_releases import (
+    VERSION_RE,
+    _get_published_release,
+    _safe_manifest_notes,
+    _to_release_read,
+    stream_and_verify_bundle,
+)
 from app.config import get_settings
+from app.services.model_versions import version_reuse_reason
 from app.db import get_session
 from app.models import (
     ModelRelease,
@@ -33,14 +40,17 @@ from app.models import (
     User,
 )
 from app.models.base import utcnow
+from app.models.training_job import DEFAULT_TRAINING_RECOGNIZER, TrainingRecognizer
 from app.schemas.training_job import (
     TrainingDatasetTarget,
     TrainingJobClaimRead,
     TrainingJobCreate,
     TrainingJobFail,
     TrainingJobRead,
+    TrainingJobReleaseSummary,
     TrainingJobStatusRead,
 )
+from app.services.quality_gate import ACADEMIC_SCOPE_WARNING
 
 from app.services.notifications import notify
 
@@ -54,7 +64,46 @@ def _as_utc(value: datetime | None) -> datetime | None:
     return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value
 
 
-def _to_job_read(job: TrainingJob, *, truncate_log: bool = False) -> TrainingJobRead:
+def _job_recognizer(job: TrainingJob) -> TrainingRecognizer:
+    # Job tao truoc migration 007 khong co gia tri -> dung model mac dinh cua goi Pi 4.
+    # Gia tri la (sua tay, phien ban moi hon ghi) -> dung mac dinh, khong lam hong ca danh sach.
+    try:
+        return TrainingRecognizer(job.recognizer or DEFAULT_TRAINING_RECOGNIZER.value)
+    except ValueError:
+        return DEFAULT_TRAINING_RECOGNIZER
+
+
+def _release_summaries(session: Session, jobs: list[TrainingJob]) -> dict[int, TrainingJobReleaseSummary]:
+    ids = {job.release_id for job in jobs if job.release_id}
+    if not ids:
+        return {}
+    published = _get_published_release(session)
+    summaries: dict[int, TrainingJobReleaseSummary] = {}
+    for release in session.scalars(select(ModelRelease).where(ModelRelease.id.in_(ids))).all():
+        read = _to_release_read(release, published_release=published)
+        gate, m = read.quality_gate, read.quality_gate.metrics
+        summaries[release.id] = TrainingJobReleaseSummary(
+            id=release.id,
+            version=release.version,
+            status=read.status.value,
+            gate_status=gate.status,
+            publishable=gate.publishable,
+            warning_count=sum(1 for item in gate.warnings if item != ACADEMIC_SCOPE_WARNING),
+            accuracy=m.accuracy,
+            macro_f1=m.macro_f1,
+            min_per_class_f1=m.min_per_class_f1,
+            min_per_class_label=m.min_per_class_label,
+            sample_count=m.sample_count,
+        )
+    return summaries
+
+
+def _to_job_read(
+    job: TrainingJob,
+    *,
+    truncate_log: bool = False,
+    release: TrainingJobReleaseSummary | None = None,
+) -> TrainingJobRead:
     created = _as_utc(job.created_at)
     assert created is not None
     log_val = job.log
@@ -67,7 +116,9 @@ def _to_job_read(job: TrainingJob, *, truncate_log: bool = False) -> TrainingJob
         target_version=job.target_version,
         status=TrainingJobStatus(job.status),
         note=job.note,
+        recognizer=_job_recognizer(job),
         release_id=job.release_id,
+        release=release,
         log=log_val,
         log_truncated=is_truncated,
         created_at=created,
@@ -119,7 +170,8 @@ def list_training_jobs(
     if before_id is not None:
         stmt = stmt.where(TrainingJob.id < before_id)
     rows = session.scalars(stmt.order_by(TrainingJob.id.desc()).limit(limit)).all()
-    return [_to_job_read(row, truncate_log=True) for row in rows]
+    summaries = _release_summaries(session, list(rows))
+    return [_to_job_read(row, truncate_log=True, release=summaries.get(row.release_id or 0)) for row in rows]
 
 
 @router.get('/{job_id}', response_model=TrainingJobRead, dependencies=[Depends(require_admin)])
@@ -131,7 +183,8 @@ def get_training_job(
     job = session.get(TrainingJob, job_id)
     if job is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, 'Không tìm thấy yêu cầu train')
-    return _to_job_read(job, truncate_log=False)
+    summaries = _release_summaries(session, [job])
+    return _to_job_read(job, truncate_log=False, release=summaries.get(job.release_id or 0))
 
 
 @router.post('', response_model=TrainingJobRead, status_code=status.HTTP_201_CREATED)
@@ -147,24 +200,10 @@ def create_training_job(
             'Phiên bản mục tiêu chỉ được chứa chữ, số, dấu chấm, gạch ngang, gạch dưới',
         )
 
-    existing_release = session.scalar(select(ModelRelease).where(ModelRelease.version == version))
-    if existing_release is not None:
-        raise HTTPException(
-            status.HTTP_409_CONFLICT,
-            f'Phiên bản model "{version}" đã tồn tại trong danh sách phát hành',
-        )
-
-    existing_active_job = session.scalar(
-        select(TrainingJob).where(
-            TrainingJob.target_version == version,
-            TrainingJob.status.in_((TrainingJobStatus.PENDING, TrainingJobStatus.RUNNING)),
-        )
-    )
-    if existing_active_job is not None:
-        raise HTTPException(
-            status.HTTP_409_CONFLICT,
-            f'Đang có yêu cầu train chưa hoàn tất cho phiên bản "{version}"',
-        )
+    # Khong dung lai so phien ban da tung co (ke ca goi da xoa): OTA chi so so phien ban.
+    reuse_reason = version_reuse_reason(session, version)
+    if reuse_reason is not None:
+        raise HTTPException(status.HTTP_409_CONFLICT, reuse_reason)
 
     minimum = get_settings().min_target_images
     image_count = session.scalar(select(func.count(TargetImage.id))) or 0
@@ -178,6 +217,7 @@ def create_training_job(
         target_version=version,
         status=TrainingJobStatus.PENDING,
         note=(payload.note or '').strip() or None,
+        recognizer=payload.recognizer.value,
         requested_by=admin.id,
     )
     session.add(job)
@@ -321,6 +361,7 @@ def claim_next_training_job(
         id=claimed_job.id,
         target_version=claimed_job.target_version,
         note=claimed_job.note,
+        recognizer=_job_recognizer(claimed_job),
         dataset_url=f'/api/training-jobs/{claimed_job.id}/dataset.zip',
         status_url=f'/api/training-jobs/{claimed_job.id}/status',
         complete_url=f'/api/training-jobs/{claimed_job.id}/complete',

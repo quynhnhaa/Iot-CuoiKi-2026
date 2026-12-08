@@ -98,6 +98,13 @@ def build_demo_files(version: str, targets: list[str]) -> dict[str, bytes]:
     }
 
 
+def _ncnn_stem(name: str) -> str | None:
+    for suffix in ('.ncnn.param', '.ncnn.bin'):
+        if name.endswith(suffix) and len(name) > len(suffix):
+            return name[: -len(suffix)]
+    return None
+
+
 def _validate_smoke_tests(smoke_tests: list[dict], available_files: set[str]) -> list[dict]:
     if not isinstance(smoke_tests, list):
         raise ValueError('smoke_tests phai la mang cac doi tuong JSON')
@@ -107,14 +114,34 @@ def _validate_smoke_tests(smoke_tests: list[dict], available_files: set[str]) ->
             raise ValueError(f'Phan tu smoke_tests[{index}] phai la doi tuong JSON')
         model_rel = str(case.get('model', '')).strip()
         input_rel = str(case.get('input', '')).strip()
-        if not model_rel or not model_rel.lower().endswith('.onnx'):
-            raise ValueError(f'smoke_tests[{index}].model phai la tep .onnx hop le')
+        runtime = str(case.get('runtime') or 'onnx').strip().lower()
+        if runtime == 'ncnn':
+            stem = _ncnn_stem(model_rel)
+            if stem is None:
+                raise ValueError(f'smoke_tests[{index}].model phai la tep .ncnn.param/.ncnn.bin hop le')
+            for half in (stem + '.ncnn.param', stem + '.ncnn.bin'):
+                if half not in available_files:
+                    raise ValueError(f'smoke_tests[{index}] thieu tep NCNN trong goi: {half}')
+        elif runtime == 'onnx':
+            if not model_rel or not model_rel.lower().endswith('.onnx'):
+                raise ValueError(f'smoke_tests[{index}].model phai la tep .onnx hop le')
+        else:
+            raise ValueError(f'smoke_tests[{index}].runtime khong ho tro: {runtime!r}')
         if not input_rel or not input_rel.lower().endswith('.npy'):
             raise ValueError(f'smoke_tests[{index}].input phai la tep .npy hop le')
         if model_rel not in available_files:
             raise ValueError(f'smoke_tests[{index}] tro toi model khong co trong goi: {model_rel}')
-        if input_rel not in available_files:
-            raise ValueError(f'smoke_tests[{index}] tro toi input khong co trong goi: {input_rel}')
+        extra = case.get('extra_inputs') or []
+        if not isinstance(extra, list):
+            raise ValueError(f'smoke_tests[{index}].extra_inputs phai la mang')
+        npy_refs = [input_rel, *[str(item).strip() for item in extra]]
+        if case.get('expected_output'):
+            npy_refs.append(str(case['expected_output']).strip())
+        for ref in npy_refs:
+            if not ref.lower().endswith('.npy'):
+                raise ValueError(f'smoke_tests[{index}] tep du lieu phai la .npy: {ref}')
+            if ref not in available_files:
+                raise ValueError(f'smoke_tests[{index}] tro toi input khong co trong goi: {ref}')
         validated.append(case)
     return validated
 

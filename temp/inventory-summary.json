@@ -1,0 +1,20 @@
+{
+  "image_count": 19,
+  "readable_count": 19,
+  "dimensions": {
+    "3024x3024": 19
+  },
+  "filename_label_counts": {
+    "Haxium40/normal": 2,
+    "Pracetam800/defective": 2,
+    "Pracetam800/normal": 2,
+    "betahistin24at/defective": 4,
+    "betahistin24at/normal": 4,
+    "modom's/normal": 2,
+    "neuropyl800/normal": 3
+  },
+  "duplicate_sha256_groups": [],
+  "errors": [],
+  "label_source": "filename only; operator reports package/lot cross-check, evidence reference and physical-pill grouping not yet recorded",
+  "all_splits": "unassigned"
+}

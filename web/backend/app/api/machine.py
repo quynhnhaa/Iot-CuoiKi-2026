@@ -13,7 +13,7 @@ from app.api.deps import require_admin, require_operator, require_reader
 from app.api.tray_results import IMAGE_ALLOWED_STATUSES
 from app.db import get_session
 from app.models import BatchStatus, Role, TrayResult, User
-from app.services import machine
+from app.services import machine, model_sync
 from app.services.notifications import notify
 
 router = APIRouter(prefix='/machine', tags=['machine'])
@@ -109,6 +109,12 @@ def write_machine_config(
     )
     session.commit()
     return result
+
+
+@router.post('/update-model', dependencies=[Depends(require_admin)])
+def update_model() -> dict[str, Any]:
+    """Nut "Cap nhat lai may": nho Pi tai ban dang phat hanh ngay (vd Pi tat may luc xuat ban)."""
+    return model_sync.request_update_now_or_later()
 
 
 @router.get('/camera-preview', dependencies=[Depends(require_operator)])

@@ -1,0 +1,20 @@
+image_path,filename_drug_name,filename_condition,filename_sequence,width,height,exif_orientation,exif_datetime,exif_camera_model,sha256,readable,identity_evidence_ref,split
+data/captured/Haxium40_o_01.JPG,Haxium40,normal,01,3024,3024,1,2026:10:27 23:29:49,iPhone 13,ff9722adc41b478bd580e304755f79a6c57648a0c3cd2a9f9ecfa85482a44d7e,True,,unassigned
+data/captured/Haxium40_o_02.JPG,Haxium40,normal,02,3024,3024,1,2026:10:27 23:29:57,iPhone 13,b90f37323bbd60411a734cd514770e55c99ea22d9fdb3bd1019b875bbd053e4c,True,,unassigned
+data/captured/Pracetam800_o_01.JPG,Pracetam800,normal,01,3024,3024,1,2026:10:27 23:27:43,iPhone 13,bd15310dcaca3ea802425d40b97bd0c72ecec7efd98368363869f38f9e6e36ee,True,,unassigned
+data/captured/Pracetam800_o_05.JPG,Pracetam800,normal,05,3024,3024,1,2026:10:27 23:27:50,iPhone 13,f0b8feb201509b11d208a6cfa85cb071d4935ddc3e0454d489087cb6bde53168,True,,unassigned
+data/captured/Pracetam800_x_02.JPG,Pracetam800,defective,02,3024,3024,1,2026:10:27 23:35:22,iPhone 13,9f0643e3c07c5ef1cc342f6d22c90e09a582ed2f35c9366b1d4f11bbab95cc90,True,,unassigned
+data/captured/Pracetam800_x_03.JPG,Pracetam800,defective,03,3024,3024,1,2026:10:27 23:35:26,iPhone 13,fd7ee65a67e0b8ddfe09f813996d9390fed08abf633008307c880c1d250da397,True,,unassigned
+data/captured/betahistin24at_o_01.JPG,betahistin24at,normal,01,3024,3024,1,2026:10:27 23:33:31,iPhone 13,805ff16205cc052265d151fc8ed628510c5b2b824fd1887b6729fad4878f00e9,True,,unassigned
+data/captured/betahistin24at_o_02.JPG,betahistin24at,normal,02,3024,3024,1,2026:10:27 23:31:17,iPhone 13,a1b85f6f9ea67dd1a442d7b856e374ecd49ce912feaeeb824304cdb7e0d3190f,True,,unassigned
+data/captured/betahistin24at_o_03.JPG,betahistin24at,normal,03,3024,3024,1,2026:10:27 23:31:25,iPhone 13,956391239ff64e43d2a019310b027d4d29036cf6d3cd3a44dc1c01fd5b425af1,True,,unassigned
+data/captured/betahistin24at_o_05.JPG,betahistin24at,normal,05,3024,3024,1,2026:10:27 23:33:27,iPhone 13,c12f182238092018687f1687a224a202f9b3dd972d4a19486e06ddd997c64126,True,,unassigned
+data/captured/betahistin24at_x_06.JPG,betahistin24at,defective,06,3024,3024,1,2026:10:27 23:44:58,iPhone 13,a7c52651f39caed6d265ed6adac0651a491040d3a9ee0c35f4ab5b8b886a74dd,True,,unassigned
+data/captured/betahistin24at_x_07.JPG,betahistin24at,defective,07,3024,3024,1,2026:10:27 23:44:51,iPhone 13,f489af67f146490d87a0984fca3ca86b74a3aaefcdb187f69c9dcfc1b6a5d089,True,,unassigned
+data/captured/betahistin24at_x_08.JPG,betahistin24at,defective,08,3024,3024,1,2026:10:27 23:44:09,iPhone 13,76f5a36f4a4df0b9c76e9739fc4c2b9f5e7318eda1a9a6b0e46866f2145dfc8d,True,,unassigned
+data/captured/betahistin24at_x_09.JPG,betahistin24at,defective,09,3024,3024,1,2026:10:27 23:44:17,iPhone 13,ebd88babc3f4d973ac608d13c48642542870441af8388e3d5b55fe6cd3a8215f,True,,unassigned
+data/captured/modom's_o_01.JPG,modom's,normal,01,3024,3024,1,2026:10:27 23:34:23,iPhone 13,fd403771587a0615cdcf7c3dafdde3a132d6dc8b3e9b8871750c79925e090aef,True,,unassigned
+data/captured/modom's_o_02.JPG,modom's,normal,02,3024,3024,1,2026:10:27 23:34:28,iPhone 13,792f10e20a5f7da06bf4ce0dd5b7bf368d5ee0cb7fd03248583aa7943bb7dd02,True,,unassigned
+data/captured/neuropyl800_o_01.JPG,neuropyl800,normal,01,3024,3024,1,2026:10:27 23:32:56,iPhone 13,9788c95e3fe820fa6f179b882cf1df925b2d15b1825d4715538ce5cef5b010e0,True,,unassigned
+data/captured/neuropyl800_o_02.JPG,neuropyl800,normal,02,3024,3024,1,2026:10:27 23:32:58,iPhone 13,f1641e450e20d1f7ac7ade829b98d9020b593a3a1bc199dbc6fc30f2ff484993,True,,unassigned
+data/captured/neuropyl800_o_05.JPG,neuropyl800,normal,05,3024,3024,1,2026:10:27 23:33:02,iPhone 13,2e3a88450745b76c7576f5093943e4dbb0459a48091b0508912643a9e14eb726,True,,unassigned

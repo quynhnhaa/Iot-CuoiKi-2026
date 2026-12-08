@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 import gzip
 import hashlib
 import json
+import logging
 import os
 import re
 import tarfile
@@ -30,6 +31,7 @@ from app.models import (
     NotificationLevel,
     ReleaseStatus,
     Role,
+    TrainingJob,
     User,
 )
 from app.models.base import utcnow
@@ -39,6 +41,8 @@ from app.schemas.model_release import (
     DeviceOtaStatusRead,
     ModelReleaseRead,
 )
+from app.services import model_sync
+from app.services.model_versions import version_reuse_reason
 from app.services.notifications import notify
 from app.services.quality_gate import evaluate_quality_gate, validate_manifest_evaluation
 
@@ -47,6 +51,7 @@ CHUNK_BYTES = 1024 * 1024
 MAX_MANIFEST_BYTES = 1 * 1024 * 1024
 MAX_UNCOMPRESSED_MULTIPLIER = 4
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix='/model-releases', tags=['model-releases'])
 device_router = APIRouter(prefix='/device/model', tags=['device-ota'])
 
@@ -404,6 +409,10 @@ async def upload_release(
         settings.model_releases_dir,
         settings.max_model_bundle_bytes,
     )
+    reuse_reason = version_reuse_reason(session, version)
+    if reuse_reason is not None:
+        Path(tmp_path).unlink(missing_ok=True)
+        raise HTTPException(status.HTTP_409_CONFLICT, reuse_reason)
     stored_name = f'model-v{version}-{uuid4().hex[:12]}.tar.gz'
     destination = settings.model_releases_dir / stored_name
     os.replace(tmp_path, destination)
@@ -517,7 +526,7 @@ def publish_release(
         title='Đã xuất bản phiên bản AI mới',
         message=(
             f'{admin.username} đã xuất bản model v{release.version}. '
-            'Raspberry Pi sẽ tải về ở lần kiểm tra kế tiếp.'
+            'Web đã báo máy đếm cập nhật; máy đang chạy mẻ thì cập nhật khi mẻ kết thúc, máy bận hoặc tắt thì web tự báo lại.'
         ),
         actor_id=admin.id,
     )
@@ -530,11 +539,75 @@ def publish_release(
             'Có thao tác xuất bản khác đang diễn ra, vui lòng thử lại',
         ) from None
     session.refresh(release)
-    return _to_release_read(
+    read = _to_release_read(
         release,
         _resolve_usernames(session, [release]),
         published_release=release,
     )
+    # Bao Pi cap nhat ngay. Pi dang cap nhat ban khac / dang tat -> tu goi lai o nen;
+    # Pi dang chay me -> goi lai khi me ket thuc (batch_state).
+    read.pi_update = model_sync.request_update_now_or_later()
+    return read
+
+
+@router.delete('/{release_id}', status_code=status.HTTP_204_NO_CONTENT)
+def delete_release(
+    release_id: int,
+    admin: User = Depends(require_admin),
+    session: Session = Depends(get_session),
+) -> None:
+    """Xoa goi model (file .tar.gz va ban ghi) de giai phong o dia server.
+
+    Khong xoa ban dang phat hanh, cung khong xoa ban ma mot Pi dang bao la dang chay:
+    Pi co the chua kip len ban moi va con can tai lai ban do.
+    """
+    release = session.get(ModelRelease, release_id)
+    if release is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, 'Không tìm thấy phiên bản model')
+    if ReleaseStatus(release.status) is ReleaseStatus.PUBLISHED:
+        raise HTTPException(status.HTTP_409_CONFLICT, 'Không thể xoá bản đang phát hành cho Raspberry Pi')
+    running_on = session.scalar(
+        select(DeviceOtaStatus.id).where(DeviceOtaStatus.current_version == release.version)
+    )
+    if running_on is not None:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            f'Raspberry Pi đang chạy v{release.version}; đợi máy cập nhật xong rồi mới xoá',
+        )
+    downloading_on = session.scalar(
+        select(DeviceOtaStatus.id).where(
+            DeviceOtaStatus.target_version == release.version,
+            DeviceOtaStatus.state.in_([DeviceOtaState.DOWNLOADING.value, DeviceOtaState.VERIFYING.value]),
+        )
+    )
+    if downloading_on is not None:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            f'Raspberry Pi đang tải v{release.version}; đợi máy tải xong rồi mới xoá',
+        )
+
+    was_archived = ReleaseStatus(release.status) is ReleaseStatus.ARCHIVED
+    archive_path = get_settings().model_releases_dir / release.stored_name
+    version = release.version
+    session.execute(update(TrainingJob).where(TrainingJob.release_id == release.id).values(release_id=None))
+    session.delete(release)
+    notify(
+        session,
+        kind='model.deleted',
+        title='Đã xoá gói model',
+        message=(
+            f'{admin.username} đã xoá gói model v{version}.'
+            + (' Không thể quay lại bản này nữa.' if was_archived else '')
+        ),
+        actor_id=admin.id,
+    )
+    session.commit()
+    # Xoa file sau khi commit: loi CSDL thi file van con, khong mat goi cua ban ghi con ton tai.
+    # Ban ghi da xoa xong: loi xoa file (quyen, o dia) chi ghi log, khong tra 500.
+    try:
+        archive_path.unlink(missing_ok=True)
+    except OSError as error:
+        logger.warning('Da xoa ban ghi v%s nhung khong xoa duoc file %s: %s', version, archive_path, error)
 
 
 @router.get('/devices', response_model=list[DeviceOtaStatusRead], dependencies=[Depends(require_admin)])

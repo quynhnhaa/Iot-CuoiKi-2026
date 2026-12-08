@@ -14,6 +14,8 @@ class QualityGateMetrics(BaseModel):
     min_per_class_f1: float | None = None
     min_per_class_label: str | None = None
     per_class_f1: dict[str, float] = Field(default_factory=dict)
+    per_class_support: dict[str, int] = Field(default_factory=dict)
+    recognizer: str | None = None
     evaluated_classes: list[str] = Field(default_factory=list)
     sample_count: int | None = None
     dataset_id: str | None = None
@@ -57,6 +59,8 @@ class ModelReleaseRead(BaseModel):
     published_by_username: str | None = None
     created_at: datetime
     published_at: datetime | None
+    # Ket qua goi Pi cap nhat ngay sau khi xuat ban (chi co trong response cua publish).
+    pi_update: dict[str, Any] | None = None
 
 
 class DeviceLatestModelRead(BaseModel):

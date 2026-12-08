@@ -1,6 +1,8 @@
 # Hướng dẫn lắp mạch: 2 động cơ bước + 1 servo + Camera Pi trên Raspberry Pi 4
 
-Chương trình đi kèm: [stepper2_servo1_cam.py](stepper2_servo1_cam.py)
+Chương trình đi kèm: [stepper2_servo1_cam.py](stepper2_servo1_cam.py) — **bản cũ, không dùng nữa**. Máy hiện dùng
+[stepper1_servo2_cam.py](stepper1_servo2_cam.py), nối dây theo [HUONG_DAN_LAP_MACH_SERVO2.md](HUONG_DAN_LAP_MACH_SERVO2.md);
+phần camera, nguồn ngoài, tụ lọc và xử lý sự cố ở tài liệu này vẫn dùng được.
 
 ## 1. Linh kiện cần có
 
@@ -138,9 +140,10 @@ python3 test_camera_record.py       # xem camera + thử quay video tại http:/
 ## 6. Chạy chương trình
 
 ```bash
-cd ~/Documents/iot-teams-2026/CuoiKi
-python3 stepper2_servo1_cam.py
+cd hardware-pi4
+python3 stepper1_servo2_cam.py      # chương trình chính (bản servo 2)
 ```
+Bản cũ `stepper2_servo1_cam.py` (2 động cơ bước) không dùng nữa.
 
 Mở trình duyệt trên máy cùng mạng: `http://<ip-của-pi>:5000` (xem IP bằng `hostname -I`).
 

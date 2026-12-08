@@ -15,7 +15,7 @@ class PillObservationIn(BaseModel):
     defect_status: Literal['normal', 'defective', 'uncertain']
     identity_gate_validated: bool = False
     hardware_ready: bool = False
-    tray_number: int | None = Field(default=None, ge=1, le=3)
+    tray_number: int | None = Field(default=None, ge=1, le=2)
     image_path: str | None = None
 
 

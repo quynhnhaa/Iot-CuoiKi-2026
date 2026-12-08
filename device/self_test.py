@@ -2,10 +2,15 @@
 
 Kiem tra 3 lop:
   1. Toan ven tep: manifest.json hop le, du tep, khop SHA-256 tung tep.
-  2. Nap model: kiem tra cu phap JSON va thu khoi tao onnxruntime.InferenceSession.
+  2. Nap model: kiem tra cu phap JSON, thu khoi tao onnxruntime.InferenceSession cho .onnx
+     va thu nap cap .ncnn.param/.ncnn.bin bang NCNN (goi Pi 4 NCNN).
   3. Smoke test suy luan (neu manifest.json co muc `smoke_tests`): chay suy luan
-     tren tep input mau (.npy) dong goi kem va assert nhan / hinh dang dau ra khop
+     tren tep input mau (.npy) dong goi kem va assert nhan / hinh dang / gia tri dau ra khop
      ky vong. Neu sai -> tra ma loi de ota_updater.py chan kich hoat / rollback.
+
+Smoke test NCNN (`"runtime": "ncnn"`) chay giong het NcnnSession cua goi Pi 4
+(model/deploy/pi4_ncnn/infer_ncnn.py): input lan luot la in0, in1, ... (bo chieu batch),
+dau ra lay o out0 roi them lai chieu batch.
 
 Chay:
     python device/self_test.py --model-dir /opt/pill-counter/models/releases/v1.0.0
@@ -43,6 +48,99 @@ def _resolve_safe(model_dir: Path, rel_name: str) -> Path:
     return target
 
 
+NCNN_PARAM_SUFFIX = '.ncnn.param'
+NCNN_BIN_SUFFIX = '.ncnn.bin'
+
+
+def _ncnn_pair(path: Path) -> tuple[Path, Path] | None:
+    """Tra ve (param, bin) neu path la mot nua cua cap NCNN, nguoc lai None."""
+    name = path.name
+    if name.endswith(NCNN_PARAM_SUFFIX):
+        stem = name[: -len(NCNN_PARAM_SUFFIX)]
+    elif name.endswith(NCNN_BIN_SUFFIX):
+        stem = name[: -len(NCNN_BIN_SUFFIX)]
+    else:
+        return None
+    return path.with_name(stem + NCNN_PARAM_SUFFIX), path.with_name(stem + NCNN_BIN_SUFFIX)
+
+
+def _smoke_input(model_dir: Path, rel: str, label: str):
+    import numpy as np  # type: ignore[import-not-found]
+
+    path = _resolve_safe(model_dir, rel)
+    if not path.is_file():
+        raise BundleValidationError(f'Smoke test thieu {label}: {rel}')
+    if path.suffix.lower() != '.npy':
+        raise BundleValidationError(f'Smoke test {label} phai la tep .npy: {rel}')
+    try:
+        return np.load(path, allow_pickle=False)
+    except (MemoryError, OSError):
+        raise
+    except Exception as error:  # noqa: BLE001
+        raise BundleValidationError(f'Khong doc duoc {label} {rel}: {error}') from error
+
+
+def _onnx_outputs(model_path: Path, model_rel: str, inputs: list):
+    try:
+        import onnxruntime as ort  # type: ignore[import-not-found]
+    except ImportError as error:
+        raise RuntimeError(
+            'Goi co smoke_tests cho .onnx nhung may chua cai onnxruntime/numpy'
+        ) from error
+    try:
+        session = ort.InferenceSession(str(model_path), providers=['CPUExecutionProvider'])
+        names = [item.name for item in session.get_inputs()]
+        if len(names) != len(inputs):
+            raise BundleValidationError(
+                f'Smoke test {model_rel}: model can {len(names)} input nhung goi co {len(inputs)}'
+            )
+        return session.run(None, dict(zip(names, inputs)))
+    except BundleValidationError:
+        raise
+    except (MemoryError, OSError):
+        raise
+    except Exception as error:  # noqa: BLE001
+        raise BundleValidationError(f'Smoke test {model_rel} khong chay duoc suy luan: {error}') from error
+
+
+def _ncnn_outputs(param_path: Path, bin_path: Path, model_rel: str, inputs: list):
+    try:
+        import numpy as np  # type: ignore[import-not-found]
+        import ncnn  # type: ignore[import-not-found]
+    except ImportError as error:
+        raise RuntimeError('Goi co smoke_tests cho NCNN nhung may chua cai ncnn/numpy') from error
+    net = ncnn.Net()
+    net.opt.use_vulkan_compute = False
+    net.opt.num_threads = 2
+    # FP32 nhu mac dinh cua goi Pi 4 (NCNN_FP16 tat) de so voi dau ra tham chieu PyTorch.
+    net.opt.use_fp16_packed = False
+    net.opt.use_fp16_storage = False
+    net.opt.use_fp16_arithmetic = False
+    net.opt.use_bf16_storage = False
+    try:
+        if net.load_param(str(param_path)) or net.load_model(str(bin_path)):
+            raise BundleValidationError(f'NCNN khong nap duoc {model_rel}')
+        with net.create_extractor() as extractor:
+            for index, array in enumerate(inputs):
+                if array.ndim < 2 or array.shape[0] != 1:
+                    raise BundleValidationError(
+                        f'Smoke test {model_rel}: input thu {index} phai co chieu batch = 1, nhan {array.shape}'
+                    )
+                mat = ncnn.Mat(np.ascontiguousarray(array[0], dtype=np.float32)).clone()
+                if extractor.input(f'in{index}', mat):
+                    raise BundleValidationError(f'Smoke test {model_rel}: NCNN tu choi input in{index}')
+            code, output = extractor.extract('out0')
+            if code:
+                raise BundleValidationError(f'Smoke test {model_rel}: NCNN suy luan loi (ma {code})')
+            return [np.array(output, dtype=np.float32)[None]]
+    except BundleValidationError:
+        raise
+    except (MemoryError, OSError):
+        raise
+    except Exception as error:  # noqa: BLE001
+        raise BundleValidationError(f'Smoke test {model_rel} khong chay duoc suy luan: {error}') from error
+
+
 def _run_onnx_smoke_test(model_dir: Path, case: dict) -> None:
     model_rel = str(case.get('model', '')).strip()
     input_rel = str(case.get('input', '')).strip()
@@ -50,41 +148,61 @@ def _run_onnx_smoke_test(model_dir: Path, case: dict) -> None:
         raise BundleValidationError('Moi muc trong smoke_tests phai co "model" va "input"')
 
     model_path = _resolve_safe(model_dir, model_rel)
-    input_path = _resolve_safe(model_dir, input_rel)
     if not model_path.is_file():
         raise BundleValidationError(f'Smoke test thieu model: {model_rel}')
-    if not input_path.is_file():
-        raise BundleValidationError(f'Smoke test thieu input mau: {input_rel}')
 
-    if model_path.suffix.lower() != '.onnx':
-        raise BundleValidationError(
-            f'Smoke test chi ho tro model .onnx (khong the bo qua lang le "{model_rel}")'
-        )
-    if input_path.suffix.lower() != '.npy':
-        raise BundleValidationError(f'Smoke test input phai la tep .npy: {input_rel}')
+    runtime = str(case.get('runtime') or 'onnx').strip().lower()
+    pair = _ncnn_pair(model_path)
+    if runtime == 'ncnn':
+        if pair is None:
+            raise BundleValidationError(
+                f'Smoke test NCNN phai tro toi tep .ncnn.param hoac .ncnn.bin (nhan "{model_rel}")'
+            )
+        for half in pair:
+            if not half.is_file():
+                raise BundleValidationError(f'Smoke test NCNN thieu tep {half.name}')
+    elif runtime == 'onnx':
+        if model_path.suffix.lower() != '.onnx':
+            raise BundleValidationError(
+                f'Smoke test chi ho tro model .onnx hoac NCNN (khong the bo qua lang le "{model_rel}")'
+            )
+    else:
+        raise BundleValidationError(f'Smoke test co runtime khong ho tro: {runtime!r}')
 
     try:
         import numpy as np  # type: ignore[import-not-found]
-        import onnxruntime as ort  # type: ignore[import-not-found]
     except ImportError as error:
-        raise RuntimeError(
-            'Goi co smoke_tests cho .onnx nhung may chua cai onnxruntime/numpy'
-        ) from error
+        raise RuntimeError('Goi co smoke_tests nhung may chua cai numpy') from error
 
-    try:
-        session = ort.InferenceSession(str(model_path), providers=['CPUExecutionProvider'])
-        input_name = session.get_inputs()[0].name
-        arr = np.load(input_path, allow_pickle=False)
-        outputs = session.run(None, {input_name: arr})
-    except (MemoryError, OSError):
-        raise
-    except Exception as error:  # noqa: BLE001
-        raise BundleValidationError(f'Smoke test {model_rel} khong chay duoc suy luan: {error}') from error
+    extra = case.get('extra_inputs') or []
+    if not isinstance(extra, list):
+        raise BundleValidationError(f'Smoke test {model_rel}: extra_inputs phai la mang')
+    inputs = [_smoke_input(model_dir, input_rel, 'input mau')]
+    inputs += [_smoke_input(model_dir, str(rel).strip(), 'input phu') for rel in extra]
+
+    if runtime == 'ncnn':
+        assert pair is not None
+        outputs = _ncnn_outputs(pair[0], pair[1], model_rel, inputs)
+    else:
+        outputs = _onnx_outputs(model_path, model_rel, inputs)
 
     if not outputs:
         raise BundleValidationError(f'Model {model_rel} khong tra ve dau ra nao')
 
     primary = outputs[0]
+    expected_rel = str(case.get('expected_output') or '').strip()
+    if expected_rel:
+        expected = _smoke_input(model_dir, expected_rel, 'dau ra tham chieu')
+        if tuple(expected.shape) != tuple(primary.shape):
+            raise BundleValidationError(
+                f'Smoke test {model_rel}: shape {tuple(primary.shape)} != tham chieu {tuple(expected.shape)}'
+            )
+        atol = float(case.get('atol', 1e-3))
+        max_diff = float(np.max(np.abs(primary.astype(np.float64) - expected.astype(np.float64))))
+        if not np.isfinite(max_diff) or max_diff > atol:
+            raise BundleValidationError(
+                f'Smoke test {model_rel}: lech dau ra tham chieu {max_diff:.3g} > {atol:.3g}'
+            )
     if 'expected_shape' in case:
         expected_shape = tuple(case['expected_shape'])
         if tuple(primary.shape) != expected_shape:
@@ -138,6 +256,12 @@ def verify_model_dir(model_dir: Path) -> str:
                 raise BundleValidationError(f'Tep JSON {rel_name} bi hong: {error}') from error
         elif target.suffix == '.onnx':
             _try_load_onnx(target)
+        elif target.name.endswith(NCNN_PARAM_SUFFIX):
+            pair = _ncnn_pair(target)
+            assert pair is not None
+            if rel_name[: -len(NCNN_PARAM_SUFFIX)] + NCNN_BIN_SUFFIX not in declared_files:
+                raise BundleValidationError(f'Thieu {pair[1].name} di kem {rel_name} trong manifest.json')
+            _try_load_ncnn(pair[0], pair[1])
 
     actual_files = {p.resolve() for p in model_dir.rglob('*') if p.is_file() or p.is_symlink()}
     extra_files = sorted(str(p.relative_to(model_dir.resolve())) for p in (actual_files - expected_resolved))
@@ -169,6 +293,25 @@ def _try_load_onnx(onnx_path: Path) -> None:
         raise
     except Exception as error:  # noqa: BLE001
         raise BundleValidationError(f'Khong nap duoc model ONNX {onnx_path.name}: {error}') from error
+
+
+def _try_load_ncnn(param_path: Path, bin_path: Path) -> None:
+    try:
+        import ncnn  # type: ignore[import-not-found]
+    except ImportError:
+        return
+    if not bin_path.is_file():
+        raise BundleValidationError(f'Thieu tep {bin_path.name} di kem {param_path.name}')
+    net = ncnn.Net()
+    net.opt.use_vulkan_compute = False
+    try:
+        failed = net.load_param(str(param_path)) or net.load_model(str(bin_path))
+    except (MemoryError, OSError):
+        raise
+    except Exception as error:  # noqa: BLE001
+        raise BundleValidationError(f'Khong nap duoc model NCNN {param_path.name}: {error}') from error
+    if failed:
+        raise BundleValidationError(f'Khong nap duoc model NCNN {param_path.name}')
 
 
 def main(argv: list[str] | None = None) -> int:

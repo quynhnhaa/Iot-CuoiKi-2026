@@ -17,16 +17,14 @@ Hệ thống không ép một ảnh không rõ ràng vào lớp gần nhất. C�
     ↓
 Tầng 1: Phát hiện viên thuốc và cắt ROI
     ↓
-Tầng 2: Fine-grained recognition nhận diện loại thuốc
+Tầng 2: Closed-set recognition (nhận diện loại thuốc & đối chiếu mẫu chuẩn của mẻ)
     ↓
-Tầng 3: Open-set recognition xác nhận đúng loại hoặc thuốc lạ
-    ↓
-Tầng 4: Kiểm tra normal/defective
+Tầng 3: Kiểm tra normal/defective
     ↓
 ACCEPTED / DEFECTIVE / WRONG_DRUG
 ```
 
-Hai nhánh nhận diện loại thuốc và kiểm tra lỗi được huấn luyện bằng hai bộ dữ liệu riêng. Chúng chỉ được ghép lại ở pipeline suy luận.
+Hai nhánh nhận diện loại thuốc và kiểm tra lỗi được huấn luyện bằng hai bộ dữ liệu riêng. Chúng được ghép lại ở pipeline suy luận theo mô hình tập đóng (Closed-Set).
 
 ## 3. Tầng 1 — Phát hiện viên thuốc và cắt ROI
 
@@ -66,34 +64,25 @@ Nhận diện loại thuốc từ ROI bằng các đặc trưng nhỏ như:
 
 Nhóm sẽ benchmark các kiến trúc fine-grained thay vì chọn trước một mô hình duy nhất. Mô hình mạnh có thể làm teacher; mô hình nhẹ hơn được distillation để triển khai trên Raspberry Pi 4. Việc lựa chọn cuối cùng dựa trên chất lượng nhận diện, khả năng phân biệt các lớp dễ nhầm và thời gian suy luận thực tế.
 
-## 5. Tầng 3 — Open-set recognition
+## 5. Đối chiếu mẫu chuẩn của mẻ trong tập đóng (Closed-Set)
 
 ### Nhiệm vụ
 
-Ngăn hệ thống nhận nhầm thuốc lạ thành một lớp đã biết. Đây là tầng quyết định viên có đủ điều kiện để đi tiếp sang kiểm tra lỗi hay phải đưa vào ô thuốc sai loại.
+Hệ thống hoạt động theo phạm vi **tập đóng (Closed-Set)**: tất cả các loại thuốc cần xử lý (kể cả các loại thuốc có thể xuất hiện gây nhầm lẫn) đều được đăng ký và huấn luyện trước trong cơ sở dữ liệu. Hệ thống không cần xử lý các loại thuốc lạ hoàn toàn ngoài danh mục (unseen OOD). Các kịch bản nghiên cứu open-set verifier trước đây đã được chuyển vào lưu trữ tại `model/legacy/open_set_archive/`.
 
 ### Cách quyết định
 
-Tầng này kết hợp:
-
-- Loại thuốc người vận hành đã chọn cho mẻ đếm.
-- Xác suất dự đoán của mô hình fine-grained.
-- Khoảng cách giữa embedding của ảnh và đại diện của lớp thuốc mục tiêu.
-- Ngưỡng từ chối được hiệu chỉnh trên tập validation có các lớp thuốc lạ.
+Tầng nhận diện đối chiếu lớp dự đoán của mô hình với loại thuốc mà người vận hành đã chọn cho mẻ đếm (`target_id`):
 
 ```text
-Dự đoán đúng lớp
-AND xác suất đạt ngưỡng
-AND khoảng cách embedding đạt ngưỡng
-    → chuyển sang tầng kiểm tra lỗi
+Dự đoán đúng target_id AND xác suất P(target_id) >= ngưỡng tin cậy
+    → chuyển sang tầng kiểm tra lỗi (Tầng 3)
 
-Ngược lại
-    → WRONG_DRUG
+Ngược lại (dự đoán khác target_id hoặc độ tin cậy thấp)
+    → WRONG_DRUG (đưa vào ô sai thuốc / kiểm tra thủ công)
 ```
 
-Các hướng huấn luyện embedding cần được benchmark gồm ArcFace và supervised contrastive learning. Ngưỡng từ chối phải được xác định bằng dữ liệu validation, không đặt tùy ý.
-
-## 6. Tầng 4 — Kiểm tra viên bình thường hoặc lỗi
+## 6. Tầng 3 — Kiểm tra viên bình thường hoặc lỗi
 
 ### Nhiệm vụ
 
@@ -138,10 +127,9 @@ Mỗi tầng cung cấp một giao diện độc lập:
 
 ```text
 detect(image) -> detection_result
-recognize(pill_roi) -> identity_result
-verify_open_set(identity_result, selected_drug) -> verification_result
-inspect_defect(pill_roi) -> defect_result
-decide(all_results) -> routing_command
+recognize(pill_roi, target_drug) -> identity_result (predicted_class, confidence, target_matches)
+inspect_defect(pill_roi) -> defect_result (defect_status, defect_probability)
+decide(observation) -> routing_decision
 ```
 
 Nhờ đó nhóm có thể thay một mô hình mà không phải sửa toàn bộ pipeline. Mỗi kết quả phải chứa nhãn, confidence, thời gian xử lý và lý do từ chối nếu có.

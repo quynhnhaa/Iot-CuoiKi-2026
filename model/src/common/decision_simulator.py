@@ -1,7 +1,11 @@
 """Pure decision simulator; never sends actuator commands.
 
+In Closed-Set mode, drug identity is determined directly by comparing the predicted
+drug class against the batch target (target_matches). The open-set verifier gate
+has been removed as all candidate pills are registered in the database.
+
 `release_allowed` is a simulated eligibility flag. The default remains False
-until identity validation and hardware readiness are explicitly supplied.
+until hardware readiness is explicitly supplied.
 The accepted count changes only after an external drop sensor confirms routing.
 """
 from dataclasses import dataclass
@@ -15,10 +19,10 @@ Route = Literal['EMPTY_FRAME', 'MULTIPLE_PILLS', 'WRONG_DRUG', 'DEFECTIVE', 'ACC
 class Observation:
     pill_count: int
     image_usable: bool
-    identity_verified: bool
     target_matches: bool
     defect_status: DefectStatus
-    identity_gate_validated: bool = False
+    identity_verified: bool = True  # Deprecated: kept for backwards compatibility
+    identity_gate_validated: bool = True  # Deprecated: kept for backwards compatibility
     hardware_ready: bool = False
 
 
@@ -49,11 +53,10 @@ def decide(observation: Observation) -> Decision:
         return Decision('WRONG_DRUG', False, 0, 'pill does not match selected target')
     if observation.defect_status == 'uncertain':
         return Decision('DEFECTIVE', False, 0, 'defect status is uncertain; hold for review')
-    ready = observation.identity_gate_validated and observation.hardware_ready
+    ready = observation.hardware_ready and observation.identity_gate_validated
     if observation.defect_status == 'defective':
         return Decision('DEFECTIVE', ready, 0,
-                        'confirmed defective' if ready else 'routing not validated or hardware not ready')
+                        'confirmed defective' if ready else 'routing simulated or hardware not ready')
     return Decision('ACCEPTED', ready, 0,
-                    'normal pill; await drop sensor' if ready else 'routing not validated or hardware not ready',
+                    'normal pill; await drop sensor' if ready else 'routing simulated or hardware not ready',
                     requires_drop_confirmation=ready)
-

@@ -1,10 +1,21 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
+import { Icon } from '../components/Icon'
 
 import { Alert, Badge, Card, EmptyState, Field, PageHeader, type Status } from '../components/ui'
-import { api, type Target, type TrainingJob, type TrainingJobStatus } from '../lib/api'
+import {
+  api,
+  TRAINING_RECOGNIZERS,
+  trainingRecognizerLabel,
+  type Target,
+  type TrainingJob,
+  type TrainingJobRelease,
+  type TrainingJobStatus,
+  type TrainingRecognizer,
+} from '../lib/api'
 import { RoleGate, useAuth } from '../lib/auth'
 import { formatUtcTime, parseUtcDate } from '../lib/date'
+import { formatPercent } from '../lib/format'
 import { useNotifications } from '../lib/notifications'
 import { useToast } from '../lib/toast'
 
@@ -21,6 +32,8 @@ const JOB_STATUS_BADGE: Record<TrainingJobStatus, { status: Status; label: strin
 const STALE_PENDING_MINUTES = 5
 const STALE_RUNNING_MINUTES = 5
 const JOB_PAGE_SIZE = 50
+// Nhịp làm mới danh sách yêu cầu train khi còn yêu cầu chưa xong.
+const JOB_POLL_MS = 5_000
 
 function isStalePending(job: TrainingJob): boolean {
   if (job.status !== 'pending') return false
@@ -43,11 +56,14 @@ export function TargetsPage() {
   const [jobs, setJobs] = useState<TrainingJob[]>([])
   const [hasMoreJobs, setHasMoreJobs] = useState(false)
   const [loadingMoreJobs, setLoadingMoreJobs] = useState(false)
-  const [expandedLogs, setExpandedLogs] = useState<Record<number, string>>({})
+  const [logView, setLogView] = useState<{ job: TrainingJob; log: string; loading: boolean } | null>(null)
   const [form, setForm] = useState(EMPTY_FORM)
   const [images, setImages] = useState<File[]>([])
   const [trainVersion, setTrainVersion] = useState('')
+  // Gợi ý số tiếp theo: tăng số cuối của phiên bản lớn nhất đã từng train (server vẫn kiểm lại).
+  const suggestedVersion = nextVersion(jobs.map((job) => job.target_version))
   const [trainNote, setTrainNote] = useState('')
+  const [trainRecognizer, setTrainRecognizer] = useState<TrainingRecognizer>('dinov2_small')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
@@ -88,6 +104,40 @@ export function TargetsPage() {
       .catch((err: Error) => setError(err.message))
       .finally(() => setLoading(false))
   }, [])
+
+  // Trạng thái yêu cầu train do máy GPU đổi, trang không tự biết (toast chỉ là thông báo).
+  // Còn yêu cầu chờ/đang train thì hỏi lại định kỳ để chuyển sang "Hoàn thành" mà không cần tải lại trang.
+  const hasActiveJob = jobs.some((job) => job.status === 'pending' || job.status === 'running')
+  useEffect(() => {
+    if (!hasActiveJob) return
+    let inFlight = false
+    async function refreshJobs() {
+      if (inFlight || document.hidden) return
+      inFlight = true
+      try {
+        const fresh = await api.listTrainingJobs({ limit: JOB_PAGE_SIZE })
+        // Chỉ cập nhật trang đầu, giữ nguyên các trang cũ người dùng đã bấm "tải thêm".
+        setJobs((prev) => {
+          const freshById = new Map(fresh.map((job) => [job.id, job]))
+          const known = new Set(prev.map((job) => job.id))
+          return [
+            ...fresh.filter((job) => !known.has(job.id)),
+            ...prev.map((job) => freshById.get(job.id) ?? job),
+          ]
+        })
+      } catch {
+        // Mất mạng một nhịp thì nhịp sau hỏi lại; 401 đã có api.ts lo.
+      } finally {
+        inFlight = false
+      }
+    }
+    const timer = window.setInterval(() => void refreshJobs(), JOB_POLL_MS)
+    document.addEventListener('visibilitychange', refreshJobs)
+    return () => {
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', refreshJobs)
+    }
+  }, [hasActiveJob])
 
   async function submitTarget() {
     setBusy(true)
@@ -130,6 +180,7 @@ export function TargetsPage() {
       const created = await api.createTrainingJob({
         target_version: trainVersion.trim(),
         note: trainNote.trim() || null,
+        recognizer: trainRecognizer,
       })
       setTrainVersion('')
       setTrainNote('')
@@ -160,17 +211,22 @@ export function TargetsPage() {
     }
   }
 
-  async function expandJobLog(jobId: number) {
+  async function openJobLog(job: TrainingJob) {
+    // Danh sách chỉ giữ phần đuôi nhật ký: bị cắt thì tải bản đầy đủ khi mở popup.
+    setLogView({ job, log: job.log ?? '', loading: job.log_truncated })
+    if (!job.log_truncated) return
     try {
-      const detail = await api.getTrainingJob(jobId)
-      setExpandedLogs((prev) => ({ ...prev, [jobId]: detail.log ?? '' }))
+      const detail = await api.getTrainingJob(job.id)
+      setLogView((prev) => (prev?.job.id === job.id ? { job, log: detail.log ?? '', loading: false } : prev))
     } catch (err) {
+      setLogView((prev) => (prev?.job.id === job.id ? { ...prev, loading: false } : prev))
       toast.error((err as Error).message)
     }
   }
 
   return (
     <div className="stack">
+      {logView && <JobLogDialog view={logView} onClose={() => setLogView(null)} />}
       <PageHeader
         title="Mẫu chuẩn"
         description="Loại viên mà một mẻ đếm đối chiếu từng viên với nó; có thể tải ảnh mẫu để máy GPU train lại."
@@ -243,13 +299,35 @@ export function TargetsPage() {
           <div className="field-grid">
             <Field
               label="Phiên bản model mới"
-              hint="Ví dụ: 1.1.0 (chưa trùng phiên bản đã có ở mục Phiên bản AI)."
+              hint={
+                <>
+                  Không dùng lại số đã từng train, kể cả gói đã xoá (Raspberry Pi chỉ so số phiên bản).{' '}
+                  <button type="button" className="link-button" onClick={() => setTrainVersion(suggestedVersion)}>
+                    Dùng {suggestedVersion}
+                  </button>
+                </>
+              }
             >
               <input
                 value={trainVersion}
-                placeholder="1.1.0"
+                placeholder={suggestedVersion}
                 onChange={(e) => setTrainVersion(e.target.value)}
               />
+            </Field>
+            <Field
+              label="Model nhận diện"
+              hint={TRAINING_RECOGNIZERS.find((item) => item.value === trainRecognizer)?.hint}
+            >
+              <select
+                value={trainRecognizer}
+                onChange={(e) => setTrainRecognizer(e.target.value as TrainingRecognizer)}
+              >
+                {TRAINING_RECOGNIZERS.map((item) => (
+                  <option key={item.value} value={item.value}>
+                    {item.label}
+                  </option>
+                ))}
+              </select>
             </Field>
             <Field label="Ghi chú yêu cầu train">
               <input
@@ -341,12 +419,14 @@ export function TargetsPage() {
             </EmptyState>
           ) : (
             <div className="table-wrap">
-              <table>
+              <table className="release-table">
                 <thead>
                   <tr>
                     <th>#</th>
                     <th>Phiên bản</th>
+                    <th>Model</th>
                     <th>Trạng thái</th>
+                    <th>Kết quả</th>
                     <th>Ghi chú / Nhật ký</th>
                     <th>Tạo lúc</th>
                     <th>Xong lúc</th>
@@ -360,43 +440,44 @@ export function TargetsPage() {
                       <tr key={job.id}>
                         <td className="nums">#{job.id}</td>
                         <td className="cell-strong">v{job.target_version}</td>
+                        <td className="job-model">{trainingRecognizerLabel(job.recognizer)}</td>
                         <td>
                           <Badge status={isStaleRunning(job) ? 'serious' : look.status}>
                             {isStaleRunning(job) ? 'Mất tín hiệu GPU' : look.label}
                           </Badge>
                         </td>
-                        <td className="cell-reason">
-                          {expandedLogs[job.id] ?? job.log ?? job.note ?? '—'}
-                          {job.log_truncated && !(job.id in expandedLogs) && (
-                            <>
-                              {' '}
-                              <button
-                                type="button"
-                                className="btn secondary sm"
-                                onClick={() => void expandJobLog(job.id)}
-                              >
-                                Xem đầy đủ
-                              </button>
-                            </>
-                          )}
+                        <td className="nums">
+                          <JobResult job={job} />
+                        </td>
+                        <td className="release-notes">
+                          <JobLog job={job} onOpen={() => void openJobLog(job)} />
                         </td>
                         <td className="nums">{formatUtcTime(job.created_at)}</td>
                         <td className="nums">{formatUtcTime(job.finished_at)}</td>
-                        <td>
-                          <div className="row-actions">
+                        <td className="release-actions">
+                          <div className="icon-actions">
                             {job.status === 'done' && job.release_id && (
-                              <Link className="btn secondary sm" to="/model-releases">
-                                Xem &amp; Xuất bản
-                              </Link>
+                              <span className="tooltip tip-end" data-tooltip="Xem & xuất bản bản này">
+                                <Link
+                                  className="btn icon-only"
+                                  to={`/model-releases?release=${job.release_id}`}
+                                  aria-label="Xem và xuất bản"
+                                >
+                                  <Icon name="upload" />
+                                </Link>
+                              </span>
                             )}
                             {(job.status === 'pending' || job.status === 'running') && (
-                              <button
-                                className="btn danger sm"
-                                disabled={busy}
-                                onClick={() => void cancelTrainJob(job)}
-                              >
-                                Hủy
-                              </button>
+                              <span className="tooltip tip-end" data-tooltip="Huỷ yêu cầu train">
+                                <button
+                                  className="btn danger icon-only"
+                                  disabled={busy}
+                                  aria-label="Huỷ yêu cầu train"
+                                  onClick={() => void cancelTrainJob(job)}
+                                >
+                                  <Icon name="close" />
+                                </button>
+                              </span>
                             )}
                           </div>
                         </td>
@@ -422,4 +503,140 @@ export function TargetsPage() {
       </RoleGate>
     </div>
   )
+}
+
+function gateLook(release: TrainingJobRelease): { status: Status; label: string } {
+  if (release.gate_status === 'demo') return { status: 'warning', label: 'Bản Demo' }
+  if (!release.publishable) return { status: 'critical', label: 'Bị chặn' }
+  if (release.warning_count > 0) return { status: 'warning', label: `Cảnh báo (${release.warning_count})` }
+  return { status: 'good', label: 'Đạt' }
+}
+
+/** Thời gian chạy job (bắt đầu -> xong), dạng "33 giây" / "4 phút 10 giây". */
+function jobDuration(job: TrainingJob): string | null {
+  if (!job.started_at || !job.finished_at) return null
+  const start = parseUtcDate(job.started_at)
+  const end = parseUtcDate(job.finished_at)
+  if (!start || !end) return null
+  const seconds = Math.max(0, Math.round((end.getTime() - start.getTime()) / 1000))
+  if (seconds < 60) return `${seconds} giây`
+  const minutes = Math.floor(seconds / 60)
+  return seconds % 60 ? `${minutes} phút ${seconds % 60} giây` : `${minutes} phút`
+}
+
+/** Ô nhật ký: ghi chú làm tiêu đề, dòng trạng thái ngắn, lỗi nổi bật; nhật ký đầy đủ mở popup. */
+function JobLog({ job, onOpen }: { job: TrainingJob; onOpen: () => void }) {
+  const lines = (job.log ?? '').split('\n').map((line) => line.trim()).filter(Boolean)
+  const last = lines.length > 0 ? lines[lines.length - 1] : null
+  const duration = jobDuration(job)
+  if (!job.note && !last) return <span className="muted">—</span>
+  return (
+    <div className="job-log-cell">
+      <div className={job.note ? 'job-note' : 'job-note is-empty'}>{job.note || 'Không có ghi chú'}</div>
+      {job.status === 'failed' && last ? (
+        <div className="job-error" role="note">
+          {last}
+        </div>
+      ) : (
+        <div className="job-meta">
+          {job.status === 'done' && <span>Train xong{duration ? ` sau ${duration}` : ''}</span>}
+          {job.status === 'running' && <span>Đang train…</span>}
+          {job.status === 'pending' && <span>Đang chờ máy GPU</span>}
+        </div>
+      )}
+      {lines.length > 0 && (
+        <button type="button" className="job-log-open" onClick={onOpen}>
+          Xem nhật ký
+          <span aria-hidden="true">→</span>
+        </button>
+      )}
+    </div>
+  )
+}
+
+/** Popup nhật ký train đầy đủ (dialog gốc của trình duyệt: Esc / bấm nền / nút Đóng để tắt). */
+function JobLogDialog({
+  view,
+  onClose,
+}: {
+  view: { job: TrainingJob; log: string; loading: boolean }
+  onClose: () => void
+}) {
+  const ref = useRef<HTMLDialogElement | null>(null)
+  useEffect(() => {
+    ref.current?.showModal()
+  }, [])
+  return (
+    <dialog
+      ref={ref}
+      className="log-dialog"
+      onClose={onClose}
+      onClick={(event) => {
+        if (event.target === ref.current) ref.current?.close()
+      }}
+    >
+      <div className="log-dialog-head">
+        <div>
+          <div className="log-dialog-title">
+            Nhật ký train #{view.job.id} · v{view.job.target_version}
+          </div>
+          {view.job.note && <div className="hint">{view.job.note}</div>}
+        </div>
+        <button type="button" className="btn secondary sm" onClick={() => ref.current?.close()}>
+          Đóng
+        </button>
+      </div>
+      <pre className="log-dialog-body">{view.loading ? 'Đang tải nhật ký đầy đủ...' : view.log || '—'}</pre>
+    </dialog>
+  )
+}
+
+function JobResult({ job }: { job: TrainingJob }) {
+  const release = job.release
+  if (!release) return <span className="muted">{job.status === 'done' ? 'Gói đã xoá' : '—'}</span>
+  const look = gateLook(release)
+  return (
+    <div className="job-result">
+      <div className="job-result-head">
+        <Badge status={look.status}>{look.label}</Badge>
+        {release.status === 'published' && <span className="job-chip is-live">Đang chạy trên Pi</span>}
+      </div>
+      {release.accuracy !== null && (
+        <dl className="job-metrics">
+          <div>
+            <dt>Accuracy</dt>
+            <dd>{formatPercent(release.accuracy)}</dd>
+          </div>
+          <div>
+            <dt>Macro F1</dt>
+            <dd>{formatPercent(release.macro_f1)}</dd>
+          </div>
+        </dl>
+      )}
+      {(release.min_per_class_f1 !== null || release.sample_count !== null) && (
+        <div className="job-result-foot">
+          {release.min_per_class_f1 !== null && (
+            <span>
+              Lớp yếu nhất <strong>{release.min_per_class_label}</strong> {formatPercent(release.min_per_class_f1)}
+            </span>
+          )}
+          {release.sample_count !== null && <span>{release.sample_count} mẫu đánh giá</span>}
+        </div>
+      )}
+    </div>
+  )
+}
+
+/** Phiên bản kế tiếp: lấy số lớn nhất dạng a.b.c rồi tăng c; chưa có thì 1.0.0. */
+function nextVersion(versions: (string | null | undefined)[]): string {
+  let best: number[] | null = null
+  for (const raw of versions) {
+    const match = /^v?(\d+)\.(\d+)\.(\d+)$/.exec((raw ?? '').trim())
+    if (!match) continue
+    const parts = match.slice(1).map(Number)
+    if (!best || parts[0] > best[0] || (parts[0] === best[0] && (parts[1] > best[1] || (parts[1] === best[1] && parts[2] > best[2])))) {
+      best = parts
+    }
+  }
+  return best ? `${best[0]}.${best[1]}.${best[2] + 1}` : '1.0.0'
 }

@@ -9,7 +9,8 @@ TimeoutStartSec=600
 EnvironmentFile=/etc/pill-counter/device.env
 ExecStart=/usr/bin/python3 /opt/pill-counter/device/ota_updater.py --once
 ProtectSystem=strict
-ProtectHome=yes
+# self_test chay bang python cua hardware-pi4/.venv (nam trong /home) -> chi cho doc.
+ProtectHome=read-only
 PrivateTmp=yes
 RestrictSUIDSGID=yes
 ReadWritePaths=/opt/pill-counter/models /run/pill-counter

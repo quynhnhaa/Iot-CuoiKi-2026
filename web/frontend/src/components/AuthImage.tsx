@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 
 import { api } from '../lib/api'
+import { loadSharedBlob } from '../lib/sharedImage'
 
 /**
  * Ảnh nằm sau API cần đăng nhập (vd ảnh chốt khay, ảnh xem trước camera). Thẻ <img>
@@ -14,6 +15,7 @@ import { api } from '../lib/api'
  * không gửi lần mới khi lần trước còn đang chờ.
  * `timeoutMs`: chờ quá ngần này thì huỷ và coi như lỗi (vẫn gọi onSettled), để mạng treo
  * không làm vòng làm mới đứng hẳn. Lần tải bị thay bằng lần mới / rời trang thì huỷ luôn request.
+ * `shared`: dùng chung một lần tải với chỗ khác cần cùng ảnh + version (lib/sharedImage), vd ảnh chốt khay.
  */
 export function AuthImage({
   src,
@@ -22,6 +24,7 @@ export function AuthImage({
   keepPrevious = false,
   onSettled,
   timeoutMs,
+  shared = false,
 }: {
   src: string
   alt: string
@@ -29,6 +32,7 @@ export function AuthImage({
   keepPrevious?: boolean
   onSettled?: () => void
   timeoutMs?: number
+  shared?: boolean
 }) {
   const protectedPath = src.startsWith('/api/')
   const [url, setUrl] = useState<string | null>(protectedPath ? null : src)
@@ -52,7 +56,8 @@ export function AuthImage({
       setUrl(null)
       setError(null)
     }
-    api.getProtectedFile(src, controller.signal)
+    const load = shared ? loadSharedBlob(src, version) : api.getProtectedFile(src, controller.signal)
+    load
       .then((blob) => {
         if (cancelled) return
         const next = URL.createObjectURL(blob)
@@ -74,7 +79,7 @@ export function AuthImage({
       window.clearTimeout(watchdog)
       controller.abort()
     }
-  }, [src, protectedPath, version, keepPrevious, timeoutMs])
+  }, [src, protectedPath, version, keepPrevious, timeoutMs, shared])
 
   // Gỡ object URL cuối cùng khi rời trang.
   useEffect(() => () => {

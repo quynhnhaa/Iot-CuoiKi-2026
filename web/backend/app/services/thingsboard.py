@@ -56,34 +56,28 @@ def is_enabled() -> bool:
     return get_settings().thingsboard_enabled
 
 
-def build_batch_telemetry(batch: Batch, counters: dict[str, Any]) -> dict[str, Any]:
+def build_batch_telemetry(batch: Batch, totals: dict[str, Any]) -> dict[str, Any]:
     """Payload telemetry của một mẻ.
 
-    Khoá `confirmed_*` là bộ đếm chính thức (cảm biến đã xác nhận);
-    `observed_*` là kết luận của camera trước khi viên rơi. Hai nhóm được đặt
-    tên tách bạch để không ai đọc nhầm trên dashboard.
+    Số viên lấy từ kết quả khay mà backend đã tính và lưu (`tray_verdict.batch_totals`):
+    `correct_total` (đúng thuốc), `wrong_total` (sai thuốc), `broken_total` (viên bể),
+    `total`. Cùng con số với trang mẻ và thống kê.
 
-    Widget tiến độ trên dashboard phải đọc `accepted_total`, không phải
-    `confirmed_total`: viên loại cũng rơi và cũng được cảm biến xác nhận, nhưng
-    không được tính là đã lấy được một viên.
-
-    Nhận `counters` từ bên ngoài thay vì tự đọc `batch.events`: hàm này chạy
-    trong lúc request còn phiên DB, rồi payload mới được gửi đi ở nền.
+    Nhận `totals` từ bên ngoài thay vì tự đọc DB: hàm này chạy trong lúc request còn
+    phiên DB, rồi payload mới được gửi đi ở nền.
     """
     payload: dict[str, Any] = {
         'batch_id': batch.id,
         'batch_status': str(batch.status),
-        'confirmed_total': counters['confirmed_total'],
-        'accepted_total': counters['accepted_total'],
+        'correct_total': totals['correct'],
+        'wrong_total': totals['wrong'],
+        'broken_total': totals['broken'],
+        'total': totals['total'],
     }
     # Me dem mo khong co so dich; khong gui khoa rong de widget khong ve
     # mot thanh tien do khong co mau so.
     if batch.requested_count is not None:
         payload['requested_count'] = batch.requested_count
-    for route, count in counters['confirmed'].items():
-        payload[f'confirmed_{route.lower()}'] = count
-    for route, count in counters['observed'].items():
-        payload[f'observed_{route.lower()}'] = count
     return payload
 
 

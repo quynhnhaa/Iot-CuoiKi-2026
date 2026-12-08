@@ -2,17 +2,18 @@
 import json
 import os
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, status
 from fastapi.responses import FileResponse
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.api.batches import get_batch_or_404
+from app.api.batches import get_batch_or_404, queue_batch_telemetry
 from app.api.deps import require_reader, require_recorder
 from app.config import get_settings
 from app.db import get_session
-from app.models import BatchStatus, TrayResult
-from app.schemas.tray_result import TrayResultIn, TrayResultRead
+from app.models import BatchStatus, Target, TrayResult
+from app.schemas.tray_result import TrayResultIn, TrayResultRead, clean_objects
+from app.services.tray_verdict import summarize_counts, with_pill_verdicts
 
 router = APIRouter(prefix='/batches/{batch_id}/tray-results', tags=['tray-results'])
 
@@ -22,6 +23,10 @@ def serialize(result: TrayResult) -> dict:
         'tray_number': result.tray_number,
         'counts': json.loads(result.counts_json),
         'image_path': result.image_path,
+        'objects': json.loads(result.objects_json) if result.objects_json else None,
+        'correct': result.correct,
+        'wrong': result.wrong,
+        'broken': result.broken,
         'created_at': result.created_at,
         'updated_at': result.updated_at,
     }
@@ -45,15 +50,16 @@ def replace_tray_result(
     batch_id: int,
     tray_number: int,
     payload: TrayResultIn,
+    background_tasks: BackgroundTasks,
     session: Session = Depends(get_session),
 ) -> dict:
-    """Luu toan bo ket qua moi nhat cua mot khay (1--3).
+    """Luu toan bo ket qua moi nhat cua mot khay (1--2).
 
     PUT giup AI retry an toan: cung mot khay khong tao them dong va ket qua cu
     khong bi cong don vao giao dien.
     """
-    if not 1 <= tray_number <= 3:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, 'So khay phai tu 1 den 3')
+    if not 1 <= tray_number <= 2:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, 'So khay phai tu 1 den 2')
     batch = get_batch_or_404(batch_id, session)
     if BatchStatus(batch.status) is not BatchStatus.RUNNING:
         raise HTTPException(status.HTTP_409_CONFLICT, 'Me dem khong o trang thai running')
@@ -63,22 +69,35 @@ def replace_tray_result(
             TrayResult.batch_id == batch_id, TrayResult.tray_number == tray_number
         )
     )
-    counts_json = json.dumps([item.model_dump() for item in payload.counts], ensure_ascii=False)
+    counts = [item.model_dump() for item in payload.counts]
+    counts_json = json.dumps(counts, ensure_ascii=False)
+    # Tinh ket luan mot lan o day roi luu: moi noi khac chi doc lai.
+    target = session.get(Target, batch.target_id)
+    summary = summarize_counts(counts, target)
+    # Tung vien thuoc cung snapshot voi so luong: gui lai thi thay luon (khong gui = khong co).
+    objects = with_pill_verdicts(clean_objects(payload.objects), target)
+    objects_json = None if objects is None else json.dumps(objects, ensure_ascii=False)
     if result is None:
         result = TrayResult(
             batch_id=batch_id,
             tray_number=tray_number,
             counts_json=counts_json,
             image_path=payload.image_path,
+            objects_json=objects_json,
+            **summary,
         )
         session.add(result)
     else:
         result.counts_json = counts_json
+        result.objects_json = objects_json
+        result.correct, result.wrong, result.broken = summary['correct'], summary['wrong'], summary['broken']
         # Gui lai so luong khong kem anh thi giu anh da co (may gui so luong truoc, anh sau).
         if payload.image_path is not None:
             result.image_path = payload.image_path
     session.commit()
     session.refresh(result)
+    # So vien cua me vua doi: gui telemetry (ThingsBoard tat thi khong lam gi).
+    queue_batch_telemetry(background_tasks, batch, session)
     return serialize(result)
 
 
@@ -136,8 +155,8 @@ async def upload_tray_image(
     me tu ket thuc. Anh chi la bang chung cho so luong da ghi, khong doi ket qua.
     Me da huy thi khong nhan.
     """
-    if not 1 <= tray_number <= 3:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, 'So khay phai tu 1 den 3')
+    if not 1 <= tray_number <= 2:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, 'So khay phai tu 1 den 2')
     content_type = (request.headers.get('content-type') or '').split(';')[0].strip().lower()
     specification = TRAY_IMAGE_TYPES.get(content_type)
     if specification is None:

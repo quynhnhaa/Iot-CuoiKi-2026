@@ -46,6 +46,9 @@ sys.path.insert(0, str(SCRIPT_DIR))
 from package_model_bundle import build_demo_files, collect_input_files, package_bundle  # noqa: E402
 
 VERSION_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$')
+# Ten model nhan dien di vao bien moi truong cua lenh shell: chi cho phep ky tu an toan.
+RECOGNIZER_RE = re.compile(r'^[a-z0-9_]{1,32}$')
+DEFAULT_RECOGNIZER = 'dinov2_small'
 CHUNK_BYTES = 1024 * 1024
 MAX_DATASET_ZIP_BYTES = 2 * 1024 * 1024 * 1024
 MAX_EXTRACTED_DATASET_BYTES = 4 * 1024 * 1024 * 1024
@@ -557,6 +560,14 @@ def _run_train_command(
 
         proc = subprocess.Popen(train_cmd, **popen_kwargs)
         job_handle = _create_windows_job_for_process(proc)
+        # In log train ra console ngay khi lenh train ghi (van ghi tep de gui duoi log ve Web).
+        stop_echo = threading.Event()
+        echo_threads = [
+            threading.Thread(target=_echo_log_file, args=(path, stop_echo), daemon=True)
+            for path in (stdout_path, stderr_path)
+        ] if _ECHO_TRAIN_LOG else []
+        for thread in echo_threads:
+            thread.start()
         try:
             while True:
                 if deadline is not None:
@@ -588,9 +599,39 @@ def _run_train_command(
             _wait_after_kill(proc)
             raise
         finally:
+            stop_echo.set()
+            for thread in echo_threads:
+                thread.join(5)
             _close_windows_job(job_handle)
 
     return proc.returncode, _read_log_tail(stdout_path), _read_log_tail(stderr_path)
+
+
+# TRAIN_ECHO_LOG=0 de tat (vd chay nen, khong can xem log).
+_ECHO_TRAIN_LOG = os.environ.get('TRAIN_ECHO_LOG', '1').strip().lower() not in ('0', 'false', 'no')
+
+
+def _echo_log_file(path: Path, stop: threading.Event, poll_seconds: float = 0.2) -> None:
+    """Doc tiep tep log trong luc lenh train chay va in tung dong ra console (giong tail -f)."""
+    pending = b''
+    try:
+        with path.open('rb') as handle:
+            while True:
+                chunk = handle.read()
+                if chunk:
+                    pending += chunk.replace(b'\r', b'\n')
+                    *lines, pending = pending.split(b'\n')
+                    for line in lines:
+                        if line.strip():
+                            print(f'    | {line.decode("utf-8", "replace")}', flush=True)
+                elif stop.is_set():
+                    break
+                else:
+                    time.sleep(poll_seconds)
+        if pending.strip():
+            print(f'    | {pending.decode("utf-8", "replace")}', flush=True)
+    except OSError:
+        return
 
 
 def process_one_job(
@@ -620,13 +661,21 @@ def process_one_job(
         client.fail_job(str(job['fail_url']), f'Phien ban muc tieu khong hop le: {version!r}')
         return True
 
+    recognizer = str(job.get('recognizer') or DEFAULT_RECOGNIZER).strip()
+    if not RECOGNIZER_RE.match(recognizer):
+        client.fail_job(str(job['fail_url']), f'Model nhan dien khong hop le: {recognizer!r}')
+        return True
+
     target_codes = [str(t['code']) for t in job.get('targets', [])]
     job_target_labels: list[str] = []
     for target in job.get('targets', []):
         label = str(target.get('recognition_label') or '').strip() or str(target.get('code') or '').strip()
         if label and label not in job_target_labels:
             job_target_labels.append(label)
-    print(f'[WORKER] Da nhan job #{job_id}: version=v{version}, targets={target_codes}, labels={job_target_labels}')
+    print(
+        f'[WORKER] Da nhan job #{job_id}: version=v{version}, recognizer={recognizer}, '
+        f'targets={target_codes}, labels={job_target_labels}'
+    )
 
     work_root.mkdir(parents=True, exist_ok=True)
     job_dir = work_root / f'job_{job_id}_v{version}'
@@ -679,6 +728,10 @@ def process_one_job(
                 'TARGET_VERSION': version,
                 'DATASET_DIR': str(dataset_dir),
                 'EXPORT_DIR': str(export_dir),
+                # Model nhan dien nguoi dung chon tren Web (dinov2_small, convnext_femto, convnext_nano).
+                'RECOGNIZER': recognizer,
+                # Lenh train Python in log ngay (khong gom bo dem) de console worker hien kip thoi.
+                'PYTHONUNBUFFERED': os.environ.get('PYTHONUNBUFFERED', '1'),
             }
             effective_timeout = (
                 float(train_timeout_seconds)

@@ -126,7 +126,7 @@ def stop(batch_id: int) -> None:
 
 
 # Trường lấy từ GET <pi>/api/status, đưa nguyên cho trình duyệt.
-STATUS_FIELDS = ('running', 'batch_id', 'phase', 'step', 'error', 'finish', 'finish_msg', 'progress', 'results')
+STATUS_FIELDS = ('running', 'batch_id', 'phase', 'step', 'error', 'finish', 'finish_msg', 'progress', 'results', 'model')
 # Hỏi trạng thái phải nhanh: trang mẻ hỏi vài giây một lần, Pi chậm thì coi như mất kết nối.
 STATUS_TIMEOUT = 2.0
 
@@ -235,6 +235,32 @@ def save_config(name: str, payload: dict[str, Any]) -> dict[str, Any]:
         raise MachineConfigRejected(message, 422, field_errors)
     # 409 = máy đang chạy chu trình; còn lại coi như máy lỗi.
     raise MachineError(f'Máy đếm không nhận cấu hình: {message}', 409 if code == 409 else 502)
+
+
+# Pi tra loi ngay (OTA chay nen), chi can doi lau hon mot chut so voi start/stop.
+UPDATE_MODEL_TIMEOUT = 10.0
+
+
+def update_model() -> dict[str, Any]:
+    """Nho Pi chay OTA ngay (tai ban dang phat hanh, kiem tra, doi model). Khong bao gio raise.
+
+    state: started | busy (dang chay me / dang cap nhat) | offline | disabled | error.
+    """
+    if not is_enabled():
+        return {'state': 'disabled', 'message': 'Chưa nối máy đếm (WEB_MACHINE_URL trống)'}
+    try:
+        code, body = _transport.post(_url('/api/update_model'), {}, UPDATE_MODEL_TIMEOUT)
+    except httpx.HTTPError as error:
+        logger.warning('Khong goi duoc may dem (cap nhat model): %s', error)
+        return {'state': 'offline', 'message': 'Không kết nối được máy đếm'}
+    message = str(body.get('message') or body.get('error') or f'Máy đếm trả {code}')
+    if code in (200, 202) and body.get('ok'):
+        return {'state': 'started', 'message': message}
+    if code == 409:
+        # reason: 'updating' (Pi dang cap nhat ban khac) | 'batch' (dang chay me). Pi cu khong gui -> 'batch'.
+        reason = 'updating' if body.get('reason') == 'updating' else 'batch'
+        return {'state': 'busy', 'message': message, 'reason': reason}
+    return {'state': 'error', 'message': message}
 
 
 # Anh xem truoc camera cho trang Cau hinh may: trang hoi ~1 lan/giay, nen cho ngan.

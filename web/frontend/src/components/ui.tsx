@@ -141,7 +141,7 @@ export function Field({
   className,
 }: {
   label: string
-  hint?: string
+  hint?: ReactNode
   children: ReactNode
   className?: string
 }) {

@@ -1,11 +1,10 @@
 import { useEffect, useId, useRef, useState } from 'react'
 
-import { ROUTE_LOOK } from './ui'
-import type { Route, StatsRow } from '../lib/api'
+import type { StatsRow } from '../lib/api'
 
 /**
- * Cột chồng: mỗi kỳ một cột, chia hai khúc — viên camera kết luận “đúng,
- * nguyên” và phần còn lại bị loại.
+ * Cột chồng: mỗi kỳ một cột, chia hai khúc — viên đúng thuốc và phần còn lại
+ * (sai thuốc + viên bể). Số lấy từ kết quả khay, backend đã tính đúng/sai/bể.
  *
  * **Hai khúc chứ không phải năm.** Năm đường vốn đã có sẵn màu trạng thái, nên
  * vẽ cả năm là chuyện dễ nghĩ nhất. Nhưng chạy bộ màu đó qua công cụ kiểm thì
@@ -35,7 +34,10 @@ const GAP = 2
 // Nửa bề rộng hộp chú thích; xem `.chart-tip` trong components.css.
 const TIP_HALF = 104
 
-const REJECT_ROUTES: Route[] = ['DEFECTIVE', 'WRONG_DRUG']
+const REJECTS: { key: 'wrong' | 'broken'; label: string }[] = [
+  { key: 'wrong', label: 'Sai thuốc' },
+  { key: 'broken', label: 'Viên bể' },
+]
 
 export function PillChart({ rows, dimmed }: { rows: StatsRow[]; dimmed?: boolean }) {
   const titleId = useId()
@@ -62,7 +64,7 @@ export function PillChart({ rows, dimmed }: { rows: StatsRow[]; dimmed?: boolean
   const height = MARGIN.top + PLOT_H + MARGIN.bottom
   const baseY = MARGIN.top + PLOT_H
 
-  const peak = Math.max(...rows.map((row) => row.observed_total), 0)
+  const peak = Math.max(...rows.map((row) => row.total), 0)
   const ticks = tickValues(peak)
   const top = ticks[ticks.length - 1]
   const scale = (value: number) => (top === 0 ? 0 : (value / top) * PLOT_H)
@@ -89,11 +91,11 @@ export function PillChart({ rows, dimmed }: { rows: StatsRow[]; dimmed?: boolean
       <div className="chart-legend">
         <span className="legend-item">
           <span className="legend-swatch good" />
-          Đúng, nguyên
+          Đúng thuốc
         </span>
         <span className="legend-item">
           <span className="legend-swatch rest" />
-          Bị loại
+          Sai thuốc + viên bể
         </span>
       </div>
 
@@ -111,7 +113,7 @@ export function PillChart({ rows, dimmed }: { rows: StatsRow[]; dimmed?: boolean
             onPointerLeave={() => setHovered(null)}
           >
             <title id={titleId}>
-              {`Số viên đã phân tích theo từng kỳ, chia thành viên đúng nguyên và viên bị loại.`}
+              {`Số viên đã phân tích theo từng kỳ, chia thành viên đúng thuốc và viên sai thuốc hoặc bể.`}
               {` Cao nhất ${peak} viên. Số liệu đầy đủ nằm ở bảng bên dưới.`}
             </title>
 
@@ -130,8 +132,8 @@ export function PillChart({ rows, dimmed }: { rows: StatsRow[]; dimmed?: boolean
             {rows.map((row, index) => {
               const slotX = MARGIN.left + index * slot
               const x = slotX + (slot - barWidth) / 2
-              const accepted = row.observed.ACCEPTED ?? 0
-              const rejected = row.observed_total - accepted
+              const accepted = row.correct
+              const rejected = row.total - accepted
               return (
                 <g key={row.key}>
                   <Column
@@ -188,24 +190,24 @@ export function PillChart({ rows, dimmed }: { rows: StatsRow[]; dimmed?: boolean
           <div className="chart-tip" style={{ left: tipLeft }} role="presentation">
             <p className="chart-tip-title">{active.label}</p>
             <p className="chart-tip-lead">
-              <strong className="nums">{active.observed_total}</strong> viên đã phân tích
+              <strong className="nums">{active.total}</strong> viên đã phân tích
             </p>
             <ul>
               <li>
                 <span className="legend-key good" />
-                <strong className="nums">{active.observed.ACCEPTED ?? 0}</strong>
-                <span>Đúng, nguyên</span>
+                <strong className="nums">{active.correct}</strong>
+                <span>Đúng thuốc</span>
               </li>
-              {REJECT_ROUTES.map((route) => (
-                <li key={route}>
+              {REJECTS.map((item) => (
+                <li key={item.key}>
                   <span className="legend-key rest" />
-                  <strong className="nums">{active.observed[route] ?? 0}</strong>
-                  <span>{ROUTE_LOOK[route].label}</span>
+                  <strong className="nums">{active[item.key]}</strong>
+                  <span>{item.label}</span>
                 </li>
               ))}
             </ul>
             <p className="chart-tip-foot">
-              {active.batches} mẻ · {active.observed.ACCEPTED ?? 0} viên đúng, nguyên
+              {active.batches} mẻ · {active.correct} viên đúng thuốc
             </p>
           </div>
         )}
@@ -297,8 +299,5 @@ function shortLabel(row: StatsRow): string {
 }
 
 function describe(row: StatsRow): string {
-  const accepted = row.observed.ACCEPTED ?? 0
-  return `${row.label}: ${row.observed_total} viên đã phân tích, ${accepted} đúng nguyên, ${
-    row.observed_total - accepted
-  } bị loại.`
+  return `${row.label}: ${row.total} viên đã phân tích, ${row.correct} đúng thuốc, ${row.wrong} sai thuốc, ${row.broken} viên bể.`
 }

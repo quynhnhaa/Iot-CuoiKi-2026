@@ -172,16 +172,10 @@ export type Batch = {
 
 export type Route = 'EMPTY_FRAME' | 'MULTIPLE_PILLS' | 'WRONG_DRUG' | 'DEFECTIVE' | 'ACCEPTED'
 
-export type BatchCounters = {
-  observed: Record<Route, number>
-  confirmed: Record<Route, number>
-  /** Mọi viên đã rơi có xác nhận, kể cả viên loại. */
-  confirmed_total: number
-  /** Chỉ viên đạt; đây mới là tiến độ so với số viên cần lấy. */
-  accepted_total: number
-}
+/** Tổng cả mẻ từ kết quả khay: đúng thuốc / sai thuốc / viên bể (backend đã tính và lưu). */
+export type BatchTotals = { correct: number; wrong: number; broken: number; total: number }
 
-export type BatchDetail = Batch & { counters: BatchCounters }
+export type BatchDetail = Batch & { totals: BatchTotals }
 
 export type PillEvent = {
   id: number
@@ -207,10 +201,28 @@ export type PillEvent = {
 /** Snapshot AI: so vien cua tung nhan trong mot khay. */
 export type TrayCount = { label: string; count: number }
 
+/** Một viên máy nhận ra trong khay; bbox = [x, y, rộng, cao] tỉ lệ 0-1 của ảnh chốt khay. */
+export type TrayObject = {
+  id: number
+  label: string | null
+  confidence: number | null
+  defect: string | null
+  p_defect: number | null
+  bbox: number[] | null
+  /** Kết luận so với mẫu của mẻ, backend tính khi nhận kết quả. */
+  verdict?: 'correct' | 'wrong' | 'broken' | null
+}
+
 export type TrayResult = {
   tray_number: number
   counts: TrayCount[]
   image_path: string | null
+  /** null = máy không gửi từng viên (bản cũ). */
+  objects?: TrayObject[] | null
+  /** Số viên đúng thuốc / sai thuốc / viên bể — backend tính và lưu khi nhận kết quả. */
+  correct: number
+  wrong: number
+  broken: number
   created_at: string
   updated_at: string
 }
@@ -248,6 +260,23 @@ export type MachineStatus = {
   finish_msg?: string
   progress?: { shake_s: number; tmin: number; still_s: number; need_still: number; temp_count: number | null }
   results?: MachineTray[]
+  /** Model trên máy, do Pi tự báo trong /api/status (hardware-pi4/model_update.py). */
+  model?: MachineModel | null
+}
+
+export type MachineModel = {
+  /** Bản OTA đang nằm trên đĩa (thư mục current); null = dùng bundle chép tay. */
+  version: string | null
+  /** Phiên bản đang nạp trong bộ nhớ; null = chưa nạp hoặc đang dùng bundle chép tay (xem `loaded`). */
+  loaded_version?: string | null
+  /** Đã nạp model vào bộ nhớ chưa (nạp khi bật predict / chạy mẻ). */
+  loaded?: boolean
+  updating: boolean
+  /** Kết quả lần cập nhật gần nhất (null = chưa cập nhật lần nào từ khi chương trình chạy). */
+  last_ok: boolean | null
+  last_msg: string
+  /** Giờ máy Pi, dạng "HH:MM:SS dd/mm". */
+  last_at: string | null
 }
 
 // --- Cấu hình máy đếm -------------------------------------------------------
@@ -341,6 +370,8 @@ export type QualityGateMetrics = {
   min_per_class_f1: number | null
   min_per_class_label: string | null
   per_class_f1: Record<string, number>
+  per_class_support: Record<string, number>
+  recognizer: string | null
   evaluated_classes: string[]
   sample_count: number | null
   dataset_id: string | null
@@ -384,6 +415,17 @@ export type ModelRelease = {
   published_by_username: string | null
   created_at: string
   published_at: string | null
+  // Chi co trong response cua publish: ket qua web goi Pi cap nhat ngay.
+  pi_update?: PiUpdateResult | null
+}
+
+export type PiUpdateResult = {
+  state: 'started' | 'busy' | 'offline' | 'disabled' | 'error'
+  message: string
+  /** Chỉ khi busy: Pi đang cập nhật bản khác hay đang chạy mẻ. */
+  reason?: 'updating' | 'batch'
+  /** Web đang tự gọi lại Pi ở nền (khi busy hoặc offline). */
+  retrying?: boolean
 }
 
 export type DeviceOtaStatus = {
@@ -398,12 +440,53 @@ export type DeviceOtaStatus = {
 
 export type TrainingJobStatus = 'pending' | 'running' | 'done' | 'failed' | 'cancelled'
 
+/** Model nhận diện train được và chạy bằng NCNN trên gói Pi 4. */
+export type TrainingRecognizer = 'dinov2_small' | 'convnext_femto' | 'convnext_nano'
+
+export const TRAINING_RECOGNIZERS: { value: TrainingRecognizer; label: string; hint: string }[] = [
+  {
+    value: 'dinov2_small',
+    label: 'DINOv2-S (336 px) — mặc định',
+    hint: 'Chính xác nhất trong 3 lựa chọn, chậm nhất (~85 MiB).',
+  },
+  {
+    value: 'convnext_nano',
+    label: 'ConvNeXt-Nano (288 px)',
+    hint: 'Gần DINOv2-S, nhanh hơn khoảng 3 lần trên PC (~58 MiB).',
+  },
+  {
+    value: 'convnext_femto',
+    label: 'ConvNeXt-Femto (288 px)',
+    hint: 'Nhẹ và nhanh nhất (~19 MiB), kém chính xác hơn một chút.',
+  },
+]
+
+export function trainingRecognizerLabel(value: TrainingRecognizer): string {
+  return TRAINING_RECOGNIZERS.find((item) => item.value === value)?.label ?? value
+}
+
+export type TrainingJobRelease = {
+  id: number
+  version: string
+  status: ReleaseStatus
+  gate_status: QualityGateStatus
+  publishable: boolean
+  warning_count: number
+  accuracy: number | null
+  macro_f1: number | null
+  min_per_class_f1: number | null
+  min_per_class_label: string | null
+  sample_count: number | null
+}
+
 export type TrainingJob = {
   id: number
   target_version: string
   status: TrainingJobStatus
   note: string | null
+  recognizer: TrainingRecognizer
   release_id: number | null
+  release: TrainingJobRelease | null
   log: string | null
   log_truncated: boolean
   created_at: string
@@ -416,16 +499,13 @@ export type TrainingJob = {
 
 export type StatsPeriod = 'day' | 'week' | 'month'
 
+/** Số viên lấy từ kết quả khay (backend đã tính đúng/sai/bể); mẻ đã huỷ không tính. */
 export type StatsTotals = {
   batches: number
-  observed: Record<Route, number>
-  confirmed: Record<Route, number>
-  /** Tổng số lần camera soi, kể cả lần bị loại ngay từ ảnh. */
-  observed_total: number
-  /** Viên đã rơi có cảm biến xác nhận, kể cả viên loại. */
-  confirmed_total: number
-  /** Chỉ viên đạt; đây mới là số viên lấy được. */
-  accepted_total: number
+  correct: number
+  wrong: number
+  broken: number
+  total: number
 }
 
 /** Một kỳ: một ngày, một tuần hoặc một tháng. */
@@ -538,7 +618,11 @@ export const api = {
     return request<TrainingJob[]>(`/training-jobs${suffix ? `?${suffix}` : ''}`)
   },
   getTrainingJob: (id: number) => request<TrainingJob>(`/training-jobs/${id}`),
-  createTrainingJob: (payload: { target_version: string; note?: string | null }) =>
+  createTrainingJob: (payload: {
+    target_version: string
+    note?: string | null
+    recognizer: TrainingRecognizer
+  }) =>
     request<TrainingJob>('/training-jobs', { method: 'POST', body: JSON.stringify(payload) }),
   cancelTrainingJob: (id: number) =>
     request<TrainingJob>(`/training-jobs/${id}/cancel`, { method: 'POST' }),
@@ -630,4 +714,6 @@ export const api = {
   publishModelRelease: (id: number) =>
     request<ModelRelease>(`/model-releases/${id}/publish`, { method: 'POST' }),
   listDeviceOtaStatuses: () => request<DeviceOtaStatus[]>('/model-releases/devices'),
+  requestPiModelUpdate: () => request<PiUpdateResult>('/machine/update-model', { method: 'POST' }),
+  deleteModelRelease: (id: number) => request<void>(`/model-releases/${id}`, { method: 'DELETE' }),
 }

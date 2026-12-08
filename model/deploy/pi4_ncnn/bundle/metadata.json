@@ -1,0 +1,97 @@
+{
+  "format_version": 1,
+  "recognition_name": "captured5",
+  "classes": [
+    "0.pracetam800",
+    "1.haxium40",
+    "2.betahistin24at",
+    "3.neuropyl800",
+    "modom's"
+  ],
+  "geo_mean": [
+    0.18807367980480194,
+    0.16046181321144104,
+    0.2529919743537903,
+    0.16931398212909698,
+    1.3271921873092651,
+    0.6479121446609497
+  ],
+  "geo_std": [
+    0.07072753459215164,
+    0.06474192440509796,
+    0.0794263482093811,
+    0.0504029206931591,
+    0.38830360770225525,
+    0.07338162511587143
+  ],
+  "defect_threshold": 0.4,
+  "defect_classes": [
+    "normal",
+    "defective"
+  ],
+  "detector_input": [
+    1,
+    3,
+    640,
+    640
+  ],
+  "recognition_input": [
+    1,
+    3,
+    336,
+    336
+  ],
+  "geometry_input": [
+    1,
+    6
+  ],
+  "defect_input": [
+    1,
+    3,
+    224,
+    224
+  ],
+  "crop_margin": 0.08,
+  "notes": "Closed-set prediction only; no actuator authorization. Defect model adapted on captured data.",
+  "sha256": {
+    "recognition.onnx": "ca082a3c56351eb493634fc8de0bcbf4b1ec20044cabae5a74abd136ae6f606d",
+    "detector.onnx": "bd9e2ce101ae31515704b926fb2bd016025367aeecb6002bcdf5b3b833b9f22f",
+    "defect.onnx": "de59c6946e5759e159b87616ca029b57ca69432ec187e174a0b237f71adc9fde",
+    "detector_yolo11n.onnx": "bf3738afe079d50cb4721691c469f0cbb5ac7e24524ddad482cc10f3d7214da6",
+    "recognition_dinov2_small.onnx": "4b9a57728e8660853ec9ff3caa2aaef0bb823eeae69a686cf75b9829114b00f9",
+    "recognition_mobileclip2_s0.onnx": "29c3d2e59fbb0569026cd21e0fb1249d89e08f57f7abf6a80d7300902fb571f1",
+    "defect_effnet_b2.onnx": "1209779eca656790076d36c748addfe320148b00a5e6de61d5cd6974abdc154b"
+  },
+  "recognizers": {
+    "dinov2_small": {
+      "file": "recognition_dinov2_small.onnx",
+      "image_size": 336,
+      "checkpoint": "model/runs/recognition/captured5_small_encoders_20261125/dinov2_small/final.pt",
+      "checkpoint_sha256": "770924ce5195326107488ac2430edc76546aab5405cba31adfd8493aa2926fa1",
+      "epoch": 6,
+      "parameters": 22351937,
+      "preprocessing": "pad to square, bicubic 336, ImageNet normalize"
+    },
+    "mobileclip2_s0": {
+      "file": "recognition_mobileclip2_s0.onnx",
+      "image_size": 256,
+      "checkpoint": "model/runs/recognition/captured5_small_encoders_20261125/mobileclip2_s0/final.pt",
+      "checkpoint_sha256": "a60ffbdd82efb3a347a5f7f08091c13f03baeaec8294c59a0309ea316c056986",
+      "epoch": 6,
+      "parameters": 11679553,
+      "preprocessing": "pad to square, bilinear 256, RGB [0,1]"
+    }
+  },
+  "defect_models": {
+    "effnet_b2": {
+      "file": "defect_effnet_b2.onnx",
+      "image_size": 256,
+      "threshold": 0.4,
+      "architecture": "efficientnet_b2",
+      "checkpoint": "model/runs/defect/effb2_aug_nb25_s2_20261125/final.pt",
+      "checkpoint_sha256": "071f2db553be2262862a54913fbc579306db20b06335a0c3d86a7637b244234a",
+      "parameters": 7703812,
+      "preprocessing": "resize straight to 256x256 bilinear, ImageNet normalize"
+    }
+  }
+}

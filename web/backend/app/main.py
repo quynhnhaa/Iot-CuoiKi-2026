@@ -25,6 +25,10 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     from app import db
 
     Base.metadata.create_all(db.engine)
+    from app.schema_upgrade import ensure_added_columns
+
+    for column in ensure_added_columns(db.engine):
+        logging.getLogger('uvicorn.error').warning('Da them cot %s vao DB cu', column)
     if not get_settings().mfa_enabled:
         logging.getLogger('uvicorn.error').warning(
             'WEB_MFA_ENABLED=false: DA TAT xac thuc hai lop, chi dung khi chay thu'

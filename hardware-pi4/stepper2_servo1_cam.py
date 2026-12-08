@@ -55,6 +55,7 @@ from flask import (Flask, Response, abort, jsonify, render_template, request,
 # Giá trị nằm trong 3 file config/hardware.json, config/camera.json, config/process.json
 # (ý nghĩa từng khoá: config/README.md). Ở đây chỉ đọc ra thành hằng số để code dùng.
 import config as config_files
+import model_update
 
 HW = config_files.load("hardware")
 CAM = config_files.load("camera")
@@ -961,6 +962,9 @@ class PillAnalyzer:
 
     def __init__(self, camera):
         self.camera = camera
+        self.model_version = None
+        self.model_dir = None                   # thư mục model đang nạp: so với current để biết OTA đã đổi bản
+        self.bad_model_dir = None               # bản OTA nạp lỗi (đã dùng bundle dự phòng): không thử lại mỗi khung hình
         self.on = False
         self.loading = False
         self.waiting = False
@@ -996,17 +1000,32 @@ class PillAnalyzer:
             import camera as gate_module      # camera.py của gói hf-pill
             self.gate_module = gate_module
             self.MotionGate = gate_module.MotionGate
-            cfg = infer.load_runtime_config(os.path.join(PILL_DIR, "runtime-config.json"))
-            cfg["threads"] = PILL_THREADS
+            # Model: bản OTA đang dùng (/opt/pill-counter/models/current), chưa có thì bundle chép tay.
+            bundle_dir, config_path, version = model_update.model_paths(PILL_DIR)
             self.infer = infer
-            self.predictor = infer.Predictor(os.path.join(PILL_DIR, "bundle"), keep_loaded=True, **cfg)
-            print("[Pill] Đã nạp model")
+            try:
+                self.predictor = self._new_predictor(bundle_dir, config_path)
+                self.bad_model_dir = None
+            except Exception as e:
+                fallback = model_update.fallback_paths(PILL_DIR)
+                if bundle_dir == fallback[0]:
+                    raise
+                # Bản OTA hỏng (không nạp được): dùng bundle chép tay trong hf-pill thay vì lỗi mọi khung hình.
+                print(f"[Pill] Không nạp được model OTA {bundle_dir}: {e} -> dùng bundle dự phòng")
+                self.bad_model_dir = bundle_dir
+                bundle_dir, config_path, version = fallback
+                self.predictor = self._new_predictor(bundle_dir, config_path)
+            self.model_version = version
+            self.model_dir = bundle_dir
+            print(f"[Pill] Đã nạp model {'v' + version if version else '(bundle chép tay)'} từ {bundle_dir}")
         finally:
             self.loading = False
 
     def _loop(self):
         try:
-            self._load()
+            # Nạp trong model_lock: chu trình tự động (stop_and_wait chỉ đợi 30 s) hay OTA nạp lại cùng lúc
+            # thì đợi lần nạp này xong, không nạp 2 model song song (tốn gấp đôi RAM, 1 model không được giải phóng).
+            self.ensure_loaded()
         except Exception as e:
             self.error = f"Không nạp được model: {e}"
             self.on = False
@@ -1062,6 +1081,7 @@ class PillAnalyzer:
         with self.model_lock:
             if self._closed:
                 raise RuntimeError("model đã đóng")
+            self._ensure_current_locked()
             res = self.predictor.predict(img, count_only=count_only)
         ok, jpg = cv2.imencode(".jpg", self.infer.annotate(img, res), [cv2.IMWRITE_JPEG_QUALITY, 80])
         defects = sum(1 for o in res["objects"] if o.get("defect", {}).get("status") == "DEFECTIVE")
@@ -1084,6 +1104,39 @@ class PillAnalyzer:
     def state(self):
         return {"on": self.on, "loading": self.loading, "waiting": self.waiting, "error": self.error,
                 "seq": self.seq, "result": self.summary}
+
+    def reload(self):
+        """Bỏ model đang nạp; lần predict tới nạp bản OTA mới (gọi sau khi OTA đổi current)."""
+        with self.model_lock:
+            self._drop_locked()
+
+    def ensure_loaded(self):
+        """Nạp model nếu chưa nạp hoặc current đã đổi (dùng trước khi chạy mẻ)."""
+        with self.model_lock:
+            if self._closed:
+                raise RuntimeError("model đã đóng")
+            self._ensure_current_locked()
+
+    def _new_predictor(self, bundle_dir, config_path):
+        cfg = self.infer.load_runtime_config(config_path)
+        cfg["threads"] = PILL_THREADS
+        return self.infer.Predictor(bundle_dir, keep_loaded=True, **cfg)
+
+    def _ensure_current_locked(self):
+        # OTA không do chương trình này gọi (lần chạy lúc khởi động máy) cũng đổi current:
+        # thấy model đang nạp không còn là current thì bỏ và nạp bản mới (trừ bản vừa nạp lỗi).
+        if model_update.loaded_is_stale(self.model_dir, PILL_DIR, ignore=self.bad_model_dir):
+            print("[Pill] current đã đổi, nạp lại model")
+            self._drop_locked()
+        if self.predictor is None:
+            self._load()
+
+    def _drop_locked(self):
+        if self.predictor is not None:
+            self.predictor.close()
+        self.predictor = None
+        self.model_version = None
+        self.model_dir = None
 
     def close(self):
         # Đợi lần predict đang chạy dở xong rồi mới giải phóng model
@@ -1546,8 +1599,15 @@ class AutoCycle:
     def _start(self, cfg, batch_id):
         if self.running:
             return False, "Chu trình đang chạy"
-        if cfg:
-            self.set_cfg(cfg)
+        # Đánh dấu đang chạy dưới cùng khoá với /api/update_model: mẻ và cập nhật model không thể cùng bắt đầu.
+        if not model_updater.begin_batch(lambda: setattr(self, "running", True)):
+            return False, "Máy đang cập nhật model AI, thử lại sau ít phút"
+        try:
+            if cfg:
+                self.set_cfg(cfg)
+        except Exception as e:                  # vd không ghi được config/process.json: không để kẹt running=True
+            self.running = False
+            return False, f"Không lưu được thông số: {type(e).__name__}: {e}"
         self.abort.clear()
         self.error = None
         self.batch_id = batch_id
@@ -1558,7 +1618,9 @@ class AutoCycle:
         self.finish, self.finish_msg = None, ""
         self._uploads = []
         self.warnings = []
-        self.running = True
+        if not batch_lock.acquire():            # OTA không đổi model khi đang chạy mẻ
+            self._warn("Không ghi được tệp khoá mẻ: OTA lúc khởi động máy có thể đổi model giữa mẻ "
+                       "(chạy lại device/install_pi.sh để tạo /run/pill-counter đúng quyền)")
         self._thread = threading.Thread(target=self._run, daemon=True)
         self._thread.start()
         return True, "Bắt đầu"
@@ -1748,12 +1810,25 @@ class AutoCycle:
         r = self.robot
         c = self.cfg = dict(self.cfg)      # chốt thông số lúc bấm Bắt đầu
         try:
+            self._run_cycle(r, c)
+        except Exception as e:                  # _finish() lỗi (vd gửi web): báo lên trang thay vì chết lặng
+            self.error = f"{type(e).__name__}: {e}"
+            self.phase = "error"
+            self._set_step("Lỗi: " + self.error)
+        finally:
+            # Luôn nhả khoá mẻ, kể cả khi _finish() lỗi: không thì máy từ chối cả mẻ mới lẫn cập nhật model.
+            batch_lock.release()
+            self.running = False
+
+    def _run_cycle(self, r, c):
+        try:
             if self.pill.on:
                 self._set_step("Tắt predict tay...")
                 self.pill.stop_and_wait()
-            if self.pill.predictor is None:
+            if self.pill.predictor is None or model_update.loaded_is_stale(
+                    self.pill.model_dir, PILL_DIR, ignore=self.pill.bad_model_dir):
                 self._set_step("Đang nạp model...")
-                self.pill._load()
+            self.pill.ensure_loaded()
             self._check()
 
             # ----- Khay 1 -----
@@ -1810,7 +1885,6 @@ class AutoCycle:
             finished = False
         if finished:
             self._finish()
-        self.running = False
 
     def _finish(self):
         """Hết chu trình: đợi gửi xong kết quả các khay, rồi báo web kết thúc mẻ."""
@@ -1927,6 +2001,8 @@ pill = PillAnalyzer(camera)
 pill_rec = PillRecorder(camera, pill)
 web = WebClient(WEB_SERVER_URL, WEB_API_KEY)
 auto = AutoCycle(robot, camera, pill, web)
+model_updater = model_update.ModelUpdater()
+batch_lock = model_update.BatchLock()
 app = Flask(__name__)
 app.json.ensure_ascii = False      # JSON trả về giữ nguyên tiếng Việt (dễ đọc khi gỡ lỗi)
 
@@ -2044,7 +2120,9 @@ def _api_status():
                          "counts": r["counts"], "web": r["web"], "web_msg": r["web_msg"],
                          "image": r.get("image"), "image_msg": r.get("image_msg", "")}
                         for r in a["results"]],
-            "server": web.state()}
+            "server": web.state(),
+            "model": {**model_updater.state(), "loaded_version": pill.model_version,
+                      "loaded": pill.predictor is not None}}
 
 
 @app.route("/api/start", methods=["POST"])
@@ -2078,6 +2156,25 @@ def api_stop():
     auto.stop()
     print(f"[API] Web yêu cầu dừng mẻ {bid} (từ {request.remote_addr})")
     return jsonify(ok=True, stopped=True, batch_id=bid, status=_api_status())
+
+
+@app.route("/api/update_model", methods=["POST"])
+def api_update_model():
+    """Web vừa xuất bản model -> chạy OTA 1 lần (tải, kiểm SHA-256, self-test, đổi bản) rồi nạp lại model.
+
+    Đang chạy mẻ thì từ chối (409): web gọi lại khi mẻ kết thúc. Trả lời ngay, OTA chạy nền;
+    tiến trình xem ở "model" trong /api/status.
+    """
+    def busy():
+        return f"Máy đang chạy mẻ {auto.batch_id}" if auto.running else None
+
+    ok, msg = model_updater.start(busy, pill.reload)
+    if not ok:
+        # reason: web chọn cách gọi lại (updating: gọi lại sau ít phút; batch: gọi lại khi hết mẻ)
+        reason = "updating" if model_updater.updating else "batch"
+        return jsonify(ok=False, error=msg, reason=reason, status=_api_status()), 409
+    print(f"[API] Web yêu cầu cập nhật model (từ {request.remote_addr})")
+    return jsonify(ok=True, message=msg, status=_api_status()), 202
 
 
 @app.route("/api/status")

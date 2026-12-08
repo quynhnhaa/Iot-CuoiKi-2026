@@ -34,7 +34,7 @@ Mọi thông số của chương trình nằm trong 3 file JSON ở thư mục n
 | `watchdog_timeout` | `null` | Mất kết nối web bao nhiêu giây thì dừng động cơ bước. `null` = chạy tiếp |
 | `port` | `5000` | Cổng web |
 
-Các khoá sau chỉ dùng cho bản `stepper1_servo2_cam.py` (động cơ 2 thay bằng servo 2). File chính bỏ qua chúng:
+Các khoá sau dùng cho chương trình chính `stepper1_servo2_cam.py` (động cơ bước 2 thay bằng servo 2); bản cũ `stepper2_servo1_cam.py` bỏ qua chúng:
 
 | Khoá | Mặc định | Ý nghĩa |
 |---|---|---|

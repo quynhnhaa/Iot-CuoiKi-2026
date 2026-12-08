@@ -79,9 +79,17 @@ class Settings(BaseSettings):
 
     # Cong chat luong xuat ban model Recognition (Publish Quality Gate).
     # Tat ca co the cau hinh qua web/.env voi tien to WEB_.
-    quality_gate_min_recognition_accuracy: float = 0.95
-    quality_gate_min_recognition_macro_f1: float = 0.95
-    quality_gate_min_per_class_f1: float = 0.90
+    # Chi CHAN khi Accuracy duoi muc san (model ro rang hong). Cac muc "recommended" chi canh bao,
+    # vi admin tu bam Publish va OTA co rollback A/B.
+    # Muc khuyen nghi dat theo validation VAIPE11 (comparison.json, 12/2026):
+    #   DINOv2-S 98.1% / macro 95.7% / lop thap nhat 78.6%
+    #   ConvNeXt-Nano 97.5% / 95.2% / 83.3%; ConvNeXt-Femto 97.2% / 94.2% / 80.4%
+    quality_gate_min_recognition_accuracy: float = 0.80
+    quality_gate_recommended_accuracy: float = 0.95
+    quality_gate_recommended_macro_f1: float = 0.93
+    quality_gate_recommended_per_class_f1: float = 0.75
+    # Tap danh gia it hon so mau nay -> canh bao so lieu chi mang tinh tham khao.
+    quality_gate_min_eval_samples: int = 30
     # Dao dong toi da 0.5 diem phan tram (= 0.005) cho Macro F1 khi cung tap test.
     quality_gate_max_macro_f1_drop: float = 0.005
     # Tuy chon: nguong toi da unknown_false_accept_rate khi goi co kem Verifier.

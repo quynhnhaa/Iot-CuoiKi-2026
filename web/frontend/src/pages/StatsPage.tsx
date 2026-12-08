@@ -2,11 +2,15 @@ import { useCallback, useEffect, useState } from 'react'
 
 import { Icon } from '../components/Icon'
 import { PillChart } from '../components/PillChart'
-import { Alert, Card, EmptyState, Field, PageHeader, ROUTE_LOOK, Tile } from '../components/ui'
-import { api, type Route, type StatsPeriod, type StatsResponse } from '../lib/api'
+import { Alert, Card, EmptyState, Field, PageHeader, Tile } from '../components/ui'
+import { api, type StatsPeriod, type StatsResponse } from '../lib/api'
 import { useToast } from '../lib/toast'
 
-const ROUTES: Route[] = ['ACCEPTED', 'DEFECTIVE', 'WRONG_DRUG']
+const VERDICTS = [
+  { key: 'correct', label: 'Đúng thuốc' },
+  { key: 'wrong', label: 'Sai thuốc' },
+  { key: 'broken', label: 'Viên bể' },
+] as const
 const PERIODS: { value: StatsPeriod; label: string }[] = [
   { value: 'day', label: 'Ngày' },
   { value: 'week', label: 'Tuần' },
@@ -55,7 +59,7 @@ export function StatsPage() {
     <div className="stack">
       <PageHeader
         title="Thống kê"
-        description="Số viên đã phân tích, gộp theo ngày, tuần hoặc tháng. Mốc thời gian tính theo giờ Việt Nam."
+        description="Số viên máy đếm được theo kết quả khay, gộp theo ngày, tuần hoặc tháng (theo ngày tạo mẻ, giờ Việt Nam). Mẻ đã huỷ không tính."
         actions={<button className="btn" onClick={() => void exportCsv()} disabled={exporting || loading || !data}>{exporting ? <span className="spinner sm" /> : <Icon name="download" size={16} />}Xuất CSV</button>}
       />
       {error && <Alert variant="critical"><p>{error}</p></Alert>}
@@ -73,13 +77,14 @@ export function StatsPage() {
 
       {loading && !data ? <div className="empty"><span className="spinner" /></div> : data && <>
         <Card title="Tổng cả khoảng"><div className="tiles">
-          <Tile label="Đúng, nguyên" value={data.totals.observed.ACCEPTED ?? 0} status="good" />
-          <Tile label="Tổng viên" value={data.totals.observed_total} sub="gồm cả viên bị loại" />
-          <Tile label="Số mẻ" value={data.totals.batches} />
+          <Tile label="Đúng thuốc" value={data.totals.correct} status="good" sub="viên" dim={data.totals.correct === 0} />
+          <Tile label="Sai thuốc" value={data.totals.wrong} status="critical" sub="viên" dim={data.totals.wrong === 0} />
+          <Tile label="Viên bể" value={data.totals.broken} status="warning" sub="viên" dim={data.totals.broken === 0} />
+          <Tile label="Tổng viên" value={data.totals.total} sub={`${data.totals.batches} mẻ`} />
         </div></Card>
 
         <Card title="Tổng số viên" description="Biểu đồ thể hiện toàn bộ kết quả phân tích trong từng kỳ.">
-          {data.totals.observed_total === 0 ? <EmptyState icon="chart" title="Chưa có viên nào trong khoảng này">Chọn khoảng khác, hoặc chạy một mẻ để có số liệu.</EmptyState> : <PillChart rows={data.rows} dimmed={loading} />}
+          {data.totals.total === 0 ? <EmptyState icon="chart" title="Chưa có viên nào trong khoảng này">Chọn khoảng khác, hoặc chạy một mẻ để có số liệu.</EmptyState> : <PillChart rows={data.rows} dimmed={loading} />}
         </Card>
 
         <section className="card"><div className="card-header"><div>
@@ -88,15 +93,15 @@ export function StatsPage() {
         </div></div>
           <div className="table-wrap"><table><thead><tr>
             <th>Kỳ</th><th className="num">Số mẻ</th><th className="num">Tổng viên</th>
-            {ROUTES.map((route) => <th key={route} className="num">{ROUTE_LOOK[route].label}</th>)}
+            {VERDICTS.map((item) => <th key={item.key} className="num">{item.label}</th>)}
           </tr></thead><tbody>
-            {data.rows.map((row) => <tr key={row.key} className={row.observed_total === 0 ? 'row-quiet' : undefined}>
-              <td className="cell-strong">{row.label}</td><td className="num">{row.batches}</td><td className="num">{row.observed_total}</td>
-              {ROUTES.map((route) => <td key={route} className="num">{row.observed[route] ?? 0}</td>)}
+            {data.rows.map((row) => <tr key={row.key} className={row.total === 0 ? 'row-quiet' : undefined}>
+              <td className="cell-strong">{row.label}</td><td className="num">{row.batches}</td><td className="num">{row.total}</td>
+              {VERDICTS.map((item) => <td key={item.key} className="num">{row[item.key]}</td>)}
             </tr>)}
           </tbody><tfoot><tr>
-            <td className="cell-strong">Tổng</td><td className="num">{data.totals.batches}</td><td className="num">{data.totals.observed_total}</td>
-            {ROUTES.map((route) => <td key={route} className="num">{data.totals.observed[route] ?? 0}</td>)}
+            <td className="cell-strong">Tổng</td><td className="num">{data.totals.batches}</td><td className="num">{data.totals.total}</td>
+            {VERDICTS.map((item) => <td key={item.key} className="num">{data.totals[item.key]}</td>)}
           </tr></tfoot></table></div>
         </section>
       </>}

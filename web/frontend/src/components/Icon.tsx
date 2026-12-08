@@ -26,6 +26,9 @@ export type IconName =
   | 'bell'
   | 'info'
   | 'sliders'
+  | 'upload'
+  | 'trash'
+  | 'undo'
 
 const PATHS: Record<IconName, JSX.Element> = {
   batches: (
@@ -141,6 +144,27 @@ const PATHS: Record<IconName, JSX.Element> = {
     <>
       <circle cx="12" cy="12" r="8.5" />
       <path d="M12 11v5.5M12 7.8v.2" />
+    </>
+  ),
+  upload: (
+    <>
+      <path d="M12 15V4.5" />
+      <path d="M8 8.5l4-4 4 4" />
+      <path d="M4.5 18.5h15" />
+    </>
+  ),
+  trash: (
+    <>
+      <path d="M4.5 7h15" />
+      <path d="M9.5 7V5a1 1 0 0 1 1-1h3a1 1 0 0 1 1 1v2" />
+      <path d="M6.5 7l.9 11.2a2 2 0 0 0 2 1.8h5.2a2 2 0 0 0 2-1.8L17.5 7" />
+      <path d="M10.2 11v5M13.8 11v5" />
+    </>
+  ),
+  undo: (
+    <>
+      <path d="M9 14L4.5 9.5 9 5" />
+      <path d="M4.5 9.5h10a5 5 0 0 1 0 10H11" />
     </>
   ),
   sliders: (

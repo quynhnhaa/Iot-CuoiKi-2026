@@ -1,9 +1,9 @@
 [Unit]
-Description=Kiem tra cap nhat Model AI dinh ky moi 2 phut
+Description=Kiem tra model AI mot lan sau khi Raspberry Pi khoi dong (bat kip ban xuat ban luc Pi tat may)
 
 [Timer]
-OnBootSec=30s
-OnUnitActiveSec=2min
+# Khong hoi dinh ky nua: web goi POST <pi>:5000/api/update_model ngay khi xuat ban model.
+OnBootSec=90s
 Unit=pill-ota.service
 
 [Install]

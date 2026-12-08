@@ -1,9 +1,10 @@
-# Kết quả AI theo ba khay
+# Kết quả AI theo khay (máy 2 khay)
 
-Tài liệu này mô tả cách nâng cấp cơ sở dữ liệu và cách pipeline AI gửi kết quả
-đếm theo từng khay. API chỉ nhận nhãn AI cùng số lượng; web tự đối chiếu với
-mẫu thuốc đã chọn trong mẻ để phân loại **Đúng thuốc**, **Sai thuốc** và
-**Viên bể**.
+Tài liệu này mô tả cách nâng cấp cơ sở dữ liệu và cách máy đếm (Pi, `hardware-pi4/stepper1_servo2_cam.py`)
+gửi kết quả đếm theo từng khay. Máy có **2 khay**. API nhận nhãn AI cùng số lượng (kèm danh sách từng
+viên nếu có); **backend** đối chiếu với mẫu thuốc đã chọn trong mẻ để phân loại **Đúng thuốc**,
+**Sai thuốc** và **Viên bể**, rồi **lưu** kết luận vào DB (cột `correct` / `wrong` / `broken` của
+`tray_results`, `verdict` của từng viên). Trang mẻ, thống kê, CSV và ThingsBoard chỉ đọc lại con số đã lưu.
 
 ## 1. Chạy migration
 
@@ -14,8 +15,12 @@ Từ thư mục `web/backend`, với môi trường ảo đã được tạo:
 ```
 
 Migration này tạo bảng `tray_results`. Mỗi mẻ có tối đa một snapshot mới nhất
-cho mỗi khay 1, 2 và 3. Có thể chạy lại lệnh an toàn vì bảng được tạo với
+cho mỗi khay 1 và 2. Có thể chạy lại lệnh an toàn vì bảng được tạo với
 `CREATE TABLE IF NOT EXISTS`.
+
+Các cột thêm sau (`objects_json`, `correct`, `wrong`, `broken`) **backend tự thêm lúc khởi động**
+(`app/schema_upgrade.py`) và tính bù kết luận cho các khay đã có; không cần chạy lệnh tay
+(`migrations/008_add_tray_result_objects.py` làm cùng việc nếu muốn chạy riêng).
 
 Khởi động hoặc kiểm tra lại backend sau migration:
 
@@ -26,10 +31,11 @@ Khởi động hoặc kiểm tra lại backend sau migration:
 ## 2. Quy ước nhãn AI
 
 Pipeline AI trả về số lượng theo từng nhãn nhận dạng. Nhãn thuốc đúng nên bằng
-`recognition_label` của mẫu chuẩn trong mẻ. Nếu mẫu chưa có nhãn này, web mới
-thử đối chiếu tiếp với `code` và `name` của mẫu.
+`recognition_label` của mẫu chuẩn trong mẻ; backend cũng chấp nhận trùng `code` hoặc `name`
+của mẫu (so sánh bỏ dấu, không phân biệt hoa thường — `app/services/tray_verdict.py`).
+Pi gộp viên model báo lỗi (`DEFECTIVE`) vào nhãn `broken`.
 
-Các nhãn được web hiểu là viên bể/lỗi gồm:
+Các nhãn được backend hiểu là viên bể/lỗi gồm:
 
 - `broken`
 - `defective`
@@ -87,7 +93,7 @@ X-API-Key: <machine_api_key>
 Content-Type: application/json
 ```
 
-`tray_number` phải là `1`, `2` hoặc `3`. Mẻ phải ở trạng thái `running`.
+`tray_number` phải là `1` hoặc `2` (khác -> 422). Mẻ phải ở trạng thái `running`.
 Tài khoản gọi API phải là `machine` (qua `X-API-Key`) hoặc `operator` (qua
 access token). Gửi lại kết quả cho cùng một khay sẽ **thay thế** snapshot cũ,
 không cộng dồn số lượng; điều này giúp AI retry request an toàn.
@@ -107,6 +113,15 @@ Body mẫu:
 
 - `counts`: bắt buộc, là mảng gồm `{ "label": string, "count": integer > 0 }`. Mảng rỗng `[]` nghĩa là máy đã đếm và khay không có viên nào.
 - `image_path`: tùy chọn; web dùng ảnh này ở phần ảnh theo khay.
+- `objects`: tùy chọn, **danh sách từng viên** cho mục "Từng viên" và khung vẽ trên ảnh khay:
+  `{ "id": int >= 1, "label": string|null, "confidence": 0-1|null, "defect": string|null, "p_defect": 0-1|null,
+  "bbox": [x, y, rộng, cao]|null }`, `bbox` theo tỉ lệ 0-1 của ảnh chốt khay. Tối đa 500 viên.
+  Viên có `bbox` sai thì web bỏ `bbox`, viên sai hẳn thì bỏ viên đó; **không** từ chối cả khay (số lượng vẫn lưu).
+  Không gửi `objects` thì khay không có danh sách từng viên (gửi lại cũng thay luôn danh sách cũ).
+  Trường `verdict` của từng viên do backend tự tính khi lưu (máy có gửi cũng bị tính lại).
+
+Response (và mỗi phần tử của `GET`) có thêm `correct`, `wrong`, `broken`: số viên đúng thuốc / sai
+thuốc / viên bể của khay, backend tính một lần khi nhận rồi lưu.
 
 Ví dụ PowerShell:
 
@@ -129,15 +144,15 @@ Invoke-RestMethod `
   -Body $body
 ```
 
-### Đọc kết quả ba khay
+### Đọc kết quả các khay
 
 ```http
 GET /api/batches/{batch_id}/tray-results
 Authorization: Bearer <access_token>
 ```
 
-Response là danh sách snapshot đã có, sắp theo số khay. Web gọi endpoint này
-và tự tạo các tổng đúng/sai/bể cho từng khay cũng như toàn bộ ba khay.
+Response là danh sách snapshot đã có, sắp theo số khay, mỗi khay kèm `correct` / `wrong` / `broken`
+đã lưu và `objects` (có `verdict`). Tổng cả mẻ có sẵn ở `GET /api/batches/{batch_id}` (trường `totals`).
 
 ## 4. Lệnh Git để tự commit
 
@@ -200,7 +215,8 @@ email thành công.
 
 ## Ảnh chốt kết quả khay
 
-Sau khi gửi số lượng một khay, máy gửi ảnh nó đã dùng để đếm khay đó:
+Sau khi gửi số lượng một khay, máy gửi ảnh nó đã dùng để đếm khay đó. `stepper1_servo2_cam.py`
+gửi **ảnh gốc sạch** (thu nhỏ rộng 960 px, không vẽ khung); web tự vẽ khung từng viên từ `objects`.
 
 ```http
 PUT /api/batches/{batch_id}/tray-results/{tray_number}/image
@@ -211,9 +227,10 @@ Content-Type: image/jpeg
 ```
 
 - Body là file ảnh thô (JPEG hoặc PNG, tối đa 5 MB, đổi bằng `WEB_MAX_TRAY_IMAGE_BYTES`). Nội dung phải đúng định dạng khai báo.
-- Phải gửi số lượng của khay trước (chưa có kết quả khay -> 404). Mẻ phải đang `running` (409).
+- Phải gửi số lượng của khay trước (chưa có kết quả khay -> 404). Mẻ phải đang `running` hoặc đã `done`
+  (gửi bổ sung ảnh bị lỗi lúc chạy, nút "Gửi lại ảnh"); mẻ chờ chạy / tạm dừng / huỷ -> 409.
 - Gửi lại thì ảnh mới thay ảnh cũ. Gửi lại số lượng không kèm `image_path` thì ảnh vẫn giữ.
 - Web lưu ảnh ở `data/tray-images/{batch_id}/` (không commit) và đặt `image_path` = `/api/batches/{batch_id}/tray-results/{tray_number}/image`.
 - Xem ảnh: `GET` cùng đường dẫn, cần đăng nhập (admin, operator, viewer). Tài khoản máy chỉ gửi, không xem.
 
-Mã lỗi: 401 sai key, 404 khay chưa có kết quả, 409 mẻ không chạy, 413 ảnh quá lớn, 415 không phải JPG/PNG, 422 nội dung không đúng định dạng hoặc số khay sai.
+Mã lỗi: 401 sai key, 404 khay chưa có kết quả, 409 mẻ không chạy / không xong, 413 ảnh quá lớn, 415 không phải JPG/PNG, 422 nội dung không đúng định dạng hoặc số khay sai.

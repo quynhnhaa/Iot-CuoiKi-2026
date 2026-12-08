@@ -3,6 +3,8 @@
 Mã nguồn, cấu hình, notebook và tài liệu cho nhánh AI của đồ án.
 
 - [Báo cáo tổng hợp kết quả](model/reports/BAO-CAO-TIEN-DO-AI.md)
+- [Báo cáo Benchmark Pipeline 3 Tầng Closed-Set](model/reports/closed-set-pipeline-benchmark-20261108.md)
+- [Phương pháp hiệu chuẩn ngưỡng tin cậy theo lớp](model/reports/PHUONG-PHAP-HIEU-CHUAN-NGUONG-THEO-LOP.md)
 - [Nhật ký làm việc](model/reports/NHAT-KY-LAM-VIEC-AI.md)
 - [Hướng dẫn và cấu trúc model](model/README.md)
 - [Web quản lý và API](web/README.md)

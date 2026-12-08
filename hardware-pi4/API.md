@@ -79,6 +79,20 @@ Content-Type: application/json
 
 Web nhận ảnh cho mẻ đang chạy **và mẻ đã xong** (mẻ thường đã tự kết thúc khi bấm thử lại), không nhận mẻ đã huỷ.
 
+## POST /api/update_model — cập nhật model AI
+
+Web gọi ngay sau khi admin xuất bản (hoặc quay lại) một bản model, gọi lại khi mẻ kết thúc nếu lúc xuất bản máy đang chạy mẻ, và tự gọi lại vài phút nếu máy đang cập nhật bản trước hoặc chưa kết nối được.
+
+| Mã | Khi nào | Body |
+|---|---|---|
+| `202` | Đã bắt đầu cập nhật (chạy nền) | `{"ok": true, "message": "...", "status": {...}}` |
+| `409` | Máy đang chạy mẻ (`reason: "batch"`), hoặc đang cập nhật (`reason: "updating"`) | `{"ok": false, "error": "Máy đang chạy mẻ 18", "reason": "batch", "status": {...}}` |
+
+Pi chạy `sudo -n systemctl start pill-ota.service` (tải gói đang phát hành, kiểm SHA-256, self-test, đổi `/opt/pill-counter/models/current`), rồi nạp lại model. Trong lúc cập nhật, `/api/start` trả `409`. Kết quả xem ở trường `model` của `/api/status`:
+`{"version": "2.1.0", "loaded_version": "2.1.0", "loaded": true, "updating": false, "last_ok": true, "last_msg": "Đã chuyển sang model v2.1.0 và nạp lại", "last_at": "10:02:11 08/12"}`.
+
+`version` là bản `current` trên đĩa, `loaded_version` là bản chương trình đang nạp thật (`null`: chưa nạp hoặc đang dùng bundle chép tay), `loaded` cho biết đã nạp model vào bộ nhớ chưa (phân biệt hai trường hợp đó). Hai giá trị khác nhau chỉ trong lúc chờ lần predict tới nạp bản mới. Lần cập nhật bị hoãn vì có tệp khoá mẻ (mẻ khác, khoá cũ còn sót) có `last_ok: false` và `last_msg` bắt đầu bằng "Hoãn cập nhật". Nếu OTA quá thời gian chờ (`PILL_OTA_TIMEOUT_SECONDS`, mặc định 900), `updating` vẫn là `true` tới khi `pill-ota.service` dừng hẳn. OTA chậm nhưng đã đổi bản xong thì vẫn báo `last_ok: true`. Bản OTA không nạp được thì chương trình dùng bundle chép tay trong `hf-pill` (`loaded_version: null`) và không thử lại bản đó cho tới khi có bản mới.
+
 ## GET /api/status — trạng thái máy
 
 ```http
@@ -189,7 +203,18 @@ X-API-Key: <machine_api_key>
   `0.pracetam800`, `1.haxium40`, `2.betahistin24at`, `3.neuropyl800`, `modom's`.
 - Viên model đánh giá là lỗi được gộp vào nhãn **`broken`** (không tính vào nhãn thuốc).
 - Chỉ gửi nhãn có số lượng > 0. Khay không có viên nào vẫn gửi, với `"counts": []` (web hiện khay 0 viên).
-- Gửi số lượng thành công thì gửi tiếp **ảnh chốt khay** (ảnh model đã đếm, có khung từng viên):
+- Kèm theo `objects`: **danh sách từng viên** (mục "Từng viên" trên trang mẻ), chỉ `stepper1_servo2_cam.py` gửi:
+  ```json
+  "objects": [ {"id": 1, "label": "0.pracetam800", "confidence": 0.99, "defect": "NORMAL",
+                "p_defect": 0.01, "bbox": [0.34, 0.33, 0.34, 0.45]} ]
+  ```
+  `bbox` = `[x, y, rộng, cao]` theo **tỉ lệ 0-1 của ảnh chốt khay gửi lên** (= ảnh gốc thu nhỏ, cùng tỉ lệ),
+  để web tự vẽ khung và cắt đúng từng viên.
+  Thiếu thì `null`. Viên / khung không hợp lệ thì web bỏ viên / bỏ khung, **không** từ chối cả khay (số lượng vẫn lưu).
+  Bản Pi cũ không gửi `objects` vẫn chạy bình thường.
+- Gửi số lượng thành công thì gửi tiếp **ảnh chốt khay**. `stepper1_servo2_cam.py` gửi **ảnh gốc sạch**
+  (thu nhỏ rộng 960 px, không vẽ gì; web tự vẽ khung từ `objects`), lưu thêm `results/<tên>_raw.jpg` cho nút "Thử lại".
+  Ảnh đã vẽ khung vẫn lưu `results/<tên>.jpg` và hiện trên trang của Pi. Không có ảnh gốc thì gửi ảnh đã vẽ như cũ:
   `PUT /api/batches/{batch_id}/tray-results/{tray}/image`, body là file JPEG thô, `Content-Type: image/jpeg`,
   cùng `X-API-Key`. Web lưu ảnh và đặt `image_path` của khay. Ảnh lỗi không ảnh hưởng số lượng đã gửi.
   Trạng thái gửi ảnh: `results[].image` (`pending`, `ok`, `error`, `skip`) và `results[].image_msg`.

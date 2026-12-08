@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <title>Sơ Đồ Luồng Thuật Toán Pipeline AI 3 Tầng</title>
+  <style>
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      background-color: #ffffff;
+      margin: 0;
+      padding: 40px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+    }
+    .mermaid {
+      background: #ffffff;
+      max-width: 1200px;
+      width: 100%;
+      text-align: center;
+    }
+  </style>
+  <script src="https://cdn.jsdelivr.net/npm/mermaid@10/dist/mermaid.min.js"></script>
+  <script>
+    mermaid.initialize({
+      startOnLoad: true,
+      theme: 'default',
+      flowchart: {
+        curve: 'linear',
+        useMaxWidth: false,
+        htmlLabels: true
+      }
+    });
+  </script>
+</head>
+<body>
+  <div class="mermaid">
+flowchart TD
+    Start(["Khung hình từ Camera Buồng chụp (640x640)"]) --> Step0{"Kiểm tra ảnh hợp lệ<br/>(Image Usable?)"}
+    
+    Step0 -- "Không" --> R_Wrong["WRONG_DRUG<br/>(Giữ lại / Kiểm tra thủ công)"]
+    Step0 -- "Có" --> Step1["Tầng 1: YOLOv7 Pill Detector<br/>(Bắt hộp & Đếm số viên)"]
+    
+    Step1 --> CheckCount{"Số viên phát hiện<br/>(Pill Count)"}
+    CheckCount -- "= 0" --> R_Empty["EMPTY_FRAME<br/>(Tiếp tục quay mâm)"]
+    CheckCount -- "> 1" --> R_Multi["MULTIPLE_PILLS<br/>(Dừng mâm / Cảnh báo kẹt thuốc)"]
+    CheckCount -- "= 1" --> CropROI["Cắt vùng quan tâm (ROI)<br/>Chuẩn hóa 224x224 & 360x360"]
+    
+    CropROI --> Step2["Tầng 2: FGVC-PIM ResNet-50<br/>(Nhận diện Danh tính Thuốc)"]
+    Step2 --> Gate2{"Cơ chế Khóa kép (Dual-Gated)<br/>1. Dự đoán = Target ID?<br/>2. Conf >= min_conf (c)?<br/>3. Margin >= min_margin (c)?"}
+    
+    Gate2 -- "Sai" --> R_WrongDrug["WRONG_DRUG<br/>(Gạt vào ngăn Thuốc sai)"]
+    Gate2 -- "Đúng" --> Step3["Tầng 3: EfficientNetV2-S Retrained<br/>(Kiểm tra Lỗi Ngoại quan)"]
+    
+    Step3 --> Gate3{"Kiểm tra Ngưỡng lỗi<br/>Defect Prob < tau_defect?"}
+    Gate3 -- "Sai (Có lỗi)" --> R_Defect["DEFECTIVE<br/>(Gạt vào ngăn Phế phẩm)"]
+    Gate3 -- "Đúng (Lành lặn)" --> R_Accept["ACCEPTED<br/>(Đủ điều kiện Thả & Tăng bộ đếm)"]
+  </div>
+</body>
+</html>

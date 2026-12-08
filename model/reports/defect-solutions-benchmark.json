@@ -1,0 +1,312 @@
+{
+  "Baseline (CNN tau=0.40)": {
+    "description": "EfficientNetV2-S v\u1edbi ng\u01b0\u1ee1ng to\u00e0n c\u1ee5c tau=0.40",
+    "vaipe": {
+      "overall_fa_rate": 16.11,
+      "overall_fa_count": 313,
+      "total_rois": 1943,
+      "simulated_acceptance_rate": 83.89,
+      "classes": {
+        "10": {
+          "count": 313,
+          "fa_count": 12,
+          "fa_rate": 3.83
+        },
+        "46": {
+          "count": 51,
+          "fa_count": 3,
+          "fa_rate": 5.88
+        },
+        "51": {
+          "count": 230,
+          "fa_count": 19,
+          "fa_rate": 8.26
+        },
+        "64": {
+          "count": 350,
+          "fa_count": 42,
+          "fa_rate": 12.0
+        },
+        "89": {
+          "count": 374,
+          "fa_count": 82,
+          "fa_rate": 21.93
+        },
+        "91": {
+          "count": 382,
+          "fa_count": 101,
+          "fa_rate": 26.44
+        },
+        "99": {
+          "count": 243,
+          "fa_count": 54,
+          "fa_rate": 22.22
+        }
+      }
+    },
+    "pharmavision_test": {
+      "recall": 94.0,
+      "false_alarm": 6.0,
+      "tp": 94,
+      "fn": 6,
+      "fp": 6,
+      "tn": 94
+    },
+    "pillqc_cross_domain": {
+      "recall": 60.47,
+      "false_alarm": 1.34,
+      "tp": 26,
+      "fn": 17,
+      "fp": 2,
+      "tn": 147
+    }
+  },
+  "Baseline (CNN tau=0.50)": {
+    "description": "EfficientNetV2-S v\u1edbi ng\u01b0\u1ee1ng to\u00e0n c\u1ee5c ti\u00eau chu\u1ea9n tau=0.50",
+    "vaipe": {
+      "overall_fa_rate": 10.86,
+      "overall_fa_count": 211,
+      "total_rois": 1943,
+      "simulated_acceptance_rate": 89.14,
+      "classes": {
+        "10": {
+          "count": 313,
+          "fa_count": 8,
+          "fa_rate": 2.56
+        },
+        "46": {
+          "count": 51,
+          "fa_count": 2,
+          "fa_rate": 3.92
+        },
+        "51": {
+          "count": 230,
+          "fa_count": 11,
+          "fa_rate": 4.78
+        },
+        "64": {
+          "count": 350,
+          "fa_count": 26,
+          "fa_rate": 7.43
+        },
+        "89": {
+          "count": 374,
+          "fa_count": 49,
+          "fa_rate": 13.1
+        },
+        "91": {
+          "count": 382,
+          "fa_count": 74,
+          "fa_rate": 19.37
+        },
+        "99": {
+          "count": 243,
+          "fa_count": 41,
+          "fa_rate": 16.87
+        }
+      }
+    },
+    "pharmavision_test": {
+      "recall": 92.0,
+      "false_alarm": 4.0,
+      "tp": 92,
+      "fn": 8,
+      "fp": 4,
+      "tn": 96
+    },
+    "pillqc_cross_domain": {
+      "recall": 51.16,
+      "false_alarm": 0.0,
+      "tp": 22,
+      "fn": 21,
+      "fp": 0,
+      "tn": 149
+    }
+  },
+  "C\u00e1ch 1 (Per-Class Defect Thresholds)": {
+    "description": "Ng\u01b0\u1ee1ng EfficientNetV2-S ri\u00eang bi\u1ec7t theo t\u1eebng Class ID (0.45 - 0.70)",
+    "vaipe": {
+      "overall_fa_rate": 6.33,
+      "overall_fa_count": 123,
+      "total_rois": 1943,
+      "simulated_acceptance_rate": 93.67,
+      "classes": {
+        "10": {
+          "count": 313,
+          "fa_count": 9,
+          "fa_rate": 2.88
+        },
+        "46": {
+          "count": 51,
+          "fa_count": 2,
+          "fa_rate": 3.92
+        },
+        "51": {
+          "count": 230,
+          "fa_count": 11,
+          "fa_rate": 4.78
+        },
+        "64": {
+          "count": 350,
+          "fa_count": 19,
+          "fa_rate": 5.43
+        },
+        "89": {
+          "count": 374,
+          "fa_count": 22,
+          "fa_rate": 5.88
+        },
+        "91": {
+          "count": 382,
+          "fa_count": 41,
+          "fa_rate": 10.73
+        },
+        "99": {
+          "count": 243,
+          "fa_count": 19,
+          "fa_rate": 7.82
+        }
+      }
+    },
+    "pharmavision_test": {
+      "recall": 92.0,
+      "false_alarm": 4.0,
+      "tp": 92,
+      "fn": 8,
+      "fp": 4,
+      "tn": 96
+    },
+    "pillqc_cross_domain": {
+      "recall": 51.16,
+      "false_alarm": 0.0,
+      "tp": 22,
+      "fn": 21,
+      "fp": 0,
+      "tn": 149
+    }
+  },
+  "C\u00e1ch 2 (Dual-Zone Contour Inspector)": {
+    "description": "Ki\u1ec3m tra h\u00ecnh h\u1ecdc vi\u1ec1n Convexity Defects & Ellipse Residual",
+    "vaipe": {
+      "overall_fa_rate": 83.63,
+      "overall_fa_count": 1625,
+      "total_rois": 1943,
+      "simulated_acceptance_rate": 16.37,
+      "classes": {
+        "10": {
+          "count": 313,
+          "fa_count": 302,
+          "fa_rate": 96.49
+        },
+        "46": {
+          "count": 51,
+          "fa_count": 31,
+          "fa_rate": 60.78
+        },
+        "51": {
+          "count": 230,
+          "fa_count": 149,
+          "fa_rate": 64.78
+        },
+        "64": {
+          "count": 350,
+          "fa_count": 247,
+          "fa_rate": 70.57
+        },
+        "89": {
+          "count": 374,
+          "fa_count": 347,
+          "fa_rate": 92.78
+        },
+        "91": {
+          "count": 382,
+          "fa_count": 336,
+          "fa_rate": 87.96
+        },
+        "99": {
+          "count": 243,
+          "fa_count": 213,
+          "fa_rate": 87.65
+        }
+      }
+    },
+    "pharmavision_test": {
+      "recall": 67.0,
+      "false_alarm": 42.0,
+      "tp": 67,
+      "fn": 33,
+      "fp": 42,
+      "tn": 58
+    },
+    "pillqc_cross_domain": {
+      "recall": 79.07,
+      "false_alarm": 5.37,
+      "tp": 34,
+      "fn": 9,
+      "fp": 8,
+      "tn": 141
+    }
+  },
+  "C\u00e1ch 3 (Hybrid: Contour + Per-Class CNN)": {
+    "description": "Lai gh\u00e9p: B\u1eaft m\u1ebb vi\u1ec1n b\u1eb1ng Contour + Soi b\u1ea5t th\u01b0\u1eddng b\u1ec1 m\u1eb7t b\u1eb1ng Per-Class CNN",
+    "vaipe": {
+      "overall_fa_rate": 84.51,
+      "overall_fa_count": 1642,
+      "total_rois": 1943,
+      "simulated_acceptance_rate": 15.49,
+      "classes": {
+        "10": {
+          "count": 313,
+          "fa_count": 302,
+          "fa_rate": 96.49
+        },
+        "46": {
+          "count": 51,
+          "fa_count": 32,
+          "fa_rate": 62.75
+        },
+        "51": {
+          "count": 230,
+          "fa_count": 154,
+          "fa_rate": 66.96
+        },
+        "64": {
+          "count": 350,
+          "fa_count": 249,
+          "fa_rate": 71.14
+        },
+        "89": {
+          "count": 374,
+          "fa_count": 347,
+          "fa_rate": 92.78
+        },
+        "91": {
+          "count": 382,
+          "fa_count": 345,
+          "fa_rate": 90.31
+        },
+        "99": {
+          "count": 243,
+          "fa_count": 213,
+          "fa_rate": 87.65
+        }
+      }
+    },
+    "pharmavision_test": {
+      "recall": 99.0,
+      "false_alarm": 45.0,
+      "tp": 99,
+      "fn": 1,
+      "fp": 45,
+      "tn": 55
+    },
+    "pillqc_cross_domain": {
+      "recall": 81.4,
+      "false_alarm": 5.37,
+      "tp": 35,
+      "fn": 8,
+      "fp": 8,
+      "tn": 141
+    }
+  }
+}

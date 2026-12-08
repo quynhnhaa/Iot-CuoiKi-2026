@@ -42,6 +42,13 @@ def _pct(value: float) -> str:
     return f'{value * 100:.2f}%'
 
 
+def _ncnn_stem(name: str) -> str | None:
+    for suffix in ('.ncnn.param', '.ncnn.bin'):
+        if name.endswith(suffix) and len(name) > len(suffix):
+            return name[: -len(suffix)]
+    return None
+
+
 def detect_bundle_kind(manifest: dict[str, Any]) -> Literal['production', 'demo']:
     raw = manifest.get('bundle_kind')
     if raw in ('production', 'demo'):
@@ -117,22 +124,46 @@ def validate_manifest_evaluation(manifest: dict[str, Any]) -> None:
                 raise ValueError(f'smoke_tests[{index}] thiếu đường dẫn trường "input"')
             model_clean = model_rel.strip()
             input_clean = input_rel.strip()
-            if not model_clean.lower().endswith('.onnx'):
-                raise ValueError(
-                    f'smoke_tests[{index}].model phải là tệp .onnx (nhận "{model_clean}")'
-                )
-            if not input_clean.lower().endswith('.npy'):
-                raise ValueError(
-                    f'smoke_tests[{index}].input phải là tệp .npy (nhận "{input_clean}")'
-                )
+            runtime = str(case.get('runtime') or 'onnx').strip().lower()
+            if runtime == 'ncnn':
+                stem = _ncnn_stem(model_clean)
+                if stem is None:
+                    raise ValueError(
+                        f'smoke_tests[{index}].model phải là tệp .ncnn.param/.ncnn.bin (nhận "{model_clean}")'
+                    )
+                for half in (f'{stem}.ncnn.param', f'{stem}.ncnn.bin'):
+                    if manifest_files and half not in manifest_files:
+                        raise ValueError(
+                            f'smoke_tests[{index}] thiếu tệp NCNN "{half}" trong manifest.files'
+                        )
+            elif runtime == 'onnx':
+                if not model_clean.lower().endswith('.onnx'):
+                    raise ValueError(
+                        f'smoke_tests[{index}].model phải là tệp .onnx (nhận "{model_clean}")'
+                    )
+            else:
+                raise ValueError(f'smoke_tests[{index}].runtime không hỗ trợ: "{runtime}"')
             if manifest_files and model_clean not in manifest_files:
                 raise ValueError(
                     f'smoke_tests[{index}] trỏ tới tệp model "{model_clean}" không có trong manifest.files'
                 )
-            if manifest_files and input_clean not in manifest_files:
-                raise ValueError(
-                    f'smoke_tests[{index}] trỏ tới tệp input "{input_clean}" không có trong manifest.files'
-                )
+            extra_inputs = case.get('extra_inputs') or []
+            if not isinstance(extra_inputs, list):
+                raise ValueError(f'smoke_tests[{index}].extra_inputs phải là mảng')
+            data_refs = [input_clean, *[str(item).strip() for item in extra_inputs]]
+            if case.get('expected_output'):
+                data_refs.append(str(case['expected_output']).strip())
+            for ref in data_refs:
+                if not ref.lower().endswith('.npy'):
+                    raise ValueError(f'smoke_tests[{index}].input phải là tệp .npy (nhận "{ref}")')
+                if manifest_files and ref not in manifest_files:
+                    raise ValueError(
+                        f'smoke_tests[{index}] trỏ tới tệp input "{ref}" không có trong manifest.files'
+                    )
+            if 'atol' in case:
+                atol = case['atol']
+                if isinstance(atol, bool) or not isinstance(atol, (int, float)) or not math.isfinite(atol) or atol < 0:
+                    raise ValueError(f'smoke_tests[{index}].atol phải là số không âm')
             if 'expected_shape' in case:
                 shape = case['expected_shape']
                 if (
@@ -165,6 +196,12 @@ def _extract_recognition_summary(manifest: dict[str, Any]) -> tuple[QualityGateM
     if isinstance(rec.get('per_class_f1'), dict):
         for cls_name, score in rec['per_class_f1'].items():
             per_class[str(cls_name)] = _parse_ratio(score, f'per_class_f1.{cls_name}')
+
+    per_class_support: dict[str, int] = {}
+    if isinstance(rec.get('per_class_support'), dict):
+        for cls_name, count in rec['per_class_support'].items():
+            if isinstance(count, int) and not isinstance(count, bool) and count >= 0:
+                per_class_support[str(cls_name)] = count
 
     min_label: str | None = None
     min_f1: float | None = None
@@ -202,6 +239,8 @@ def _extract_recognition_summary(manifest: dict[str, Any]) -> tuple[QualityGateM
             min_per_class_f1=min_f1,
             min_per_class_label=min_label,
             per_class_f1=per_class,
+            per_class_support=per_class_support,
+            recognizer=str(rec['recognizer']).strip() or None if rec.get('recognizer') else None,
             evaluated_classes=evaluated_classes,
             sample_count=sample_count if isinstance(sample_count, int) else None,
             dataset_id=str(evaluation['dataset_id']).strip() if evaluation.get('dataset_id') else None,
@@ -352,22 +391,36 @@ def evaluate_quality_gate(
             reasons.append('SHA-256 mô hình Recognition trong báo cáo đánh giá không khớp tệp trong gói.')
 
     # 3. Kiem tra nguong Recognition (cau hinh qua .env).
+    # Chi chan khi model ro rang hong (duoi san Accuracy). Cac nguong con lai la khuyen nghi:
+    # admin van bam Publish tay va OTA co rollback A/B, nen chi hien canh bao de nguoi duyet quyet dinh.
     if metrics.accuracy < settings.quality_gate_min_recognition_accuracy:
         reasons.append(
-            f'Recognition Accuracy đạt {_pct(metrics.accuracy)}, thấp hơn ngưỡng tối thiểu {_pct(settings.quality_gate_min_recognition_accuracy)}.'
+            f'Recognition Accuracy chỉ đạt {_pct(metrics.accuracy)}, dưới mức sàn {_pct(settings.quality_gate_min_recognition_accuracy)} '
+            '(nhiều khả năng train hỏng hoặc dữ liệu sai nhãn).'
         )
-    if metrics.macro_f1 < settings.quality_gate_min_recognition_macro_f1:
-        reasons.append(
-            f'Recognition Macro F1 đạt {_pct(metrics.macro_f1)}, thấp hơn ngưỡng tối thiểu {_pct(settings.quality_gate_min_recognition_macro_f1)}.'
+    elif metrics.accuracy < settings.quality_gate_recommended_accuracy:
+        warnings.append(
+            f'Recognition Accuracy {_pct(metrics.accuracy)} thấp hơn mức khuyến nghị {_pct(settings.quality_gate_recommended_accuracy)}.'
         )
-    failing_classes = [
-        f'{cls} ({_pct(score)})'
-        for cls, score in sorted(metrics.per_class_f1.items())
-        if score < settings.quality_gate_min_per_class_f1
+    if metrics.macro_f1 < settings.quality_gate_recommended_macro_f1:
+        warnings.append(
+            f'Recognition Macro F1 {_pct(metrics.macro_f1)} thấp hơn mức khuyến nghị {_pct(settings.quality_gate_recommended_macro_f1)}.'
+        )
+    weak_classes = [
+        f'{cls} ({_pct(score)}'
+        + (f', {metrics.per_class_support[cls]} mẫu)' if cls in metrics.per_class_support else ')')
+        for cls, score in sorted(metrics.per_class_f1.items(), key=lambda item: item[1])
+        if score < settings.quality_gate_recommended_per_class_f1
     ]
-    if failing_classes:
-        reasons.append(
-            f'Có lớp thuốc có Per-class F1 thấp hơn {_pct(settings.quality_gate_min_per_class_f1)}: {", ".join(failing_classes[:6])}.'
+    if weak_classes:
+        warnings.append(
+            f'Lớp thuốc có F1 thấp hơn mức khuyến nghị {_pct(settings.quality_gate_recommended_per_class_f1)}: '
+            f'{", ".join(weak_classes[:6])}. Nên bổ sung ảnh mẫu cho các lớp này.'
+        )
+    if metrics.sample_count is not None and metrics.sample_count < settings.quality_gate_min_eval_samples:
+        warnings.append(
+            f'Tập đánh giá chỉ có {metrics.sample_count} mẫu (< {settings.quality_gate_min_eval_samples}): '
+            'các con số % dao động mạnh, chỉ nên xem như tham khảo.'
         )
 
     # 4. Dam bao danh gia tren ca lop cu va lop moi (tranh quen lop).

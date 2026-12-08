@@ -217,3 +217,98 @@ def test_missing_image_is_404(client, roles, image_dir):
     client.put(f'/api/batches/{batch["id"]}/tray-results/1', json={'counts': []}, headers=roles['operator'])
     response = client.get(f'/api/batches/{batch["id"]}/tray-results/1/image', headers=roles['operator'])
     assert response.status_code == 404
+
+
+def test_tray_result_stores_each_pill_with_its_box(client, roles):
+    batch = running_batch(client, roles)
+    url = f'/api/batches/{batch["id"]}/tray-results/1'
+    pill = {'id': 1, 'label': 'drug_a', 'confidence': 0.98, 'defect': 'NORMAL', 'p_defect': 0.01,
+            'bbox': [0.1, 0.2, 0.3, 0.25]}
+    response = client.put(
+        url, json={'counts': [{'label': 'drug_a', 'count': 1}], 'objects': [pill]}, headers=roles['operator']
+    )
+    assert response.status_code == 200
+    assert response.json()['objects'] == [{**pill, 'verdict': 'correct'}]
+
+    # May cu khong gui tung vien: snapshot moi khong con tung vien cu.
+    client.put(url, json={'counts': [{'label': 'drug_a', 'count': 2}]}, headers=roles['operator'])
+    body = client.get(f'/api/batches/{batch["id"]}/tray-results', headers=roles['operator']).json()
+    assert body[0]['objects'] is None
+
+
+@pytest.mark.parametrize('bbox', [[0.8, 0.1, 0.3, 0.2], [-0.1, 0.1, 0.2, 0.2], [0.1, 0.1, 0, 0.2], [0.1, 0.2, 0.3]])
+def test_bad_box_is_dropped_without_losing_the_tray_counts(client, roles, bbox):
+    batch = running_batch(client, roles)
+    response = client.put(
+        f'/api/batches/{batch["id"]}/tray-results/1',
+        json={'counts': [{'label': 'drug_a', 'count': 1}],
+              'objects': [{'id': 1, 'label': 'drug_a', 'bbox': bbox}, 'rac', {'id': 0}]},
+        headers=roles['operator'],
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body['counts'] == [{'label': 'drug_a', 'count': 1}]
+    assert body['objects'] == [{'id': 1, 'label': 'drug_a', 'confidence': None, 'defect': None,
+                                'p_defect': None, 'bbox': None, 'verdict': 'correct'}]
+
+
+def test_old_database_gets_the_new_columns_and_verdicts(tmp_path):
+    """DB tao truoc khi co objects_json / correct / wrong / broken: khoi dong thi them cot va tinh bu."""
+    from sqlalchemy import create_engine, inspect, text
+
+    from app.models import Base
+    from app.schema_upgrade import ensure_added_columns
+
+    engine = create_engine(f'sqlite:///{tmp_path / "old.db"}')
+    Base.metadata.create_all(engine)
+    with engine.begin() as connection:
+        connection.execute(text('DROP TABLE tray_results'))
+        connection.execute(text(
+            'CREATE TABLE tray_results (id INTEGER PRIMARY KEY, batch_id INTEGER, tray_number INTEGER, '
+            'counts_json TEXT, image_path VARCHAR(512), created_at DATETIME, updated_at DATETIME)'))
+        connection.execute(text("INSERT INTO targets (id, code, name, recognition_label, created_at) "
+                                "VALUES (1, 'A', 'Thuoc A', 'drug_a', '2026-12-01')"))
+        connection.execute(text("INSERT INTO batches (id, target_id, status, created_at) "
+                                "VALUES (1, 1, 'done', '2026-12-01')"))
+        connection.execute(text("INSERT INTO tray_results (batch_id, tray_number, counts_json, created_at, updated_at) "
+                                "VALUES (1, 1, '[{\"label\": \"drug_a\", \"count\": 2}, "
+                                "{\"label\": \"x\", \"count\": 1}]', '2026-12-01', '2026-12-01')"))
+
+    added = ensure_added_columns(engine)
+
+    assert set(added) == {'tray_results.objects_json', 'tray_results.correct', 'tray_results.wrong',
+                          'tray_results.broken'}
+    assert {'objects_json', 'correct', 'wrong', 'broken'} <= {c['name'] for c in inspect(engine).get_columns('tray_results')}
+    with engine.connect() as connection:
+        assert connection.execute(text('SELECT correct, wrong, broken FROM tray_results')).one() == (2, 1, 0)
+    assert ensure_added_columns(engine) == []
+
+
+def test_backend_stores_the_verdict_of_each_tray_and_pill(client, roles):
+    batch = running_batch(client, roles)  # mau: recognition_label 'drug_a'
+    response = client.put(
+        f'/api/batches/{batch["id"]}/tray-results/1',
+        json={'counts': [{'label': 'Drug_A', 'count': 2}, {'label': 'other', 'count': 1}, {'label': 'broken', 'count': 1}],
+              'objects': [{'id': 1, 'label': 'drug_a'}, {'id': 2, 'label': 'other'},
+                          {'id': 3, 'label': 'drug_a', 'defect': 'DEFECTIVE'}]},
+        headers=roles['operator'],
+    )
+    body = response.json()
+    assert (body['correct'], body['wrong'], body['broken']) == (2, 1, 1)
+    assert [pill['verdict'] for pill in body['objects']] == ['correct', 'wrong', 'broken']
+
+
+def test_old_database_gets_verdicts_backfilled(client, roles):
+    from sqlalchemy import text
+
+    from app.db import engine
+    from app.schema_upgrade import backfill_tray_verdicts
+
+    batch = running_batch(client, roles)
+    client.put(f'/api/batches/{batch["id"]}/tray-results/1',
+               json={'counts': [{'label': 'drug_a', 'count': 2}]}, headers=roles['operator'])
+    with engine.begin() as connection:
+        connection.execute(text('UPDATE tray_results SET correct = 0, wrong = 0, broken = 0'))
+    assert backfill_tray_verdicts(engine) >= 1
+    body = client.get(f'/api/batches/{batch["id"]}/tray-results', headers=roles['operator']).json()
+    assert body[0]['correct'] == 2
