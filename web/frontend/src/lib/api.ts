@@ -254,14 +254,14 @@ export type MachineStatus = {
 
 /** 4 chân GPIO (IN1–IN4) cho từng động cơ bước. */
 export type StepperPins = Record<string, number[]>
-export type MachineConfigValue = number | boolean | string | null | StepperPins
+export type MachineConfigValue = number | boolean | string | null | StepperPins | number[]
 
 /** Mô tả một ô nhập. Do Pi gửi lên: nhãn và giới hạn chỉ có một bản, nằm trên máy. */
 export type MachineConfigField = {
   key: string
   label: string
   /** choice = chọn một trong `options` (vd khung hình camera 16:9 / 4:3 / 1:1). */
-  kind: 'int' | 'float' | 'bool' | 'pins' | 'choice'
+  kind: 'int' | 'float' | 'bool' | 'pins' | 'pins4' | 'choice'
   options?: { value: string | number; label: string }[] | null
   min: number | null
   max: number | null

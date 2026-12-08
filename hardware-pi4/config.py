@@ -226,6 +226,22 @@ HARDWARE_FIELDS = [
 ]
 
 
+# stepper1_servo2_cam.py: 1 động cơ bước (servo2_stepper1_pins) + servo 1 + servo 2 thay động cơ bước 2.
+# Dùng chung các thông số động cơ bước / servo / hệ thống, chỉ khác phần chân và servo 2.
+SERVO2_HARDWARE_FIELDS = [spec for spec in HARDWARE_FIELDS if spec["key"] != "stepper_pins"] + [
+    field("servo2_stepper1_pins", "Chân GPIO động cơ bước", "pins4", GPIO_MIN, GPIO_MAX, group="Động cơ bước",
+          hint="Số BCM nối IN1–IN4 của ULN2003. Không được trùng nhau hoặc trùng chân servo / servo 2."),
+    field("servo2_pin", "Chân GPIO servo 2", "int", GPIO_MIN, GPIO_MAX, 1, "", "Servo 2 (chuyển khay)",
+          hint="Mặc định GPIO19 (PWM phần cứng kênh 1)."),
+    field("servo2_min_angle", "Góc nhỏ nhất (khay 1)", "float", 0, 180, 1, "°", "Servo 2 (chuyển khay)",
+          hint="Không để 0°: sát chốt chặn servo gồng, rung và lệch góc."),
+    field("servo2_max_angle", "Góc lớn nhất", "float", 0, 180, 1, "°", "Servo 2 (chuyển khay)"),
+    field("servo2_tray2_angle", "Góc khay 2", "float", 0, 180, 1, "°", "Servo 2 (chuyển khay)",
+          hint="Được giới hạn trong khoảng góc nhỏ nhất – lớn nhất."),
+    field("servo2_speed", "Tốc độ servo 2", "float", 1, 720, 1, "°/s", "Servo 2 (chuyển khay)"),
+]
+
+
 def _number(spec, raw):
     """Trả về (giá trị, None) hoặc (None, lý do)."""
     # bool là lớp con của int trong Python: true/false không phải một con số ở đây.
@@ -264,6 +280,21 @@ def _pins(spec, raw):
     return out, None
 
 
+def _pins4(spec, raw):
+    """Đúng 4 chân GPIO khác nhau (IN1–IN4 của 1 động cơ bước)."""
+    if not isinstance(raw, (list, tuple)) or len(raw) != 4:
+        return None, "cần đúng 4 chân (IN1–IN4)"
+    clean = []
+    for pin in raw:
+        value, error = _number({"kind": "int", "min": spec["min"], "max": spec["max"]}, pin)
+        if error:
+            return None, f"mỗi chân {error}"
+        clean.append(value)
+    if len(set(clean)) != 4:
+        return None, "4 chân phải khác nhau"
+    return clean, None
+
+
 def validate(fields, values):
     """Kiểm tra `values` (chỉ các khoá được gửi) theo mô tả `fields`.
 
@@ -297,7 +328,8 @@ def validate(fields, values):
             else:
                 errors[key] = "phải chọn một trong: " + ", ".join(str(v) for v in allowed)
             continue
-        value, error = (_pins if spec["kind"] == "pins" else _number)(spec, raw)
+        check = {"pins": _pins, "pins4": _pins4}.get(spec["kind"], _number)
+        value, error = check(spec, raw)
         if error:
             errors[key] = error
         else:
@@ -305,9 +337,12 @@ def validate(fields, values):
     return clean, errors
 
 
-def validate_hardware(current, values):
-    """Kiểm tra từng khoá rồi kiểm tra các ràng buộc giữa các khoá trên cấu hình SAU KHI gộp."""
-    clean, errors = validate(HARDWARE_FIELDS, values)
+def validate_hardware(current, values, fields=HARDWARE_FIELDS):
+    """Kiểm tra từng khoá rồi kiểm tra các ràng buộc giữa các khoá trên cấu hình SAU KHI gộp.
+
+    fields: HARDWARE_FIELDS (stepper2_servo1_cam.py) hoặc SERVO2_HARDWARE_FIELDS (stepper1_servo2_cam.py).
+    """
+    clean, errors = validate(fields, values)
     if errors:
         return clean, errors
     merged = {**current, **clean}
@@ -315,7 +350,16 @@ def validate_hardware(current, values):
         errors["default_rpm"] = "không được lớn hơn tốc độ tối đa"
     if merged["servo_min_pulse"] >= merged["servo_max_pulse"]:
         errors["servo_min_pulse"] = "phải nhỏ hơn xung ứng với 180°"
-    stepper = [pin for pins in merged["stepper_pins"].values() for pin in pins]
+    if fields is SERVO2_HARDWARE_FIELDS:
+        stepper = list(merged["servo2_stepper1_pins"])
+        if merged["servo2_pin"] in stepper:
+            errors["servo2_pin"] = "trùng với một chân của động cơ bước"
+        if merged["servo2_pin"] == merged["servo_pin"]:
+            errors["servo2_pin"] = "trùng với chân servo"
+        if merged["servo2_min_angle"] >= merged["servo2_max_angle"]:
+            errors["servo2_min_angle"] = "phải nhỏ hơn góc lớn nhất"
+    else:
+        stepper = [pin for pins in merged["stepper_pins"].values() for pin in pins]
     if merged["servo_pin"] in stepper:
         errors["servo_pin"] = "trùng với một chân của động cơ bước"
     return clean, errors
