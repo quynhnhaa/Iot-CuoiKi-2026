@@ -560,6 +560,14 @@ def _run_train_command(
 
         proc = subprocess.Popen(train_cmd, **popen_kwargs)
         job_handle = _create_windows_job_for_process(proc)
+        # In log train ra console ngay khi lenh train ghi (van ghi tep de gui duoi log ve Web).
+        stop_echo = threading.Event()
+        echo_threads = [
+            threading.Thread(target=_echo_log_file, args=(path, stop_echo), daemon=True)
+            for path in (stdout_path, stderr_path)
+        ] if _ECHO_TRAIN_LOG else []
+        for thread in echo_threads:
+            thread.start()
         try:
             while True:
                 if deadline is not None:
@@ -591,9 +599,39 @@ def _run_train_command(
             _wait_after_kill(proc)
             raise
         finally:
+            stop_echo.set()
+            for thread in echo_threads:
+                thread.join(5)
             _close_windows_job(job_handle)
 
     return proc.returncode, _read_log_tail(stdout_path), _read_log_tail(stderr_path)
+
+
+# TRAIN_ECHO_LOG=0 de tat (vd chay nen, khong can xem log).
+_ECHO_TRAIN_LOG = os.environ.get('TRAIN_ECHO_LOG', '1').strip().lower() not in ('0', 'false', 'no')
+
+
+def _echo_log_file(path: Path, stop: threading.Event, poll_seconds: float = 0.2) -> None:
+    """Doc tiep tep log trong luc lenh train chay va in tung dong ra console (giong tail -f)."""
+    pending = b''
+    try:
+        with path.open('rb') as handle:
+            while True:
+                chunk = handle.read()
+                if chunk:
+                    pending += chunk.replace(b'\r', b'\n')
+                    *lines, pending = pending.split(b'\n')
+                    for line in lines:
+                        if line.strip():
+                            print(f'    | {line.decode("utf-8", "replace")}', flush=True)
+                elif stop.is_set():
+                    break
+                else:
+                    time.sleep(poll_seconds)
+        if pending.strip():
+            print(f'    | {pending.decode("utf-8", "replace")}', flush=True)
+    except OSError:
+        return
 
 
 def process_one_job(
@@ -692,6 +730,8 @@ def process_one_job(
                 'EXPORT_DIR': str(export_dir),
                 # Model nhan dien nguoi dung chon tren Web (dinov2_small, convnext_femto, convnext_nano).
                 'RECOGNIZER': recognizer,
+                # Lenh train Python in log ngay (khong gom bo dem) de console worker hien kip thoi.
+                'PYTHONUNBUFFERED': os.environ.get('PYTHONUNBUFFERED', '1'),
             }
             effective_timeout = (
                 float(train_timeout_seconds)
