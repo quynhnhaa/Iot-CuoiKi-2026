@@ -77,6 +77,9 @@ export function ModelReleasesPage() {
   const [loadingMore, setLoadingMore] = useState(false)
   const [devices, setDevices] = useState<DeviceOtaStatus[]>([])
   const [machine, setMachine] = useState<MachineStatus | null>(null)
+  // Vừa xuất bản / bấm "Cập nhật lại máy": hỏi Pi dày trong một lúc để thấy kết quả ngay
+  // (Pi có thể xong trong 1-2 s, trước khi kịp thấy cờ "đang cập nhật").
+  const [watchUntil, setWatchUntil] = useState(0)
   const [file, setFile] = useState<File | null>(null)
   const [changelog, setChangelog] = useState('')
   const [showManualUpload, setShowManualUpload] = useState(false)
@@ -191,11 +194,16 @@ export function ModelReleasesPage() {
   useEffect(() => { void loadMachine() }, [isAdmin])
   const machineUpdating = Boolean(machine?.online && machine.model?.updating)
   useEffect(() => {
-    // Pi đang cập nhật: hỏi nhanh để thấy kết quả ngay; bình thường hỏi thưa.
+    // Pi đang cập nhật hoặc vừa nhờ Pi cập nhật: hỏi nhanh để thấy kết quả ngay; bình thường hỏi thưa.
+    const watching = watchUntil > Date.now()
     const timer = window.setInterval(() => { if (!document.hidden) void loadMachine() },
-      machineUpdating ? 3_000 : 15_000)
-    return () => window.clearInterval(timer)
-  }, [isAdmin, machineUpdating])
+      machineUpdating || watching ? 2_000 : 15_000)
+    const stopWatching = watching ? window.setTimeout(() => setWatchUntil(0), watchUntil - Date.now()) : undefined
+    return () => {
+      window.clearInterval(timer)
+      window.clearTimeout(stopWatching)
+    }
+  }, [isAdmin, machineUpdating, watchUntil])
 
   // Máy Pi đang tải/kiểm tra thì hỏi lại định kỳ để thấy "Đã áp dụng".
   const hasActiveDevice = devices.some((dev) => dev.state === 'downloading' || dev.state === 'verifying')
@@ -248,6 +256,8 @@ export function ModelReleasesPage() {
   }
 
   function showPiUpdate(prefix: string, result: PiUpdateResult | null | undefined) {
+    setWatchUntil(Date.now() + 120_000)
+    void loadMachine()
     const lead = prefix ? `${prefix} ` : ''
     const state = result?.state
     if (state === 'started') {
