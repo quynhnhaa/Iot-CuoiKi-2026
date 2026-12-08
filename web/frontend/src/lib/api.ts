@@ -267,8 +267,10 @@ export type MachineStatus = {
 export type MachineModel = {
   /** Bản OTA đang nằm trên đĩa (thư mục current); null = dùng bundle chép tay. */
   version: string | null
-  /** Bản đang nạp trong bộ nhớ; null = chưa nạp (nạp khi bật predict / chạy mẻ). */
+  /** Phiên bản đang nạp trong bộ nhớ; null = chưa nạp hoặc đang dùng bundle chép tay (xem `loaded`). */
   loaded_version?: string | null
+  /** Đã nạp model vào bộ nhớ chưa (nạp khi bật predict / chạy mẻ). */
+  loaded?: boolean
   updating: boolean
   /** Kết quả lần cập nhật gần nhất (null = chưa cập nhật lần nào từ khi chương trình chạy). */
   last_ok: boolean | null

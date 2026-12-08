@@ -89,9 +89,9 @@ Web gọi ngay sau khi admin xuất bản (hoặc quay lại) một bản model,
 | `409` | Máy đang chạy mẻ (`reason: "batch"`), hoặc đang cập nhật (`reason: "updating"`) | `{"ok": false, "error": "Máy đang chạy mẻ 18", "reason": "batch", "status": {...}}` |
 
 Pi chạy `sudo -n systemctl start pill-ota.service` (tải gói đang phát hành, kiểm SHA-256, self-test, đổi `/opt/pill-counter/models/current`), rồi nạp lại model. Trong lúc cập nhật, `/api/start` trả `409`. Kết quả xem ở trường `model` của `/api/status`:
-`{"version": "2.1.0", "loaded_version": "2.1.0", "updating": false, "last_ok": true, "last_msg": "Đã chuyển sang model v2.1.0 và nạp lại", "last_at": "10:02:11 08/12"}`.
+`{"version": "2.1.0", "loaded_version": "2.1.0", "loaded": true, "updating": false, "last_ok": true, "last_msg": "Đã chuyển sang model v2.1.0 và nạp lại", "last_at": "10:02:11 08/12"}`.
 
-`version` là bản `current` trên đĩa, `loaded_version` là bản chương trình đang nạp thật (`null`: chưa nạp hoặc đang dùng bundle chép tay). Hai giá trị khác nhau chỉ trong lúc chờ lần predict tới nạp bản mới. Lần cập nhật bị hoãn vì có tệp khoá mẻ (mẻ khác, khoá cũ còn sót) có `last_ok: false` và `last_msg` bắt đầu bằng "Hoãn cập nhật". Nếu OTA quá thời gian chờ (`PILL_OTA_TIMEOUT_SECONDS`, mặc định 900), `updating` vẫn là `true` tới khi `pill-ota.service` dừng hẳn. OTA chậm nhưng đã đổi bản xong thì vẫn báo `last_ok: true`. Bản OTA không nạp được thì chương trình dùng bundle chép tay trong `hf-pill` (`loaded_version: null`) và không thử lại bản đó cho tới khi có bản mới.
+`version` là bản `current` trên đĩa, `loaded_version` là bản chương trình đang nạp thật (`null`: chưa nạp hoặc đang dùng bundle chép tay), `loaded` cho biết đã nạp model vào bộ nhớ chưa (phân biệt hai trường hợp đó). Hai giá trị khác nhau chỉ trong lúc chờ lần predict tới nạp bản mới. Lần cập nhật bị hoãn vì có tệp khoá mẻ (mẻ khác, khoá cũ còn sót) có `last_ok: false` và `last_msg` bắt đầu bằng "Hoãn cập nhật". Nếu OTA quá thời gian chờ (`PILL_OTA_TIMEOUT_SECONDS`, mặc định 900), `updating` vẫn là `true` tới khi `pill-ota.service` dừng hẳn. OTA chậm nhưng đã đổi bản xong thì vẫn báo `last_ok: true`. Bản OTA không nạp được thì chương trình dùng bundle chép tay trong `hf-pill` (`loaded_version: null`) và không thử lại bản đó cho tới khi có bản mới.
 
 ## GET /api/status — trạng thái máy
 

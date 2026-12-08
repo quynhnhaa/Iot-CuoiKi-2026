@@ -185,7 +185,9 @@ export function ModelReleasesPage() {
       lastModelResult.current = key
       if (previous === undefined || key === null || key === previous) return
       const title = 'Máy đếm báo kết quả cập nhật model'
-      if (model?.last_ok) toast.success(model.last_msg, { title })
+      // Đổi bản thành công: server đã có thông báo "Raspberry Pi đã nhận model mới", không báo trùng.
+      if (model?.last_ok && model.last_msg.startsWith('Đã chuyển')) return
+      if (model?.last_ok) toast.info(model.last_msg, { title })
       else toast.error(model?.last_msg || 'Cập nhật model không thành công', { title })
     } catch {
       setMachine(null)
@@ -713,8 +715,11 @@ function MachineModelPanel({ machine }: { machine: MachineStatus | null }) {
     : model.last_ok === null ? { status: 'neutral', label: 'Chưa cập nhật lần nào' }
     : model.last_ok ? { status: 'good', label: 'Thành công' } : { status: 'critical', label: 'Lỗi' }
   const onDisk = model.version ? `v${model.version}` : 'bundle chép tay'
-  const loaded = model.loaded_version === undefined ? null
-    : model.loaded_version ? `v${model.loaded_version}` : 'chưa nạp (nạp khi chạy mẻ / bật predict)'
+  // Pi cũ không gửi `loaded`: chỉ biết chắc khi có số phiên bản.
+  const loaded = model.loaded === undefined
+    ? (model.loaded_version ? `v${model.loaded_version}` : null)
+    : !model.loaded ? 'chưa nạp (nạp khi chạy mẻ / bật predict)'
+    : model.loaded_version ? `v${model.loaded_version}` : 'bundle chép tay'
   return <div className="machine-model">
     <div className="machine-model-head"><strong>Máy đếm báo trực tiếp</strong><Badge status={result.status}>{result.label}</Badge></div>
     <dl className="meta-grid">

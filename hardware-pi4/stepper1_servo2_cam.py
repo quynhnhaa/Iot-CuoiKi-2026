@@ -2232,7 +2232,8 @@ def _api_status():
                          "image": r.get("image"), "image_msg": r.get("image_msg", "")}
                         for r in a["results"]],
             "server": web.state(),
-            "model": {**model_updater.state(), "loaded_version": pill.model_version}}
+            "model": {**model_updater.state(), "loaded_version": pill.model_version,
+                      "loaded": pill.predictor is not None}}
 
 
 @app.route("/api/start", methods=["POST"])
