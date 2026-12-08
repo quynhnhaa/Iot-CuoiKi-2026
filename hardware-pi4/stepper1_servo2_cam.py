@@ -1093,6 +1093,7 @@ class PillAnalyzer:
                 raise RuntimeError("model đã đóng")
             self._ensure_current_locked()
             res = self.predictor.predict(img, count_only=count_only)
+        res["image_size"] = list(img.size)    # (rộng, cao) ảnh gốc: để quy khung từng viên về tỉ lệ 0-1 cho web
         ok, jpg = cv2.imencode(".jpg", self.infer.annotate(img, res), [cv2.IMWRITE_JPEG_QUALITY, 80])
         defects = sum(1 for o in res["objects"] if o.get("defect", {}).get("status") == "DEFECTIVE")
         self.summary = {"count": res["count"], "classes": res.get("class_counts") or {},
@@ -1318,6 +1319,36 @@ def tray_counts(res):
     return [{"label": k, "count": v} for k, v in sorted(counts.items(), key=lambda kv: -kv[1])]
 
 
+def tray_objects(res):
+    """Kết quả predict -> danh sách từng viên gửi web (mục "Từng viên").
+
+    bbox = [x, y, rộng, cao] theo tỉ lệ 0-1 của ảnh, để web cắt viên từ ảnh chốt khay (ảnh đã thu nhỏ).
+    Thiếu kích thước ảnh thì không gửi khung (bbox=None), web vẫn hiện nhãn.
+    """
+    size = res.get("image_size") or (None, None)
+    iw, ih = size[0], size[1]
+    out = []
+    for o in res.get("objects") or []:
+        bbox = None
+        b = o.get("bbox")
+        if iw and ih and b and len(b) == 4:
+            x, y, w, h = (float(v) for v in b)
+            x0, y0 = min(max(x / iw, 0.0), 1.0), min(max(y / ih, 0.0), 1.0)
+            bbox = [round(x0, 5), round(y0, 5),
+                    round(min(max(w / iw, 0.0), 1.0 - x0), 5), round(min(max(h / ih, 0.0), 1.0 - y0), 5)]
+        rec = o.get("recognition") or {}
+        dfx = o.get("defect") or {}
+        conf = rec.get("confidence")
+        p_def = dfx.get("p_defect")
+        out.append({"id": int(o.get("object_id") or len(out) + 1),
+                    "label": rec.get("label"),
+                    "confidence": None if conf is None else min(max(float(conf), 0.0), 1.0),
+                    "defect": dfx.get("status"),
+                    "p_defect": None if p_def is None else min(max(float(p_def), 0.0), 1.0),
+                    "bbox": bbox})
+    return out
+
+
 def send_result(tray, res, jpg=None, batch_id=None):
     """Lưu bản dự phòng kết quả 1 khay vào results/ (JSON + ảnh). Trả về tên file (không đuôi).
 
@@ -1450,11 +1481,13 @@ class WebClient:
     def _detail(data):
         return data.get("detail") if isinstance(data, dict) else data
 
-    def put_tray(self, batch_id, tray, counts, image_path=None):
-        """Gửi kết quả 1 khay. Trả về (ok, thông báo)."""
+    def put_tray(self, batch_id, tray, counts, image_path=None, objects=None):
+        """Gửi kết quả 1 khay (kèm danh sách từng viên nếu có). Trả về (ok, thông báo)."""
         if not self.configured():
             return False, "chưa cấu hình WEB_SERVER_URL / WEB_API_KEY trong .env"
         body = {"counts": counts}
+        if objects is not None:
+            body["objects"] = objects
         if image_path:
             body["image_path"] = image_path
         path = f"/api/batches/{int(batch_id)}/tray-results/{int(tray)}"
@@ -1778,15 +1811,16 @@ class AutoCycle:
                         image="skip", image_msg="")
         else:
             item["web_msg"] = f"đang gửi lên mẻ {batch_id}..."
-            t = threading.Thread(target=self._upload, args=(item, batch_id, tray, counts, jpg), daemon=True)
+            t = threading.Thread(target=self._upload, args=(item, batch_id, tray, counts, jpg, tray_objects(res)),
+                                 daemon=True)
             self._uploads.append(t)
             t.start()
             return
         _note_web_status(name, item["web_msg"])
 
-    def _upload(self, item, batch_id, tray, counts, jpg):
-        """Gửi khay vừa chốt: số lượng trước, ảnh ngay sau (khay nào xong gửi khay đó)."""
-        ok, msg = self.web.put_tray(batch_id, tray, counts)
+    def _upload(self, item, batch_id, tray, counts, jpg, objects=None):
+        """Gửi khay vừa chốt: số lượng (+ từng viên) trước, ảnh ngay sau (khay nào xong gửi khay đó)."""
+        ok, msg = self.web.put_tray(batch_id, tray, counts, objects=objects)
         item.update(web="ok" if ok else "error", web_msg=msg)
         print(f"[Web] Mẻ {batch_id} khay {tray}: {msg}")
         if not ok:
