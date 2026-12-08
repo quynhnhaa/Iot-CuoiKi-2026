@@ -107,6 +107,11 @@ Body mẫu:
 
 - `counts`: bắt buộc, là mảng gồm `{ "label": string, "count": integer > 0 }`. Mảng rỗng `[]` nghĩa là máy đã đếm và khay không có viên nào.
 - `image_path`: tùy chọn; web dùng ảnh này ở phần ảnh theo khay.
+- `objects`: tùy chọn, **danh sách từng viên** cho mục "Từng viên" và khung vẽ trên ảnh khay:
+  `{ "id": int >= 1, "label": string|null, "confidence": 0-1|null, "defect": string|null, "p_defect": 0-1|null,
+  "bbox": [x, y, rộng, cao]|null }`, `bbox` theo tỉ lệ 0-1 của ảnh chốt khay. Tối đa 500 viên.
+  Viên có `bbox` sai thì web bỏ `bbox`, viên sai hẳn thì bỏ viên đó; **không** từ chối cả khay (số lượng vẫn lưu).
+  Không gửi `objects` thì khay không có danh sách từng viên (gửi lại cũng thay luôn danh sách cũ).
 
 Ví dụ PowerShell:
 

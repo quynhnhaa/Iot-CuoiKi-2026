@@ -2324,3 +2324,8 @@ tfoot td {
   left: 0;
   border-radius: 0 0 3px 0;
 }
+
+/* Ảnh khay chưa tải xong / tải lỗi: chưa vẽ khung (ô chờ không cùng tỉ lệ với ảnh). */
+.tray-image-frame .tray-image-empty ~ .pill-box {
+  display: none;
+}
