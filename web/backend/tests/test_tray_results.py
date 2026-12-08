@@ -217,3 +217,31 @@ def test_missing_image_is_404(client, roles, image_dir):
     client.put(f'/api/batches/{batch["id"]}/tray-results/1', json={'counts': []}, headers=roles['operator'])
     response = client.get(f'/api/batches/{batch["id"]}/tray-results/1/image', headers=roles['operator'])
     assert response.status_code == 404
+
+
+def test_tray_result_stores_each_pill_with_its_box(client, roles):
+    batch = running_batch(client, roles)
+    url = f'/api/batches/{batch["id"]}/tray-results/1'
+    pill = {'id': 1, 'label': 'drug_a', 'confidence': 0.98, 'defect': 'NORMAL', 'p_defect': 0.01,
+            'bbox': [0.1, 0.2, 0.3, 0.25]}
+    response = client.put(
+        url, json={'counts': [{'label': 'drug_a', 'count': 1}], 'objects': [pill]}, headers=roles['operator']
+    )
+    assert response.status_code == 200
+    assert response.json()['objects'] == [pill]
+
+    # May cu khong gui tung vien: snapshot moi khong con tung vien cu.
+    client.put(url, json={'counts': [{'label': 'drug_a', 'count': 2}]}, headers=roles['operator'])
+    body = client.get(f'/api/batches/{batch["id"]}/tray-results', headers=roles['operator']).json()
+    assert body[0]['objects'] is None
+
+
+@pytest.mark.parametrize('bbox', [[0.8, 0.1, 0.3, 0.2], [-0.1, 0.1, 0.2, 0.2], [0.1, 0.1, 0, 0.2], [0.1, 0.2, 0.3]])
+def test_tray_result_rejects_boxes_outside_the_image(client, roles, bbox):
+    batch = running_batch(client, roles)
+    response = client.put(
+        f'/api/batches/{batch["id"]}/tray-results/1',
+        json={'counts': [], 'objects': [{'id': 1, 'bbox': bbox}]},
+        headers=roles['operator'],
+    )
+    assert response.status_code == 422

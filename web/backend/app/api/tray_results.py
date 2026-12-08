@@ -22,6 +22,7 @@ def serialize(result: TrayResult) -> dict:
         'tray_number': result.tray_number,
         'counts': json.loads(result.counts_json),
         'image_path': result.image_path,
+        'objects': json.loads(result.objects_json) if result.objects_json else None,
         'created_at': result.created_at,
         'updated_at': result.updated_at,
     }
@@ -64,16 +65,23 @@ def replace_tray_result(
         )
     )
     counts_json = json.dumps([item.model_dump() for item in payload.counts], ensure_ascii=False)
+    # Tung vien thuoc cung snapshot voi so luong: gui lai thi thay luon (khong gui = khong co).
+    objects_json = (
+        None if payload.objects is None
+        else json.dumps([item.model_dump() for item in payload.objects], ensure_ascii=False)
+    )
     if result is None:
         result = TrayResult(
             batch_id=batch_id,
             tray_number=tray_number,
             counts_json=counts_json,
             image_path=payload.image_path,
+            objects_json=objects_json,
         )
         session.add(result)
     else:
         result.counts_json = counts_json
+        result.objects_json = objects_json
         # Gui lai so luong khong kem anh thi giu anh da co (may gui so luong truoc, anh sau).
         if payload.image_path is not None:
             result.image_path = payload.image_path

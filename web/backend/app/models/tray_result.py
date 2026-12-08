@@ -23,6 +23,8 @@ class TrayResult(Base):
     tray_number: Mapped[int] = mapped_column(Integer)
     counts_json: Mapped[str] = mapped_column(Text)
     image_path: Mapped[str | None] = mapped_column(String(512), default=None)
+    # Mang tung vien may gui kem (nhan, do tin cay, loi, bbox ti le 0-1); NULL = may khong gui.
+    objects_json: Mapped[str | None] = mapped_column(Text, default=None)
     created_at: Mapped[datetime] = mapped_column(default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(default=utcnow, onupdate=utcnow)
 
