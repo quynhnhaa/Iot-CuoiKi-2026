@@ -487,7 +487,6 @@ function JobLog({ job, onOpen }: { job: TrainingJob; onOpen: () => void }) {
           {job.status === 'done' && <span>Train xong{duration ? ` sau ${duration}` : ''}</span>}
           {job.status === 'running' && <span>Đang train…</span>}
           {job.status === 'pending' && <span>Đang chờ máy GPU</span>}
-          {lines.length > 0 && <span>{lines.length} dòng nhật ký</span>}
         </div>
       )}
       {lines.length > 0 && (

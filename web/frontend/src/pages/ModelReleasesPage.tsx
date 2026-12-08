@@ -277,7 +277,6 @@ export function ModelReleasesPage() {
                 <tr>
                   <th>Phiên bản</th>
                   <th>Trạng thái</th>
-                  <th>Cổng chất lượng</th>
                   <th>Đánh giá Recognition &amp; Chênh lệch</th>
                   <th>Dung lượng / SHA-256</th>
                   <th>Tạo lúc / Xuất bản</th>
@@ -303,13 +302,11 @@ export function ModelReleasesPage() {
                     >
                       <td className="cell-strong">v{rel.version}</td>
                       <td>
-                        <Badge status={look.status}>{look.label}</Badge>
-                      </td>
-                      <td>
-                        <Badge status={gateLook.status}>{gateLook.label}</Badge>
-                        {gate.is_rollback && gate.publishable && (
-                          <div className="hint gate-subnote">Cho phép rollback</div>
-                        )}
+                        <div className="release-status">
+                          <Badge status={look.status}>{look.label}</Badge>
+                          <Badge status={gateLook.status}>{gateLook.label}</Badge>
+                          {gate.is_rollback && gate.publishable && <div className="hint">Cho phép rollback</div>}
+                        </div>
                       </td>
                       <td>
                         {hasMetrics ? (
@@ -381,14 +378,14 @@ export function ModelReleasesPage() {
                             </div>
                           )}
                           {extraWarnings.length > 0 && (
-                            <div className="gate-callout is-warning">
-                              <div className="gate-callout-title">Lưu ý ({extraWarnings.length})</div>
+                            <details className="gate-more">
+                              <summary>Lưu ý ({extraWarnings.length})</summary>
                               <ul>
                                 {extraWarnings.map((item) => (
                                   <li key={item}>{item}</li>
                                 ))}
                               </ul>
-                            </div>
+                            </details>
                           )}
                         </div>
                       </td>
