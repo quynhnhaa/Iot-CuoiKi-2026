@@ -2258,6 +2258,14 @@ tfoot td {
   position: relative;
 }
 
+/* Ảnh khay hiện ĐỦ, đúng tỉ lệ thật (không cắt 4:3): khung từng viên tính theo cả ảnh, và viên ở mép
+   khay không bị che mất. */
+.tray-image .tray-image-frame img {
+  height: auto;
+  aspect-ratio: auto;
+  object-fit: fill;
+}
+
 .pill-box {
   --pill-box: #1f9d55;
   position: absolute;
