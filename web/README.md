@@ -215,8 +215,14 @@ cd web/backend && .venv/bin/python migrations/007_add_training_job_recognizer.py
 
 ## Thống kê theo ngày, tuần, tháng
 
-Trang **Thống kê** gộp số viên đã qua máy theo kỳ, và cho tải cùng bảng đó về
-dạng CSV. Ba quyết định đáng nhớ:
+Trang **Thống kê** gộp số viên máy đếm được theo kỳ, và cho tải cùng bảng đó về
+dạng CSV. Số viên lấy từ **kết quả khay** (`tray_results`) mà máy Pi 2 khay gửi: khi nhận
+kết quả, backend đối chiếu nhãn với mẫu của mẻ (`app/services/tray_verdict.py`) và **lưu**
+ba cột `correct` / `wrong` / `broken` (cùng `verdict` của từng viên). Trang mẻ, thống kê và
+CSV chỉ đọc lại các cột này, không nơi nào tự tính. Lưu được vì kết luận không đổi: mẻ không
+đổi được mẫu, mẫu không sửa được. Mỗi mẻ tính vào kỳ của ngày tạo mẻ; mẻ đã huỷ không tính.
+DB cũ chưa có các cột này thì backend tự thêm và tính bù lúc khởi động (`app/schema_upgrade.py`).
+Ba quyết định đáng nhớ:
 
 **Mốc thời gian tính theo giờ Việt Nam, không phải UTC.** CSDL lưu mốc UTC; một
 mẻ chạy lúc 06:00 ngày 28 giờ Việt Nam được ghi là 23:00 ngày 27 giờ UTC. Gộp
@@ -231,10 +237,7 @@ ngày 15 khiến người đọc tưởng ngày 13, 14 mất dữ liệu, trong 
 không chạy. Những dòng đó được làm mờ, không bị bỏ đi.
 
 **File CSV mở đầu bằng BOM.** Excel trên Windows không tự đoán ra UTF-8; thiếu
-BOM thì "Sứt, vỡ" mở ra thành `Sá»©t, vá»¡`. Trình đọc khác bỏ qua byte này.
-
-Việc đếm từng nhãn không viết lại ở đây: mỗi nhóm sự kiện được đưa cho
-`counters.summarize`, đúng hàm mà trang chi tiết mẻ và ThingsBoard đang dùng.
+BOM thì "Viên bể" mở ra thành chữ lỗi. Trình đọc khác bỏ qua byte này.
 
 Gộp bằng Python chứ không bằng SQL. Số sự kiện của một đồ án có quy mô nghìn, và
 một câu `GROUP BY` có dịch múi giờ sẽ khác nhau giữa SQLite và Postgres. Nếu sau
@@ -375,7 +378,7 @@ Các kiểm thử bám vào những ràng buộc dễ bị phá khi sửa về s
 - **Phân quyền** (`test_authorization.py`): mọi endpoint từ chối gọi vô danh, viewer không ghi được, operator không quản trị tài khoản, admin không ghi kết quả soi viên, tài khoản máy chỉ ghi được kết quả, key cũ hết hiệu lực sau khi phát key mới, admin không tự khoá mình ra ngoài.
 - **ThingsBoard** (`test_thingsboard.py`): tắt mặc định thì không gửi gì, telemetry tách tên `confirmed_*`/`observed_*`, ThingsBoard sập không làm hỏng mẻ đang chạy, thiếu bí mật thì kênh lệnh đóng chứ không mở, lệnh từ dashboard theo đúng bảng chuyển trạng thái của web.
 - **Luồng mẻ đếm** (`test_batch_flow.py`): danh tính chưa xác minh ra `WRONG_DRUG`, bộ đếm chỉ tăng sau xác nhận rơi, không xác nhận rơi khi chưa được phép thả, không ghi sự kiện khi mẻ không `running`, không nhảy trạng thái tuỳ ý, viên loại có rơi nhưng không tính vào tiến độ.
-- **Thống kê** (`test_stats.py`): sự kiện lúc 23:30 UTC thuộc về ngày hôm sau theo giờ Việt Nam, kỳ rỗng vẫn có mặt, tuần bắt đầu thứ Hai, dòng tổng bằng tổng các dòng, khoảng ngược hoặc quá rộng bị từ chối, file CSV có BOM và không có cột “đã xác nhận” cho ba đường không bao giờ được thả.
+- **Thống kê** (`test_stats.py`): mẻ tạo lúc 23:30 UTC thuộc về ngày hôm sau theo giờ Việt Nam, kỳ rỗng vẫn có mặt, tuần bắt đầu thứ Hai, chia đúng thuốc / sai thuốc / viên bể theo mẫu của mẻ, mẻ huỷ không tính, dòng tổng bằng tổng các dòng, khoảng ngược hoặc quá rộng bị từ chối, file CSV có BOM và cùng cột với màn hình.
 - **Lỗi kiểm tra trường** (`test_validation.py`): `detail` luôn là chuỗi chứ không phải mảng, tên trường hiện bằng nhãn người đọc hiểu, JSON hỏng không bịa ra tên trường.
 
 ## API
