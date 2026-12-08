@@ -2107,3 +2107,13 @@ tfoot td {
 .release-status .badge {
   white-space: normal;
 }
+
+/* Lịch sử train: cột Model không bị bóp thành nhiều dòng */
+.release-table td.job-model {
+  min-width: 16ch;
+}
+
+/* Tiêu đề ngắn ("Phiên bản", "Tạo lúc") giữ trên một dòng; chỉ tiêu đề dài mới xuống dòng */
+.release-table thead th:not(:first-child):not(:last-child) {
+  min-width: 10ch;
+}

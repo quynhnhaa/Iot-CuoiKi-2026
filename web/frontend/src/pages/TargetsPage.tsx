@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
+import { Icon } from '../components/Icon'
 
 import { Alert, Badge, Card, EmptyState, Field, PageHeader, type Status } from '../components/ui'
 import {
@@ -373,7 +374,7 @@ export function TargetsPage() {
             </EmptyState>
           ) : (
             <div className="table-wrap">
-              <table>
+              <table className="release-table">
                 <thead>
                   <tr>
                     <th>#</th>
@@ -394,7 +395,7 @@ export function TargetsPage() {
                       <tr key={job.id}>
                         <td className="nums">#{job.id}</td>
                         <td className="cell-strong">v{job.target_version}</td>
-                        <td>{trainingRecognizerLabel(job.recognizer)}</td>
+                        <td className="job-model">{trainingRecognizerLabel(job.recognizer)}</td>
                         <td>
                           <Badge status={isStaleRunning(job) ? 'serious' : look.status}>
                             {isStaleRunning(job) ? 'Mất tín hiệu GPU' : look.label}
@@ -403,26 +404,35 @@ export function TargetsPage() {
                         <td className="nums">
                           <JobResult job={job} />
                         </td>
-                        <td className="cell-reason">
+                        <td className="release-notes">
                           <JobLog job={job} onOpen={() => void openJobLog(job)} />
                         </td>
                         <td className="nums">{formatUtcTime(job.created_at)}</td>
                         <td className="nums">{formatUtcTime(job.finished_at)}</td>
-                        <td>
-                          <div className="row-actions">
+                        <td className="release-actions">
+                          <div className="icon-actions">
                             {job.status === 'done' && job.release_id && (
-                              <Link className="btn secondary sm" to={`/model-releases?release=${job.release_id}`}>
-                                Xem &amp; Xuất bản
-                              </Link>
+                              <span className="tooltip tip-end" data-tooltip="Xem & xuất bản bản này">
+                                <Link
+                                  className="btn icon-only"
+                                  to={`/model-releases?release=${job.release_id}`}
+                                  aria-label="Xem và xuất bản"
+                                >
+                                  <Icon name="upload" />
+                                </Link>
+                              </span>
                             )}
                             {(job.status === 'pending' || job.status === 'running') && (
-                              <button
-                                className="btn danger sm"
-                                disabled={busy}
-                                onClick={() => void cancelTrainJob(job)}
-                              >
-                                Hủy
-                              </button>
+                              <span className="tooltip tip-end" data-tooltip="Huỷ yêu cầu train">
+                                <button
+                                  className="btn danger icon-only"
+                                  disabled={busy}
+                                  aria-label="Huỷ yêu cầu train"
+                                  onClick={() => void cancelTrainJob(job)}
+                                >
+                                  <Icon name="close" />
+                                </button>
+                              </span>
                             )}
                           </div>
                         </td>
