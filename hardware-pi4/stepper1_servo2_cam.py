@@ -1032,7 +1032,9 @@ class PillAnalyzer:
 
     def _loop(self):
         try:
-            self._load()
+            # Nạp trong model_lock: chu trình tự động (stop_and_wait chỉ đợi 30 s) hay OTA nạp lại cùng lúc
+            # thì đợi lần nạp này xong, không nạp 2 model song song (tốn gấp đôi RAM, 1 model không được giải phóng).
+            self.ensure_loaded()
         except Exception as e:
             self.error = f"Không nạp được model: {e}"
             self.on = False

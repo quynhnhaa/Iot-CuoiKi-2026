@@ -343,3 +343,69 @@ def test_start_resets_running_when_cfg_save_fails_stepper1():
 
 def test_start_resets_running_when_cfg_save_fails_stepper2():
     _check_start_resets_running_when_cfg_save_fails("stepper2_servo1_cam.py")
+
+
+def _pill_analyzer_class(filename, tmp_path, predictor_cls):
+    """Dựng lại PillAnalyzer (chỉ phần nạp model) từ file chương trình với module infer giả."""
+    import ast
+    import textwrap
+    import threading
+    import types
+    src = (Path(__file__).resolve().parent.parent / filename).read_text(encoding="utf-8")
+    cls = next(n for n in ast.parse(src).body if isinstance(n, ast.ClassDef) and n.name == "PillAnalyzer")
+    names = ("_load", "_new_predictor", "ensure_loaded", "_ensure_current_locked", "_drop_locked")
+    body = "\n".join(textwrap.indent(textwrap.dedent(ast.get_source_segment(src, f)), "    ")
+                     for f in cls.body if isinstance(f, ast.FunctionDef) and f.name in names)
+    loop = next(f for f in cls.body if isinstance(f, ast.FunctionDef) and f.name == "_loop")
+    first = loop.body[0]                                   # try: nạp model ... except: báo lỗi
+    body += "\n    def loop_load(self):\n" + textwrap.indent(textwrap.dedent(ast.get_source_segment(src, first, padded=True)), "        ")
+    pill_dir = tmp_path / "hf-pill"
+    (pill_dir / "bundle").mkdir(parents=True)
+    (pill_dir / "runtime-config.json").write_text("{}")
+    fake = types.SimpleNamespace(use_ncnn=lambda: None, MotionGate=object,
+                                 load_runtime_config=lambda p: {}, Predictor=predictor_cls)
+    for name in ("infer", "infer_ncnn", "camera"):
+        sys.modules[name] = fake
+    models = str(tmp_path / "models")
+    mu = types.SimpleNamespace(
+        fallback_paths=model_update.fallback_paths,
+        model_paths=lambda pd: model_update.model_paths(pd, models),
+        loaded_is_stale=lambda a, b, ignore=None: model_update.loaded_is_stale(a, b, models, ignore=ignore))
+    scope = {"model_update": mu, "PILL_DIR": str(pill_dir), "PILL_THREADS": 2, "sys": sys, "os": os}
+    exec("class PillAnalyzer:\n" + body, scope)
+    obj = scope["PillAnalyzer"]()
+    obj.predictor = obj.model_dir = obj.model_version = obj.bad_model_dir = obj.error = None
+    obj.on = True
+    obj._closed = False
+    obj.loading = False
+    obj.model_lock = threading.Lock()
+    return obj
+
+
+def _check_manual_loop_and_batch_never_load_two_models(filename, tmp_path):
+    import threading
+    created = []
+
+    class SlowPredictor:
+        def __init__(self, bundle_dir, **cfg):
+            created.append(bundle_dir)
+            time.sleep(0.3)                                # nạp model chậm trên Pi
+
+        def close(self):
+            pass
+
+    pill = _pill_analyzer_class(filename, tmp_path, SlowPredictor)
+    manual = threading.Thread(target=pill.loop_load)       # luồng predict tay vừa bật
+    manual.start()
+    time.sleep(0.05)
+    pill.ensure_loaded()                                   # chu trình tự động bắt đầu giữa lúc đang nạp
+    manual.join(5)
+    assert len(created) == 1 and pill.error is None
+
+
+def test_manual_loop_and_batch_never_load_two_models_stepper1(tmp_path):
+    _check_manual_loop_and_batch_never_load_two_models("stepper1_servo2_cam.py", tmp_path)
+
+
+def test_manual_loop_and_batch_never_load_two_models_stepper2(tmp_path):
+    _check_manual_loop_and_batch_never_load_two_models("stepper2_servo1_cam.py", tmp_path)
