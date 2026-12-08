@@ -7,6 +7,7 @@ import {
   api,
   type DeviceOtaState,
   type DeviceOtaStatus,
+  type MachineStatus,
   type ModelRelease,
   type PiUpdateResult,
   type QualityGateMetrics,
@@ -75,6 +76,7 @@ export function ModelReleasesPage() {
   const [hasMore, setHasMore] = useState(false)
   const [loadingMore, setLoadingMore] = useState(false)
   const [devices, setDevices] = useState<DeviceOtaStatus[]>([])
+  const [machine, setMachine] = useState<MachineStatus | null>(null)
   const [file, setFile] = useState<File | null>(null)
   const [changelog, setChangelog] = useState('')
   const [showManualUpload, setShowManualUpload] = useState(false)
@@ -164,6 +166,36 @@ export function ModelReleasesPage() {
     if (previous === undefined || previous === newestNotificationId) return
     void refreshQuiet()
   }, [newestNotificationId])
+
+  // Trạng thái model Pi tự báo (/api/status qua /api/machine): thấy cả kết quả mà ota_updater không
+  // báo về server (không có bản mới, hoãn vì đang chạy mẻ, nạp lại lỗi). Có kết quả mới thì hiện toast.
+  const lastModelResult = useRef<string | null | undefined>(undefined)
+  async function loadMachine() {
+    if (!isAdmin) return
+    try {
+      const next = await api.getMachine()
+      setMachine(next)
+      if (!next.online) return              // mất kết nối: giữ mốc cũ, nối lại không báo lại kết quả cũ
+      const model = next.model
+      const key = model?.last_at ? `${model.last_at}|${model.last_msg}` : null
+      const previous = lastModelResult.current
+      lastModelResult.current = key
+      if (previous === undefined || key === null || key === previous) return
+      const title = 'Máy đếm báo kết quả cập nhật model'
+      if (model?.last_ok) toast.success(model.last_msg, { title })
+      else toast.error(model?.last_msg || 'Cập nhật model không thành công', { title })
+    } catch {
+      setMachine(null)
+    }
+  }
+  useEffect(() => { void loadMachine() }, [isAdmin])
+  const machineUpdating = Boolean(machine?.online && machine.model?.updating)
+  useEffect(() => {
+    // Pi đang cập nhật: hỏi nhanh để thấy kết quả ngay; bình thường hỏi thưa.
+    const timer = window.setInterval(() => { if (!document.hidden) void loadMachine() },
+      machineUpdating ? 3_000 : 15_000)
+    return () => window.clearInterval(timer)
+  }, [isAdmin, machineUpdating])
 
   // Máy Pi đang tải/kiểm tra thì hỏi lại định kỳ để thấy "Đã áp dụng".
   const hasActiveDevice = devices.some((dev) => dev.state === 'downloading' || dev.state === 'verifying')
@@ -559,6 +591,7 @@ export function ModelReleasesPage() {
             </table>
           </div>
         )}
+        <MachineModelPanel machine={machine} />
       </section>
 
       <Card
@@ -651,4 +684,33 @@ function MetricDetails({ metrics, defaultOpen }: { metrics: QualityGateMetrics; 
       </table>
     </details>
   )
+}
+
+
+/** Model trên máy đếm theo lời Pi tự báo (khác bảng trên: bảng là báo cáo của ota_updater gửi server). */
+function MachineModelPanel({ machine }: { machine: MachineStatus | null }) {
+  if (!machine || !machine.enabled) return null
+  if (!machine.online) {
+    return <div className="machine-model">
+      <div className="machine-model-head"><strong>Máy đếm báo trực tiếp</strong><Badge status="neutral">Không kết nối</Badge></div>
+      <p className="hint">{machine.message ?? 'Không hỏi được máy đếm.'}</p>
+    </div>
+  }
+  const model = machine.model
+  if (!model) return null
+  const result: { status: Status; label: string } = model.updating
+    ? { status: 'warning', label: 'Đang cập nhật…' }
+    : model.last_ok === null ? { status: 'neutral', label: 'Chưa cập nhật lần nào' }
+    : model.last_ok ? { status: 'good', label: 'Thành công' } : { status: 'critical', label: 'Lỗi' }
+  const onDisk = model.version ? `v${model.version}` : 'bundle chép tay'
+  const loaded = model.loaded_version === undefined ? null
+    : model.loaded_version ? `v${model.loaded_version}` : 'chưa nạp (nạp khi chạy mẻ / bật predict)'
+  return <div className="machine-model">
+    <div className="machine-model-head"><strong>Máy đếm báo trực tiếp</strong><Badge status={result.status}>{result.label}</Badge></div>
+    <dl className="meta-grid">
+      <div><dt>Model trên máy</dt><dd className="nums">{onDisk}</dd></div>
+      {loaded && <div><dt>Đang nạp trong bộ nhớ</dt><dd className="nums">{loaded}</dd></div>}
+      <div><dt>Lần cập nhật gần nhất</dt><dd>{model.last_msg || '—'}{model.last_at ? <span className="hint"> · {model.last_at}</span> : null}</dd></div>
+    </dl>
+  </div>
 }

@@ -2329,3 +2329,21 @@ tfoot td {
 .tray-image-frame .tray-image-empty ~ .pill-box {
   display: none;
 }
+
+/* Trang Phát hành: model trên máy đếm theo lời Pi tự báo */
+.machine-model {
+  display: grid;
+  gap: var(--space-3);
+  margin-top: var(--space-4);
+  padding: var(--space-4);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius);
+  background: var(--surface-raised);
+}
+
+.machine-model-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}

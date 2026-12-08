@@ -260,6 +260,21 @@ export type MachineStatus = {
   finish_msg?: string
   progress?: { shake_s: number; tmin: number; still_s: number; need_still: number; temp_count: number | null }
   results?: MachineTray[]
+  /** Model trên máy, do Pi tự báo trong /api/status (hardware-pi4/model_update.py). */
+  model?: MachineModel | null
+}
+
+export type MachineModel = {
+  /** Bản OTA đang nằm trên đĩa (thư mục current); null = dùng bundle chép tay. */
+  version: string | null
+  /** Bản đang nạp trong bộ nhớ; null = chưa nạp (nạp khi bật predict / chạy mẻ). */
+  loaded_version?: string | null
+  updating: boolean
+  /** Kết quả lần cập nhật gần nhất (null = chưa cập nhật lần nào từ khi chương trình chạy). */
+  last_ok: boolean | null
+  last_msg: string
+  /** Giờ máy Pi, dạng "HH:MM:SS dd/mm". */
+  last_at: string | null
 }
 
 // --- Cấu hình máy đếm -------------------------------------------------------
