@@ -42,6 +42,8 @@ class Transport(Protocol):
 
     def put(self, url: str, payload: dict[str, Any], timeout: float) -> tuple[int, dict[str, Any]]: ...
 
+    def get_bytes(self, url: str, timeout: float) -> tuple[int, bytes, str]: ...
+
 
 def _json(response: httpx.Response) -> dict[str, Any]:
     try:
@@ -63,6 +65,10 @@ class HttpTransport:
     def put(self, url: str, payload: dict[str, Any], timeout: float) -> tuple[int, dict[str, Any]]:
         response = httpx.put(url, json=payload, timeout=timeout)
         return response.status_code, _json(response)
+
+    def get_bytes(self, url: str, timeout: float) -> tuple[int, bytes, str]:
+        response = httpx.get(url, timeout=timeout)
+        return response.status_code, response.content, response.headers.get('content-type', '')
 
 
 _transport: Transport = HttpTransport()
@@ -166,7 +172,7 @@ def retry_image(batch_id: int, tray: int) -> str:
 # nhiêu: nó trả kèm mô tả từng ô nhập, web chỉ vẽ lại và chuyển tiếp. Không có
 # bản sao thứ hai của bảng giới hạn ở đây để rồi lệch khỏi bản trên máy.
 
-CONFIG_SECTIONS = ('hardware', 'process')
+CONFIG_SECTIONS = ('hardware', 'process', 'camera')
 
 
 class MachineConfigRejected(MachineError):
@@ -255,3 +261,27 @@ def update_model() -> dict[str, Any]:
         reason = 'updating' if body.get('reason') == 'updating' else 'batch'
         return {'state': 'busy', 'message': message, 'reason': reason}
     return {'state': 'error', 'message': message}
+
+
+# Anh xem truoc camera cho trang Cau hinh may: trang hoi ~1 lan/giay, nen cho ngan.
+PREVIEW_TIMEOUT = 3.0
+
+
+def camera_preview(overlay: bool = False) -> bytes:
+    """Anh JPEG camera hien tai tu Pi. overlay=True: Pi ve khung predict gan nhat len anh.
+
+    Raise MachineError neu khong lay duoc.
+    """
+    if not is_enabled():
+        raise MachineError('Web chưa nối máy đếm (WEB_MACHINE_URL trống)', 409)
+    try:
+        code, content, content_type = _transport.get_bytes(
+            _url('/api/camera/preview.jpg' + ('?overlay=1' if overlay else '')), PREVIEW_TIMEOUT
+        )
+    except httpx.HTTPError as error:
+        raise _unreachable(error) from error
+    if code == 404:
+        raise MachineError('Chương trình trên máy đếm chưa có ảnh xem trước. Cập nhật mã hardware-pi4 trên Pi.', 502)
+    if code != 200 or not content_type.startswith('image/jpeg'):
+        raise MachineError('Camera trên máy đếm chưa có ảnh', 503 if code == 503 else 502)
+    return content

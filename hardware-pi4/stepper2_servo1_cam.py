@@ -1831,6 +1831,7 @@ class AutoCycle:
 
             # ----- Khay 1 -----
             self.phase = "tray1"
+            self.pill.last_result = None      # ảnh xem trước (?overlay=1) không vẽ khung cũ của mẻ trước
             self._set_step(f"Servo về {c['servo_home']}°")
             self._servo(c["servo_home"])
             self._set_step(f"Khay 1: lắc động cơ 1 (±{c['swing']}°), đợi thuốc lọt xuống")
@@ -1852,6 +1853,7 @@ class AutoCycle:
 
             # ----- Khay 2 -----
             self.phase = "move"
+            self.pill.last_result = None      # khay đang chạy: khung của khay 1 không còn khớp hình
             self._set_step(f"Động cơ 2 quay thêm {c['tray_move']}° sang khay 2")
             self._move_stepper2(c["tray_move"])
             if c["pause"] > 0:
@@ -1860,6 +1862,7 @@ class AutoCycle:
             self._set_step(f"Servo {c['servo_dump']}°: đổ thuốc còn lại xuống khay 2")
             self._servo(c["servo_dump"])
             self.phase = "tray2"
+            self.pill.last_result = None
             self._set_step(f"Khay 2: đợi khay yên {c['t2']:g}s")
             self.need_still = c["t2"]
             self._watch(lambda g, now: self.still_s >= c["t2"])
@@ -2213,6 +2216,46 @@ PROCESS_FIELDS = [
 ]
 
 
+# Camera: dùng đúng giới hạn của giao diện Pi (IMAGE_TUNING, WB_GAIN_RANGE, MAX_ZOOM, CAM_MODES).
+_f = config_files.field
+CAMERA_FIELDS = [
+    _f("mode", "Khung hình", "choice", group="Khung hình",
+       hint="4:3 rộng nhất; 16:9 hẹp (như zoom sẵn); 1:1 vuông. Đổi khung thì khởi động lại camera vài giây.",
+       options=[{"value": m, "label": m} for m in CAM_MODES]),
+    _f("quality", "Chất lượng", "choice", group="Khung hình",
+       hint="Nét: đọc đủ cảm biến (4:3, 1:1 còn 15 fps). Mượt: 30 fps nhưng mờ hơn.",
+       options=[{"value": "hq", "label": "Nét"}, {"value": "fast", "label": "Mượt"}]),
+    _f("hflip", "Lật ngang", "bool", group="Khung hình"),
+    _f("vflip", "Lật dọc", "bool", group="Khung hình"),
+    _f("zoom", "Zoom", "float", 1.0, MAX_ZOOM, 0.1, "x", "Khung hình"),
+    _f("pan_x", "Dịch ngang", "float", -1.0, 1.0, 0.05, "", "Khung hình", hint="-1 trái, 0 giữa, 1 phải (khi zoom > 1)."),
+    _f("pan_y", "Dịch dọc", "float", -1.0, 1.0, 0.05, "", "Khung hình", hint="-1 trên, 0 giữa, 1 dưới (khi zoom > 1)."),
+    _f("ev", "Độ sáng (EV)", "float", *IMAGE_TUNING["ev"][:2], 0.1, "", "Chỉnh ảnh",
+       hint="Âm = tối hơn, dương = sáng hơn."),
+    _f("sharpness", "Độ nét", "float", *IMAGE_TUNING["sharpness"][:2], 0.1, "", "Chỉnh ảnh"),
+    _f("contrast", "Tương phản", "float", *IMAGE_TUNING["contrast"][:2], 0.05, "", "Chỉnh ảnh"),
+    _f("saturation", "Độ đậm màu", "float", *IMAGE_TUNING["saturation"][:2], 0.05, "", "Chỉnh ảnh"),
+    _f("awb_auto", "Cân bằng trắng tự động", "bool", group="Cân bằng trắng",
+       hint="Tắt = dùng gain đỏ / xanh dương cố định bên dưới (màu ổn định hơn cho model)."),
+    _f("red_gain", "Gain đỏ", "float", *WB_GAIN_RANGE, 0.01, "", "Cân bằng trắng",
+       hint="Đổi gain sẽ tắt cân bằng trắng tự động và tự bù màu."),
+    _f("blue_gain", "Gain xanh dương", "float", *WB_GAIN_RANGE, 0.01, "", "Cân bằng trắng"),
+    _f("wb_track", "Tự bù khi ánh sáng đổi màu", "bool", group="Cân bằng trắng",
+       hint="Chỉ có tác dụng sau khi khoá màu bằng giấy trắng trên giao diện Pi."),
+]
+
+
+def _camera_save(values):
+    """Chỉ gửi các khoá THAY ĐỔI cho camera (đổi gain sẽ tắt AWB, nên không gửi lại gain cũ)."""
+    changed = {k: v for k, v in values.items() if camera.cfg.get(k) != v}
+    if not changed:
+        return True, "ok"
+    return camera.set_frame(changed)
+
+
+PREVIEW_WIDTH = 720           # ảnh xem trước gửi cho web (nhẹ, đủ thấy màu / độ sáng)
+
+
 def _config_sections():
     return [
         {"name": "hardware", "title": "Phần cứng", "apply": "restart",
@@ -2221,12 +2264,63 @@ def _config_sections():
         {"name": "process", "title": "Chu trình tự động", "apply": "live",
          "fields": PROCESS_FIELDS, "values": dict(auto.cfg),
          "defaults": {spec["key"]: _PD[spec["key"]] for spec in PROCESS_FIELDS}},
+        {"name": "camera", "title": "Camera", "apply": "live",
+         "fields": CAMERA_FIELDS, "values": {spec["key"]: camera.cfg[spec["key"]] for spec in CAMERA_FIELDS},
+         "defaults": {spec["key"]: CAM_DEFAULTS[spec["key"]] for spec in CAMERA_FIELDS}},
     ]
 
 
 def _config_body(**extra):
     return {"ok": True, "sections": _config_sections(),
             "restart_required": HW_SAVED != HW, "running": auto.running, **extra}
+
+
+# Chữ trên ảnh xem trước khi chu trình đang chạy (OpenCV không vẽ được chữ có dấu).
+AUTO_OVERLAY_TEXT = {
+    "prepare": "auto: preparing",
+    "tray1": "auto: tray 1",
+    "move": "auto: moving to tray 2",
+    "tray2": "auto: tray 2",
+    "finishing": "auto: sending results",
+}
+
+
+@app.route("/api/camera/preview.jpg")
+def api_camera_preview():
+    """Ảnh camera hiện tại (thu nhỏ) cho web: trang Cấu hình máy (ảnh gốc, để chỉnh camera)
+    và nút "Xem camera" ở trang mẻ (?overlay=1: vẽ thêm khung / nhãn của lần predict gần nhất).
+
+    Chỉ làm khi web hỏi: không ai hỏi thì không nén, không gửi gì.
+    """
+    img = camera.last_raw
+    if img is None:
+        return jsonify(ok=False, error="Camera chưa có ảnh"), 503
+    if request.args.get("overlay") == "1":
+        # Chỉ vẽ kết quả có sẵn, không chạy model thêm. Khung là của lần predict gần nhất
+        # (Pi predict lại khi cảnh vừa đứng yên), nên lúc khay đang chạy có thể lệch một nhịp.
+        # OpenCV không vẽ được chữ có dấu -> chữ trên ảnh để không dấu / tiếng Anh, giống video quay.
+        if auto.running:
+            # Chu trình gọi predict trực tiếp (pill.on = False): vẽ kết quả của khay đang đếm.
+            # Lúc chuyển khay / chuẩn bị thì không vẽ khung (khung cũ không khớp hình).
+            phase = auto.phase
+            res = pill.last_result if phase in ("tray1", "tray2") else None
+            st = AUTO_OVERLAY_TEXT.get(phase, f"auto: {phase}")
+            if res is not None and pill.summary and pill.summary.get("count_only"):
+                st += "  (quick count, no labels)"
+        else:
+            res = pill.last_result if pill.on else None
+            st = ("predict: OFF" if not pill.on else "predict: loading model" if pill.loading else
+                  "predict: waiting for scene change" if pill.waiting else "")
+        if camera.wb_busy:
+            st += "  color: correcting light change"
+        img = draw_pill_overlay(img, res, st.strip())
+    h, w = img.shape[:2]
+    if w > PREVIEW_WIDTH:
+        img = cv2.resize(img, (PREVIEW_WIDTH, round(h * PREVIEW_WIDTH / w)), interpolation=cv2.INTER_AREA)
+    ok, jpg = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 80])
+    if not ok:
+        return jsonify(ok=False, error="Không mã hoá được ảnh"), 500
+    return Response(jpg.tobytes(), mimetype="image/jpeg", headers={"Cache-Control": "no-store"})
 
 
 @app.route("/api/config")
@@ -2242,14 +2336,26 @@ def api_config_save(name):
     Giá trị sai bị TỪ CHỐI (400, kèm lỗi theo khoá), không tự kéo về giới hạn như form trên Pi.
     """
     global HW_SAVED
-    if name not in ("hardware", "process"):
+    if name not in ("hardware", "process", "camera"):
         return jsonify(ok=False, error=f"Không có nhóm cấu hình {name}"), 404
     if auto.running:
         return jsonify(ok=False, error="Chu trình đang chạy - dừng rồi mới đổi cấu hình"), 409
     d = request.get_json(silent=True) or {}
     reset = d.get("reset") is True
 
-    if name == "process":
+    if name == "camera":
+        if reset:
+            clean = {spec["key"]: CAM_DEFAULTS[spec["key"]] for spec in CAMERA_FIELDS}
+        else:
+            clean, errors = config_files.validate(CAMERA_FIELDS, d.get("values"))
+            if errors:
+                return jsonify(ok=False, errors=errors,
+                               error=config_files.error_text(CAMERA_FIELDS, errors)), 400
+        ok, msg = _camera_save(clean)
+        if not ok:
+            # Không có camera / đang quay video (không đổi khung được): báo lại, không lưu gì.
+            return jsonify(ok=False, error=msg), 409
+    elif name == "process":
         if reset:
             auto.reset_cfg()
         else:

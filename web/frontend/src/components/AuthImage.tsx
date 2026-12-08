@@ -1,40 +1,95 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 import { api } from '../lib/api'
 
 /**
- * Ảnh nằm sau API cần đăng nhập (vd ảnh chốt khay). Thẻ <img> không tự gửi token,
- * nên tải bằng fetch có Authorization rồi hiện qua object URL.
+ * Ảnh nằm sau API cần đăng nhập (vd ảnh chốt khay, ảnh xem trước camera). Thẻ <img>
+ * không tự gửi token, nên tải bằng fetch có Authorization rồi hiện qua object URL.
  * Đường dẫn ngoài API (http://…) thì hiện thẳng như cũ.
- * `version` đổi (vd updated_at của kết quả khay) -> tải lại ảnh mới.
+ *
+ * `version` đổi (vd updated_at của kết quả khay, hoặc nhịp làm mới) -> tải lại.
+ * `keepPrevious`: giữ ảnh cũ cho tới khi ảnh mới về (ảnh làm mới liên tục không nháy trắng);
+ * tải lỗi thì vẫn để ảnh cũ, làm mờ đi và ghi chú bên dưới.
+ * `onSettled`: gọi khi một lần tải xong (được hoặc lỗi) — để người gọi hẹn lần tải sau,
+ * không gửi lần mới khi lần trước còn đang chờ.
+ * `timeoutMs`: chờ quá ngần này thì huỷ và coi như lỗi (vẫn gọi onSettled), để mạng treo
+ * không làm vòng làm mới đứng hẳn. Lần tải bị thay bằng lần mới / rời trang thì huỷ luôn request.
  */
-export function AuthImage({ src, alt, version }: { src: string; alt: string; version?: string }) {
+export function AuthImage({
+  src,
+  alt,
+  version,
+  keepPrevious = false,
+  onSettled,
+  timeoutMs,
+}: {
+  src: string
+  alt: string
+  version?: string
+  keepPrevious?: boolean
+  onSettled?: () => void
+  timeoutMs?: number
+}) {
   const protectedPath = src.startsWith('/api/')
   const [url, setUrl] = useState<string | null>(protectedPath ? null : src)
-  const [failed, setFailed] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const current = useRef<string | null>(null)
+  const settled = useRef(onSettled)
+  settled.current = onSettled
 
   useEffect(() => {
     if (!protectedPath) {
       setUrl(src)
       return
     }
-    let objectUrl: string | null = null
     let cancelled = false
-    setFailed(false)
-    api.getProtectedFile(src)
+    let timedOut = false
+    const controller = new AbortController()
+    const watchdog = timeoutMs
+      ? window.setTimeout(() => { timedOut = true; controller.abort() }, timeoutMs)
+      : undefined
+    if (!keepPrevious) {
+      setUrl(null)
+      setError(null)
+    }
+    api.getProtectedFile(src, controller.signal)
       .then((blob) => {
         if (cancelled) return
-        objectUrl = URL.createObjectURL(blob)
-        setUrl(objectUrl)
+        const next = URL.createObjectURL(blob)
+        const previous = current.current
+        current.current = next
+        setUrl(next)
+        setError(null)
+        if (previous) URL.revokeObjectURL(previous)
+        settled.current?.()
       })
-      .catch(() => { if (!cancelled) setFailed(true) })
+      .catch((err: Error) => {
+        if (cancelled) return
+        setError(timedOut ? 'Chờ ảnh quá lâu' : err.message || 'Không tải được ảnh')
+        settled.current?.()
+      })
+      .finally(() => window.clearTimeout(watchdog))
     return () => {
       cancelled = true
-      if (objectUrl) URL.revokeObjectURL(objectUrl)
+      window.clearTimeout(watchdog)
+      controller.abort()
     }
-  }, [src, protectedPath, version])
+  }, [src, protectedPath, version, keepPrevious, timeoutMs])
 
-  if (failed) return <div className="tray-image-empty">Không tải được ảnh</div>
-  if (!url) return <div className="tray-image-empty"><span className="spinner sm" /></div>
-  return <img src={url} alt={alt} />
+  // Gỡ object URL cuối cùng khi rời trang.
+  useEffect(() => () => {
+    if (current.current) URL.revokeObjectURL(current.current)
+  }, [])
+
+  if (!url) {
+    return error
+      ? <div className="tray-image-empty">{error}</div>
+      : <div className="tray-image-empty"><span className="spinner sm" /></div>
+  }
+  return (
+    <>
+      <img src={url} alt={alt} className={error ? 'image-stale' : undefined} />
+      {error && keepPrevious && <span className="hint image-stale-note">Ảnh cũ — {error}</span>}
+    </>
+  )
 }

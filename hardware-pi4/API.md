@@ -132,15 +132,15 @@ GET /api/status
 
 ## GET /api/config, PUT /api/config/<nhóm> — cấu hình cho trang «Cấu hình máy»
 
-Web quản lý (chỉ admin) đọc và sửa `hardware.json`, `process.json` qua hai API này.
+Web quản lý (chỉ admin) đọc và sửa `hardware.json`, `process.json`, `camera.json` qua hai API này.
 
 ```http
 GET /api/config
 ```
 
-Trả `sections`: mỗi nhóm (`hardware`, `process`) có `values` (đang lưu trong file), `defaults`, và
+Trả `sections`: mỗi nhóm (`hardware`, `process`, `camera`) có `values` (đang lưu trong file), `defaults`, và
 `fields` — mô tả từng ô nhập (`key`, `label`, `kind`, `min`, `max`, `step`, `unit`, `group`,
-`nullable`, `hint`). Web vẽ form theo `fields`, nên nhãn và giới hạn chỉ có một bản, ở
+`nullable`, `hint`; ô kiểu `choice` có thêm `options`). Web vẽ form theo `fields`, nên nhãn và giới hạn chỉ có một bản, ở
 [config.py](config.py). `restart_required: true` nghĩa là `hardware.json` đã lưu khác với cấu hình
 chương trình đang dùng.
 
@@ -155,14 +155,31 @@ Content-Type: application/json
 |---|---|---|
 | `200` | Đã lưu | như `GET /api/config` |
 | `400` | Có giá trị sai. **Không ghi gì cả**, và không tự kéo giá trị về giới hạn | `{"ok": false, "error": "Nhãn: lý do; ...", "errors": {"servo_pin": "phải từ 2 đến 27"}}` |
-| `404` | Nhóm không phải `hardware` / `process` | `{"ok": false, "error": "..."}` |
-| `409` | Chu trình đang chạy | `{"ok": false, "error": "..."}` |
+| `404` | Nhóm không phải `hardware` / `process` / `camera` | `{"ok": false, "error": "..."}` |
+| `409` | Chu trình đang chạy, hoặc camera không nhận giá trị (vd đang quay video) | `{"ok": false, "error": "..."}` |
 
 - Chỉ cần gửi các khoá muốn đổi. Ràng buộc giữa các khoá (chân servo không trùng chân động cơ bước,
   `default_rpm` ≤ `max_rpm`, xung 0° < xung 180°) được kiểm tra trên cấu hình sau khi gộp.
 - `process`: có hiệu lực ngay cho chu trình kế tiếp. `hardware`: chỉ ghi file, **phải chạy lại
   chương trình** (chân GPIO và PWM được cấp lúc khởi động).
+- `camera`: có hiệu lực ngay (đổi khung / zoom / tương phản / độ đậm màu thì Pi bỏ ảnh mốc màu, cần khoá
+  lại bằng giấy trắng thì mới tự bù màu được).
 - Như các API khác của Pi, hai API này không có khoá: chỉ dùng trong mạng ZeroTier riêng.
+
+## GET /api/camera/preview.jpg — ảnh xem trước camera
+
+Ảnh JPEG khung hình mới nhất, thu nhỏ còn rộng 720 px. Pi **chỉ nén ảnh khi được hỏi**, không tự gửi đi
+đâu. Web hỏi qua `GET /api/machine/camera-preview` (admin, người vận hành), và chỉ hỏi khi có người đang
+nhìn ảnh: trang Cấu hình máy (nhóm Camera) và nút «Xem camera» ở trang mẻ.
+
+| Tham số | Ý nghĩa |
+|---|---|
+| `overlay=1` | Vẽ thêm khung / nhãn của lần predict gần nhất và dòng trạng thái (chữ không dấu). Không chạy model thêm. Khi chu trình đang chạy: vẽ kết quả của khay đang đếm, lúc chuẩn bị / chuyển khay thì không vẽ khung |
+
+| Mã | Khi nào |
+|---|---|
+| `200` | `image/jpeg`, `Cache-Control: no-store` |
+| `503` | Camera chưa có ảnh |
 
 ## Kết quả Pi gửi lên web
 

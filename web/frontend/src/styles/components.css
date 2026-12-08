@@ -1681,3 +1681,48 @@ tfoot td {
 .release-delete {
   margin-left: var(--space-2);
 }
+
+/* Ảnh xem trước camera (trang Cấu hình máy, nhóm Camera) */
+.camera-preview {
+  display: grid;
+  gap: var(--space-2);
+  max-width: 520px;
+  margin-bottom: var(--space-5);
+}
+
+.camera-preview img {
+  width: 100%;
+  aspect-ratio: auto;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius);
+  background: var(--surface-sunken);
+}
+
+.camera-preview .tray-image-empty {
+  aspect-ratio: 4 / 3;
+}
+
+.camera-preview-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.image-stale { opacity: 0.5; }
+
+.image-stale-note { font-size: var(--text-xs); }
+
+/* Trang mẻ: nút "Xem camera" cạnh nhãn trạng thái máy, ảnh nằm đầu khung Máy đếm. */
+.machine-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.machine-camera .camera-preview {
+  max-width: 640px;
+  margin-bottom: var(--space-4);
+}
