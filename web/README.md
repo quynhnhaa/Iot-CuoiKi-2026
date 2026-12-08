@@ -117,12 +117,22 @@ Ba điều được ràng buộc bằng kiểm thử (`test_notifications.py`):
 Backend không có kênh đẩy: giao diện hỏi `GET /api/notifications?after_id=…` mỗi 10 giây (tab ẩn
 thì nghỉ), nên một thông báo đến trễ tối đa chừng đó.
 
+Ngoài thông báo, trang **Phiên bản AI** tự hỏi trạng thái model Pi đang báo (`GET /api/machine`, trường
+`model`) và bật toast "Máy đếm báo kết quả cập nhật model" khi Pi có kết quả mới mà server không có
+thông báo: không có bản mới, hoãn vì đang chạy mẻ, nạp lỗi. Vừa xuất bản / bấm **Cập nhật lại máy**
+thì hỏi 2 giây một lần trong 2 phút, còn lại 15 giây. Pi đổi bản thành công thì đã có thông báo
+"Raspberry Pi đã nhận model mới" nên trang không toast lần nữa.
+
 ## Cấu hình máy (Raspberry Pi)
 
-Trang **Cấu hình máy** (chỉ admin) sửa `hardware.json` và `process.json` trên Pi qua
-`WEB_MACHINE_URL`. Web **không** giữ bản sao nào của cấu hình hay của bảng giới hạn: Pi gửi lên cả
+Trang **Cấu hình máy** (chỉ admin) sửa `hardware.json`, `process.json` và `camera.json` trên Pi
+(chương trình `hardware-pi4/stepper1_servo2_cam.py`) qua `WEB_MACHINE_URL=http://<ip-pi>:5000`. Web **không** giữ bản sao nào của cấu hình hay của bảng giới hạn: Pi gửi lên cả
 giá trị lẫn mô tả từng ô nhập, trang chỉ vẽ lại, và Pi là nơi quyết định giá trị có hợp lệ không
 (xem [`hardware-pi4/API.md`](../hardware-pi4/API.md)). Pi từ chối thì lỗi hiện đúng ở ô đó.
+
+Bản máy servo 2 có 1 động cơ bước nên ô chân GPIO chỉ hiện "Động cơ 1" (Pi khai báo `motors`), cùng
+nhóm Servo 2 (chân, góc khay 1 / khay 2, tốc độ). Nhóm Camera lưu xong có hiệu lực ngay, kèm ảnh xem
+trước camera; người vận hành cũng xem được camera bằng nút **Xem camera** ở trang mẻ.
 
 Cấu hình phần cứng chỉ có hiệu lực sau khi **chạy lại chương trình trên Pi** — trang hiện một dải
 nhắc cho tới khi việc đó được làm. Web chưa tự khởi động lại chương trình trên Pi được.
@@ -235,6 +245,9 @@ một câu `GROUP BY` có dịch múi giờ sẽ khác nhau giữa SQLite và Po
 này dữ liệu lên hàng triệu dòng thì `services/stats.py` là chỗ phải viết lại.
 
 ## Logic ba nhãn không được viết lại ở đây
+
+Phần này chỉ dùng cho API sự kiện từng viên (thiết kế máy gạt từng viên); máy Pi 2 khay không đi qua
+`decide`, đúng / sai / bể của nó do `app/services/tray_verdict.py` tính (xem "Số viên của một mẻ").
 
 `ACCEPTED` / `DEFECTIVE` / `WRONG_DRUG` do [`model/src/common/decision_simulator.py`](../model/src/common/decision_simulator.py) quyết định. Backend nạp đúng file đó theo đường dẫn ([`app/services/decision.py`](backend/app/services/decision.py)) và chỉ gọi `decide`. Bản sao thứ hai của logic này sẽ lệch khỏi bản đã có kiểm thử, nên không có bản sao nào.
 
@@ -407,8 +420,12 @@ Các kiểm thử bám vào những ràng buộc dễ bị phá khi sửa về s
 | POST | `/api/thingsboard/commands` | bí mật chia sẻ | lệnh start/pause/stop từ dashboard |
 | GET | `/api/notifications` | đã đăng nhập | thông báo của mình, kèm số chưa đọc |
 | POST | `/api/notifications/{id}/read`, `/read-all` | đã đăng nhập | đánh dấu đã đọc |
+| GET | `/api/machine` | đã đăng nhập | trạng thái máy đếm (chu trình, kết quả khay, `model` Pi đang dùng) |
+| POST | `/api/machine/retry-image` | operator | nhờ Pi gửi lại ảnh chốt khay bị lỗi |
+| POST | `/api/machine/update-model` | admin | nhờ Pi cập nhật model ngay (nút "Cập nhật lại máy") |
+| GET | `/api/machine/camera-preview` | operator | ảnh camera hiện tại của Pi (`?overlay=true` vẽ khung predict) |
 | GET | `/api/machine/config` | admin | cấu hình đang lưu trên Pi và mô tả từng ô |
-| PUT | `/api/machine/config/{hardware\|process}` | admin | lưu, hoặc `{"reset": true}` để về mặc định |
+| PUT | `/api/machine/config/{hardware\|process\|camera}` | admin | lưu, hoặc `{"reset": true}` để về mặc định |
 | GET | `/api/stats` | đã đăng nhập | gộp theo ngày / tuần / tháng |
 | GET | `/api/stats/export.csv` | đã đăng nhập | cùng bảng đó, tải về dạng CSV |
 | GET | `/api/ai-runs` | đã đăng nhập | các lần chạy trong `model/runs/pipeline/` |

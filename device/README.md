@@ -25,7 +25,7 @@ Tài liệu này hướng dẫn quy trình **đóng gói → xuất bản trên 
     └── previous -> releases/v1.0.0  # Symlink bản trước đó
 ```
 
-> Chương trình máy đếm (`hardware-pi4/stepper*_cam.py`) đọc model từ `/opt/pill-counter/models/current/`; chưa có bản OTA nào thì dùng bundle chép tay trong `hardware-pi4/hf-pill/pill-ai-pi4-ncnn/`.
+> Chương trình máy đếm (`hardware-pi4/stepper1_servo2_cam.py`; bản cũ `stepper2_servo1_cam.py` không dùng nữa) đọc model từ `/opt/pill-counter/models/current/`; chưa có bản OTA nào thì dùng bundle chép tay trong `hardware-pi4/hf-pill/pill-ai-pi4-ncnn/`.
 
 ## 3. Bước 1 — Đánh giá & Đóng gói model (trên Máy Train)
 
@@ -147,13 +147,21 @@ Kiểm tra nhật ký cập nhật:
 journalctl -u pill-ota.service -f
 ```
 
+Chương trình máy đếm chạy riêng (không phải service của `install_pi.sh`), xem [`hardware-pi4/README.md`](../hardware-pi4/README.md):
+
+```bash
+cd hardware-pi4 && python3 stepper1_servo2_cam.py      # web của Pi: http://<ip-pi>:5000
+```
+
+Web backend gọi Pi qua `WEB_MACHINE_URL=http://<ip-pi>:5000` trong `web/.env` (phải có `http://`).
+
 Từ lúc này, **Web chủ động báo Pi cập nhật**, Pi không hỏi server định kỳ nữa:
 
 1. Admin bấm **Xuất bản** (hoặc **Quay lại bản này**) → Web gọi `POST http://<pi>:5000/api/update_model` (`WEB_MACHINE_URL`).
 2. Pi đang chạy mẻ → trả `409` (`reason: batch`), không làm gì. Khi mẻ kết thúc (Pi gọi `/finish`, hoặc người vận hành bấm Kết thúc / Huỷ), Web gọi lại (thử lại vài lần trong ~1 phút vì Pi còn đang dừng động cơ, gửi kết quả). Pi đang cập nhật bản trước (`reason: updating`) hoặc không kết nối được → Web tự gọi lại ở nền, 15 giây một lần trong ~10 phút (mỗi lúc chỉ một luồng gọi lại).
 3. Pi rảnh → trả `202` ngay, rồi chạy nền `sudo -n systemctl start pill-ota.service` (`install_pi.sh` chỉ cho phép đúng lệnh này). Trong lúc này Pi từ chối bắt đầu mẻ mới.
 4. `ota_updater.py --once`: hỏi `GET /api/device/model/latest`, tải gói, kiểm `SHA-256`, giải nén vào `releases/v<version>/`, dùng chung file trùng với bản cũ (hard link), chạy `self_test.py` (đủ tệp, `SHA-256`, smoke test NCNN), rồi đổi symlink `current`.
-5. Chương trình máy đếm thấy `current` đổi → bỏ model cũ, lần predict tới nạp bản mới. Trước mỗi lần predict và lúc bắt đầu mẻ nó cũng so model đang nạp với `current`, nên bản do OTA lúc khởi động máy đổi cũng được nạp. Tiến trình xem ở `model` trong `GET /api/status` của Pi (`version` = bản `current`, `loaded_version` = bản đang nạp thật).
+5. Chương trình máy đếm thấy `current` đổi → bỏ model cũ, lần predict tới nạp bản mới. Trước mỗi lần predict và lúc bắt đầu mẻ nó cũng so model đang nạp với `current`, nên bản do OTA lúc khởi động máy đổi cũng được nạp. Tiến trình xem ở `model` trong `GET /api/status` của Pi (`version` = bản `current`, `loaded_version` = bản đang nạp thật, `loaded` = đã nạp model chưa, `last_msg` = kết quả lần cập nhật gần nhất). Trang **Phiên bản AI** hiện các giá trị này ở khung "Máy đếm báo trực tiếp" và bật toast khi có kết quả mới — kể cả "không có bản mới", "hoãn vì đang chạy mẻ", nạp lỗi, là những kết quả `ota_updater.py` không báo về server.
 6. Chương trình máy đếm ghi tệp khoá `/run/pill-counter/batch.running` suốt lúc chạy mẻ, nên cả lần OTA chạy lúc khởi động (`pill-ota.timer`, 90 giây sau khi bật máy, để bắt kịp bản xuất bản lúc Pi tắt) cũng không đổi model giữa mẻ.
 7. Pi tắt hoặc mất mạng lâu hơn ~10 phút sau khi xuất bản → bấm **Cập nhật lại máy** trên trang Phiên bản AI, hoặc khởi động lại Pi (OTA lúc khởi động tự lấy bản đang phát hành).
 
@@ -245,7 +253,7 @@ Trên trang **Mẫu chuẩn**, khi gửi lệnh Train, chọn **Model nhận di�
 5. Xuất NCNN bằng pnnx, đối chiếu với PyTorch (khác top-1 hoặc lệch xác suất > 1e-3 thì job fail), chấm tập giữ lại bằng model NCNN qua tiền xử lý của Pi, ghi `evaluation.json` và smoke test NCNN.
 6. Chép detector `detector_yolo11n` và defect `defect_effnet_b2` (NCNN) không đổi từ `--fixed-bundle`, ghi `metadata.json` (lớp mới) và `runtime-config.json` (model nhận diện đã chọn).
 
-Gói sinh ra là thư mục bundle của `model/deploy/pi4_ncnn`. Trên Pi, chương trình máy đếm (`hardware-pi4/stepper*_cam.py`) nạp model từ `/opt/pill-counter/models/current` (cả `runtime-config.json`), nên đổi model chỉ cần OTA. `self_test.py` cần `ncnn` và `numpy`: `install_pi.sh` đặt `OTA_SELF_TEST_PYTHON` trỏ vào `hardware-pi4/.venv`.
+Gói sinh ra là thư mục bundle của `model/deploy/pi4_ncnn`. Trên Pi, chương trình máy đếm (`hardware-pi4/stepper1_servo2_cam.py`) nạp model từ `/opt/pill-counter/models/current` (cả `runtime-config.json`), nên đổi model chỉ cần OTA. `self_test.py` cần `ncnn` và `numpy`: `install_pi.sh` đặt `OTA_SELF_TEST_PYTHON` trỏ vào `hardware-pi4/.venv`.
 
 Máy GPU cần `ncnn==1.0.20261020`, `pnnx`, `timm`, `open_clip_torch` và các checkpoint VAIPE11 trong `model/runs/recognition/` (đường dẫn trong `RECOGNIZER_SPECS` của script).
 
