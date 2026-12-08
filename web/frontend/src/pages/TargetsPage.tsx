@@ -32,6 +32,8 @@ const JOB_STATUS_BADGE: Record<TrainingJobStatus, { status: Status; label: strin
 const STALE_PENDING_MINUTES = 5
 const STALE_RUNNING_MINUTES = 5
 const JOB_PAGE_SIZE = 50
+// Nhịp làm mới danh sách yêu cầu train khi còn yêu cầu chưa xong.
+const JOB_POLL_MS = 5_000
 
 function isStalePending(job: TrainingJob): boolean {
   if (job.status !== 'pending') return false
@@ -102,6 +104,40 @@ export function TargetsPage() {
       .catch((err: Error) => setError(err.message))
       .finally(() => setLoading(false))
   }, [])
+
+  // Trạng thái yêu cầu train do máy GPU đổi, trang không tự biết (toast chỉ là thông báo).
+  // Còn yêu cầu chờ/đang train thì hỏi lại định kỳ để chuyển sang "Hoàn thành" mà không cần tải lại trang.
+  const hasActiveJob = jobs.some((job) => job.status === 'pending' || job.status === 'running')
+  useEffect(() => {
+    if (!hasActiveJob) return
+    let inFlight = false
+    async function refreshJobs() {
+      if (inFlight || document.hidden) return
+      inFlight = true
+      try {
+        const fresh = await api.listTrainingJobs({ limit: JOB_PAGE_SIZE })
+        // Chỉ cập nhật trang đầu, giữ nguyên các trang cũ người dùng đã bấm "tải thêm".
+        setJobs((prev) => {
+          const freshById = new Map(fresh.map((job) => [job.id, job]))
+          const known = new Set(prev.map((job) => job.id))
+          return [
+            ...fresh.filter((job) => !known.has(job.id)),
+            ...prev.map((job) => freshById.get(job.id) ?? job),
+          ]
+        })
+      } catch {
+        // Mất mạng một nhịp thì nhịp sau hỏi lại; 401 đã có api.ts lo.
+      } finally {
+        inFlight = false
+      }
+    }
+    const timer = window.setInterval(() => void refreshJobs(), JOB_POLL_MS)
+    document.addEventListener('visibilitychange', refreshJobs)
+    return () => {
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', refreshJobs)
+    }
+  }, [hasActiveJob])
 
   async function submitTarget() {
     setBusy(true)

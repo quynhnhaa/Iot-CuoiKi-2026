@@ -64,6 +64,8 @@ function formatBytes(bytes: number): string {
 }
 
 const PAGE_SIZE = 50
+// Nhịp làm mới danh sách khi có máy Pi đang tải/kiểm tra bản mới.
+const DEVICE_POLL_MS = 5_000
 
 export function ModelReleasesPage() {
   const { can } = useAuth()
@@ -124,6 +126,56 @@ export function ModelReleasesPage() {
       .catch((err: Error) => setError(err.message))
       .finally(() => setLoading(false))
   }, [isAdmin])
+
+  // Bản nháp do máy GPU tạo sau khi train xong và trạng thái cập nhật do máy Pi báo về đều đổi
+  // ở phía server; trang không tự biết nên phải hỏi lại. Chỉ làm mới trang đầu, giữ nguyên các
+  // trang cũ người dùng đã bấm "xem thêm".
+  const refreshing = useRef(false)
+  async function refreshQuiet() {
+    if (!isAdmin || refreshing.current || document.hidden) return
+    refreshing.current = true
+    try {
+      const [fresh, devList] = await Promise.all([
+        api.listModelReleases({ limit: PAGE_SIZE }),
+        api.listDeviceOtaStatuses(),
+      ])
+      setReleases((prev) => {
+        const freshById = new Map(fresh.map((item) => [item.id, item]))
+        const known = new Set(prev.map((item) => item.id))
+        return [
+          ...fresh.filter((item) => !known.has(item.id)),
+          ...prev.map((item) => freshById.get(item.id) ?? item),
+        ]
+      })
+      setDevices(devList)
+    } catch {
+      // Mất mạng một nhịp thì lần sau hỏi lại; 401 đã có api.ts lo.
+    } finally {
+      refreshing.current = false
+    }
+  }
+
+  // Có thông báo mới (vd "train xong") thì làm mới ngay, không đợi người dùng tải lại trang.
+  const newestNotificationId = notifications.items[0]?.id ?? null
+  const seenNotificationId = useRef<number | null | undefined>(undefined)
+  useEffect(() => {
+    const previous = seenNotificationId.current
+    seenNotificationId.current = newestNotificationId
+    if (previous === undefined || previous === newestNotificationId) return
+    void refreshQuiet()
+  }, [newestNotificationId])
+
+  // Máy Pi đang tải/kiểm tra thì hỏi lại định kỳ để thấy "Đã áp dụng".
+  const hasActiveDevice = devices.some((dev) => dev.state === 'downloading' || dev.state === 'verifying')
+  useEffect(() => {
+    if (!hasActiveDevice) return
+    const timer = window.setInterval(() => void refreshQuiet(), DEVICE_POLL_MS)
+    document.addEventListener('visibilitychange', refreshQuiet)
+    return () => {
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', refreshQuiet)
+    }
+  }, [hasActiveDevice])
 
   useEffect(() => {
     if (focusId === null || loading) return
