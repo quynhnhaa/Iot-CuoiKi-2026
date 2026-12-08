@@ -1688,18 +1688,51 @@ tfoot td {
   max-width: 56ch;
 }
 
-.release-actions {
-  white-space: nowrap;
-}
-
-.release-actions .btn {
+.icon-actions {
   display: flex;
-  width: 100%;
-  justify-content: center;
+  gap: var(--space-2);
+  justify-content: flex-end;
 }
 
-.release-delete {
-  margin-top: var(--space-2);
+/* Nút icon trong bảng phiên bản: Xuất bản nền xanh, Xoá viền đỏ — nhìn là biết nút chính / nút nguy hiểm */
+.icon-actions .btn.icon-only {
+  width: 36px;
+  min-height: 36px;
+  border-radius: var(--radius-sm);
+}
+
+.icon-actions .btn.icon-only:not(.danger) {
+  background: var(--accent);
+  color: var(--ink-on-accent);
+}
+
+.icon-actions .btn.icon-only:not(.danger):hover:not(:disabled) {
+  background: var(--accent-hover);
+  color: var(--ink-on-accent);
+}
+
+.icon-actions .btn.icon-only.danger {
+  border-color: var(--border-strong);
+  color: var(--critical-ink);
+}
+
+.icon-actions .btn.icon-only.danger:hover:not(:disabled) {
+  background: var(--critical-wash);
+  border-color: var(--critical);
+  color: var(--critical-ink);
+}
+
+.tooltip:has(> .btn) {
+  border-bottom: 0;
+  cursor: default;
+}
+
+/* Tooltip neo mép phải (nút ở cột cuối): không tràn ra ngoài bảng */
+.tooltip.tip-end::after {
+  left: auto;
+  right: 0;
+  max-width: 280px;
+  word-break: normal;
 }
 
 /* Ảnh xem trước camera (trang Cấu hình máy, nhóm Camera) */
@@ -1967,6 +2000,7 @@ tfoot td {
 
 .release-status {
   display: grid;
+  min-width: 14ch;
   justify-items: start;
   gap: var(--space-2);
 }
@@ -1975,14 +2009,39 @@ tfoot td {
    không làm các cột khác nhảy. */
 .release-table td.release-notes,
 .release-table td.release-notes .job-log-cell {
-  width: 36ch;
-  min-width: 36ch;
-  max-width: 36ch;
+  width: 28ch;
+  min-width: 28ch;
+  max-width: 28ch;
 }
 
 .release-table td.release-eval {
-  width: 46ch;
-  min-width: 46ch;
+  width: 34ch;
+  min-width: 34ch;
+}
+
+/* Tiêu đề cột dài được xuống dòng thay vì kéo rộng cả cột */
+.release-table thead th {
+  white-space: normal;
+  vertical-align: bottom;
+}
+
+/* Cột nút ghim ở mép phải: cửa sổ hẹp, bảng cuộn ngang thì nút vẫn luôn thấy */
+.release-table td.release-actions,
+.release-table thead th:last-child {
+  position: sticky;
+  right: 0;
+  z-index: 1;
+  width: 1%;
+  white-space: nowrap;
+}
+
+.release-table td.release-actions {
+  background: var(--surface);
+  box-shadow: -8px 0 8px -8px rgba(16, 23, 50, 0.18);
+}
+
+.release-table tbody tr:hover td.release-actions {
+  background: linear-gradient(var(--surface-hover), var(--surface-hover)), var(--surface);
 }
 
 .gate-more summary {
@@ -2043,4 +2102,8 @@ tfoot td {
   .tooltip::after {
     transition: none;
   }
+}
+
+.release-status .badge {
+  white-space: normal;
 }

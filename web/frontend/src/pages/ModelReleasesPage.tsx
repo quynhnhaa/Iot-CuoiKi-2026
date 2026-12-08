@@ -1,3 +1,4 @@
+import { Icon } from '../components/Icon'
 import { useEffect, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 
@@ -393,32 +394,44 @@ export function ModelReleasesPage() {
                       </td>
                       <td className="release-actions">
                         {rel.status !== 'published' && (
-                          <button
-                            className="btn secondary"
-                            disabled={busy || !gate.publishable}
-                            title={
-                              gate.publishable
-                                ? 'Xuất bản cho thiết bị Raspberry Pi thử nghiệm đồ án'
-                                : gate.reasons.join(' | ')
-                            }
-                            onClick={() => void publish(rel)}
-                          >
-                            {rel.status === 'archived' ? 'Quay lại bản này' : 'Xuất bản'}
-                          </button>
-                        )}
-                        {rel.status !== 'published' && (
-                          <button
-                            className="btn danger sm release-delete"
-                            disabled={busy || runningVersions.has(rel.version)}
-                            title={
-                              runningVersions.has(rel.version)
-                                ? 'Raspberry Pi đang chạy bản này — đợi máy cập nhật xong rồi mới xoá'
-                                : 'Xoá gói khỏi server để giải phóng ổ đĩa'
-                            }
-                            onClick={() => void remove(rel)}
-                          >
-                            Xoá
-                          </button>
+                          <div className="icon-actions">
+                            <span
+                              className="tooltip tip-end"
+                              data-tooltip={
+                                gate.publishable
+                                  ? rel.status === 'archived'
+                                    ? 'Quay lại bản này'
+                                    : 'Xuất bản cho Raspberry Pi'
+                                  : `Chưa xuất bản được: ${gate.reasons.join(' | ')}`
+                              }
+                            >
+                              <button
+                                className="btn icon-only"
+                                disabled={busy || !gate.publishable}
+                                aria-label={rel.status === 'archived' ? 'Quay lại bản này' : 'Xuất bản'}
+                                onClick={() => void publish(rel)}
+                              >
+                                <Icon name={rel.status === 'archived' ? 'undo' : 'upload'} />
+                              </button>
+                            </span>
+                            <span
+                              className="tooltip tip-end"
+                              data-tooltip={
+                                runningVersions.has(rel.version)
+                                  ? 'Raspberry Pi đang chạy bản này — đợi máy cập nhật xong rồi mới xoá'
+                                  : 'Xoá gói khỏi server'
+                              }
+                            >
+                              <button
+                                className="btn danger icon-only"
+                                disabled={busy || runningVersions.has(rel.version)}
+                                aria-label="Xoá"
+                                onClick={() => void remove(rel)}
+                              >
+                                <Icon name="trash" />
+                              </button>
+                            </span>
+                          </div>
                         )}
                       </td>
                     </tr>
