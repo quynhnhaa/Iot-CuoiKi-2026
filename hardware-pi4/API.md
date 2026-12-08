@@ -204,11 +204,13 @@ X-API-Key: <machine_api_key>
   "objects": [ {"id": 1, "label": "0.pracetam800", "confidence": 0.99, "defect": "NORMAL",
                 "p_defect": 0.01, "bbox": [0.34, 0.33, 0.34, 0.45]} ]
   ```
-  `bbox` = `[x, y, rộng, cao]` theo **tỉ lệ 0-1 của chính ảnh chốt khay gửi lên** (đã thu nhỏ, có dải chữ COUNT ở trên),
-  để web cắt đúng từng viên từ ảnh đó.
+  `bbox` = `[x, y, rộng, cao]` theo **tỉ lệ 0-1 của ảnh chốt khay gửi lên** (= ảnh gốc thu nhỏ, cùng tỉ lệ),
+  để web tự vẽ khung và cắt đúng từng viên.
   Thiếu thì `null`. Viên / khung không hợp lệ thì web bỏ viên / bỏ khung, **không** từ chối cả khay (số lượng vẫn lưu).
   Bản Pi cũ không gửi `objects` vẫn chạy bình thường.
-- Gửi số lượng thành công thì gửi tiếp **ảnh chốt khay** (ảnh model đã đếm, có khung từng viên):
+- Gửi số lượng thành công thì gửi tiếp **ảnh chốt khay**. `stepper1_servo2_cam.py` gửi **ảnh gốc sạch**
+  (thu nhỏ rộng 960 px, không vẽ gì; web tự vẽ khung từ `objects`), lưu thêm `results/<tên>_raw.jpg` cho nút "Thử lại".
+  Ảnh đã vẽ khung vẫn lưu `results/<tên>.jpg` và hiện trên trang của Pi. Không có ảnh gốc thì gửi ảnh đã vẽ như cũ:
   `PUT /api/batches/{batch_id}/tray-results/{tray}/image`, body là file JPEG thô, `Content-Type: image/jpeg`,
   cùng `X-API-Key`. Web lưu ảnh và đặt `image_path` của khay. Ảnh lỗi không ảnh hưởng số lượng đã gửi.
   Trạng thái gửi ảnh: `results[].image` (`pending`, `ok`, `error`, `skip`) và `results[].image_msg`.

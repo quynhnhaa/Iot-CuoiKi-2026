@@ -981,6 +981,7 @@ class PillAnalyzer:
         self.error = None
         self.seq = 0
         self.jpg = None
+        self.last_bgr = None
         self.summary = None
         self.last_result = None       # kết quả predict đầy đủ (toạ độ hộp theo ảnh gốc) cho PillRecorder
         self.predictor = None
@@ -1094,12 +1095,7 @@ class PillAnalyzer:
             self._ensure_current_locked()
             res = self.predictor.predict(img, count_only=count_only)
         res["image_size"] = list(img.size)    # (rộng, cao) ảnh gốc: để quy khung từng viên về tỉ lệ 0-1 cho web
-        annotated = self.infer.annotate(img, res)
-        # Ảnh gửi web = ảnh đã thu nhỏ + dải chữ ở trên: ghi [rộng, cao, cao dải chữ] để quy khung từng viên
-        # theo đúng ảnh này (dải chữ cao theo số dòng, web không tự đoán được).
-        ah, aw = int(annotated.shape[0]), int(annotated.shape[1])
-        res["jpg_frame"] = [aw, ah, max(0, ah - round(img.size[1] * aw / img.size[0]))]
-        ok, jpg = cv2.imencode(".jpg", annotated, [cv2.IMWRITE_JPEG_QUALITY, 80])
+        ok, jpg = cv2.imencode(".jpg", self.infer.annotate(img, res), [cv2.IMWRITE_JPEG_QUALITY, 80])
         defects = sum(1 for o in res["objects"] if o.get("defect", {}).get("status") == "DEFECTIVE")
         self.summary = {"count": res["count"], "classes": res.get("class_counts") or {},
                         "defective": defects, "status": res["scene_status"],
@@ -1107,6 +1103,7 @@ class PillAnalyzer:
                         "count_only": count_only}
         if ok:
             self.jpg = jpg.tobytes()
+        self.last_bgr = bgr                   # ảnh gốc của lần predict này: chốt khay gửi web ảnh sạch (web tự vẽ khung)
         self.last_result = res
         self.seq += 1
         return res
@@ -1327,8 +1324,8 @@ def tray_counts(res):
 def tray_objects(res, limit=500):
     """Kết quả predict -> danh sách từng viên gửi web (mục "Từng viên").
 
-    bbox = [x, y, rộng, cao] theo tỉ lệ 0-1 của ẢNH CHỐT KHAY gửi web (đã thu nhỏ + dải chữ ở trên,
-    xem jpg_frame trong run_predict), để web cắt đúng viên từ ảnh đó.
+    bbox = [x, y, rộng, cao] theo tỉ lệ 0-1 của ảnh gốc = ảnh chốt khay gửi web (web_jpeg: ảnh gốc thu nhỏ,
+    không vẽ gì), để web tự vẽ khung và cắt đúng viên.
     Thiếu kích thước ảnh / khung lỗi thì bbox=None (web vẫn hiện nhãn). Số không hợp lệ (NaN...) -> None,
     vì một giá trị hỏng làm web từ chối cả kết quả khay (mất luôn số lượng).
     """
@@ -1348,25 +1345,16 @@ def tray_objects(res, limit=500):
 
     size = res.get("image_size") or (None, None)
     iw, ih = num(size[0]), num(size[1])
-    frame = res.get("jpg_frame")
-    if iw and ih and iw > 0 and ih > 0 and frame and len(frame) == 3:
-        aw, ah, top = (num(v) for v in frame)
-    else:                                   # không biết ảnh gửi web: quy theo ảnh gốc
-        aw, ah, top = iw, ih, 0.0
-    if not (aw and ah and aw > 0 and ah > 0 and top is not None):
-        aw = ah = None
     out = []
     for o in (res.get("objects") or [])[:limit]:
         bbox = None
         b = o.get("bbox")
-        if iw and ih and iw > 0 and ih > 0 and aw and b and len(b) == 4:
+        if iw and ih and iw > 0 and ih > 0 and b and len(b) == 4:
             x, y, w, h = (num(v) for v in b)
             if None not in (x, y, w, h):
-                scale = aw / iw                 # ảnh gốc -> ảnh gửi web (cùng tỉ lệ ngang/dọc)
-                x0 = min(max(x * scale / aw, 0.0), 1.0)
-                y0 = min(max((y * scale + top) / ah, 0.0), 1.0)
-                bw = round(min(max(w * scale / aw, 0.0), 1.0 - x0), 5)
-                bh = round(min(max(h * scale / ah, 0.0), 1.0 - y0), 5)
+                x0, y0 = min(max(x / iw, 0.0), 1.0), min(max(y / ih, 0.0), 1.0)
+                bw = round(min(max(w / iw, 0.0), 1.0 - x0), 5)
+                bh = round(min(max(h / ih, 0.0), 1.0 - y0), 5)
                 if bw > 0 and bh > 0:
                     bbox = [round(x0, 5), round(y0, 5), bw, bh]
         rec = o.get("recognition") or {}
@@ -1381,6 +1369,25 @@ def tray_objects(res, limit=500):
     return out
 
 
+WEB_IMAGE_WIDTH = 960                    # ảnh chốt khay gửi web: rộng như ảnh annotate cũ (dung lượng tương đương)
+
+
+def web_jpeg(bgr):
+    """Ảnh gốc (BGR) -> JPEG sạch gửi web: thu nhỏ còn rộng WEB_IMAGE_WIDTH, không vẽ gì. Lỗi -> None."""
+    try:
+        if bgr is None:
+            return None
+        h, w = bgr.shape[:2]
+        if w > WEB_IMAGE_WIDTH:
+            bgr = cv2.resize(bgr, (WEB_IMAGE_WIDTH, max(1, round(h * WEB_IMAGE_WIDTH / w))),
+                             interpolation=cv2.INTER_AREA)
+        ok, buf = cv2.imencode(".jpg", bgr, [cv2.IMWRITE_JPEG_QUALITY, 85])
+        return buf.tobytes() if ok else None
+    except Exception as e:
+        print(f"[Web] Không tạo được ảnh gốc gửi web: {e}")
+        return None
+
+
 def _safe_tray_objects(res):
     """tray_objects nhưng không bao giờ làm hỏng chu trình: lỗi -> không gửi từng viên (số lượng vẫn gửi)."""
     try:
@@ -1390,7 +1397,7 @@ def _safe_tray_objects(res):
         return None
 
 
-def send_result(tray, res, jpg=None, batch_id=None):
+def send_result(tray, res, jpg=None, batch_id=None, raw_jpg=None):
     """Lưu bản dự phòng kết quả 1 khay vào results/ (JSON + ảnh). Trả về tên file (không đuôi).
 
     Việc gửi lên web làm riêng (WebClient), chạy nền để chu trình không phải chờ mạng.
@@ -1419,6 +1426,9 @@ def send_result(tray, res, jpg=None, batch_id=None):
     if jpg:
         with open(os.path.join(RESULT_DIR, name + ".jpg"), "wb") as f:
             f.write(jpg)
+    if raw_jpg:                              # ảnh sạch đã gửi web: nút "Thử lại" gửi lại đúng ảnh này
+        with open(os.path.join(RESULT_DIR, name + "_raw.jpg"), "wb") as f:
+            f.write(raw_jpg)
     print(f"[Auto] Khay {tray}: {payload['count']} viên, lỗi {defects} -> results/{name}.json")
     return name
 
@@ -1840,7 +1850,9 @@ class AutoCycle:
         self._set_step(f"Khay {tray}: chốt kết quả ({res['count']} viên)")
         batch_id = self.batch_id
         jpg = self.pill.jpg                   # ảnh chốt khay này (giữ lại: lần predict sau sẽ thay pill.jpg)
-        name = send_result(tray, res, jpg, batch_id)
+        # Web nhận ảnh gốc (sạch) và tự vẽ khung từ danh sách từng viên; không có thì gửi ảnh đã vẽ như cũ.
+        raw_jpg = web_jpeg(self.pill.last_bgr)
+        name = send_result(tray, res, jpg, batch_id, raw_jpg)
         counts = tray_counts(res)
         defects = sum(c["count"] for c in counts if c["label"] == "broken")
         item = {"tray": tray, "count": res["count"], "defective": defects,
@@ -1852,7 +1864,7 @@ class AutoCycle:
                         image="skip", image_msg="")
         else:
             item["web_msg"] = f"đang gửi lên mẻ {batch_id}..."
-            t = threading.Thread(target=self._upload, args=(item, batch_id, tray, counts, jpg, _safe_tray_objects(res)),
+            t = threading.Thread(target=self._upload, args=(item, batch_id, tray, counts, raw_jpg or jpg, _safe_tray_objects(res)),
                                  daemon=True)
             self._uploads.append(t)
             t.start()
@@ -2285,8 +2297,13 @@ def api_retry_image():
     if bid is None or tray not in (1, 2):
         return jsonify(ok=False, error="Thiếu hoặc sai batch_id / tray (1 hoặc 2)"), 400
     name = find_result(bid, tray)
-    jpg_path = os.path.join(RESULT_DIR, name + ".jpg") if name else None
-    if not jpg_path or not os.path.isfile(jpg_path):
+    jpg_path = None
+    if name:                                 # ưu tiên ảnh sạch đã gửi web; bản cũ chỉ có ảnh đã vẽ
+        for suffix in ("_raw.jpg", ".jpg"):
+            if os.path.isfile(os.path.join(RESULT_DIR, name + suffix)):
+                jpg_path = os.path.join(RESULT_DIR, name + suffix)
+                break
+    if not jpg_path:
         return jsonify(ok=False, error=f"Pi không còn ảnh khay {tray} của mẻ {bid}"), 404
     with open(jpg_path, "rb") as f:
         jpg = f.read()
