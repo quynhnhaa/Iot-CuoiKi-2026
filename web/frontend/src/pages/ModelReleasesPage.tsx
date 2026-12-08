@@ -724,7 +724,7 @@ function MachineModelPanel({ machine }: { machine: MachineStatus | null }) {
     <div className="machine-model-head"><strong>Máy đếm báo trực tiếp</strong><Badge status={result.status}>{result.label}</Badge></div>
     <dl className="meta-grid">
       <div><dt>Model trên máy</dt><dd className="nums">{onDisk}</dd></div>
-      {loaded && <div><dt>Đang nạp trong bộ nhớ</dt><dd className="nums">{loaded}</dd></div>}
+      {loaded && <div><dt>Model đang dùng (đã nạp)</dt><dd className="nums">{loaded}</dd></div>}
       <div><dt>Lần cập nhật gần nhất</dt><dd>{model.last_msg || '—'}{model.last_at ? <span className="hint"> · {model.last_at}</span> : null}</dd></div>
     </dl>
   </div>
