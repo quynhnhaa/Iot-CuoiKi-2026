@@ -189,7 +189,38 @@ def test_timeout_waits_for_ota_unit_and_reloads_if_it_switched(tmp_path):
     time.sleep(0.3)
     assert updater.updating, 'unit còn chạy thì chưa được coi là xong'
     updater._thread.join(10)
-    assert not updater.updating and reloaded == [True] and 'quá thời gian' in updater.last_msg
+    assert not updater.updating and reloaded == [True]
+    # Đã đổi bản xong (chỉ chậm): báo thành công, không báo lỗi quá thời gian
+    assert updater.last_ok is True and 'v2.1.0' in updater.last_msg and 'chậm' in updater.last_msg
+
+
+def test_timeout_without_switch_is_reported_as_failure(tmp_path):
+    models = tmp_path / 'models'
+    _release(models, '2.0.0')
+    _point_current(models, '2.0.0')
+    reloaded = []
+    updater = model_update.ModelUpdater(
+        str(models), f'{sys.executable} -c "import time; time.sleep(5)"', timeout=0.2,
+        active_command=f'{sys.executable} -c "import sys; sys.exit(3)"', poll_seconds=0.05)
+    assert updater.start(lambda: None, lambda: reloaded.append(True))[0]
+    updater._thread.join(10)
+    assert updater.last_ok is False and 'quá thời gian' in updater.last_msg and reloaded == []
+
+
+def test_broken_ota_release_is_not_reloaded_every_frame(tmp_path):
+    """Bản OTA nạp lỗi -> chương trình dùng bundle dự phòng và bỏ qua bản lỗi đó, tới khi có bản mới."""
+    pill_dir = tmp_path / 'hf-pill'
+    models = tmp_path / 'models'
+    _release(models, '2.0.0')
+    _release(models, '2.1.0')
+    _point_current(models, '2.0.0')
+    bad, _, _ = model_update.model_paths(str(pill_dir), str(models))
+    fallback, _, version = model_update.fallback_paths(str(pill_dir))
+    assert version is None and fallback == str(pill_dir / 'bundle')
+    assert model_update.loaded_is_stale(fallback, str(pill_dir), str(models))
+    assert not model_update.loaded_is_stale(fallback, str(pill_dir), str(models), ignore=bad)
+    _point_current(models, '2.1.0')                                          # admin xuất bản bản mới
+    assert model_update.loaded_is_stale(fallback, str(pill_dir), str(models), ignore=bad)
 
 
 def test_loaded_is_stale_detects_current_switched_outside_the_app(tmp_path):

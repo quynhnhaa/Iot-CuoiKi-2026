@@ -43,12 +43,24 @@ def model_paths(pill_dir: str, models_dir: str = MODELS_DIR) -> tuple[str, str, 
     config = os.path.join(cur, "runtime-config.json")
     if os.path.isfile(os.path.join(cur, "manifest.json")) and os.path.isfile(config):
         return os.path.realpath(cur), config, read_version(cur)
+    return fallback_paths(pill_dir)
+
+
+def fallback_paths(pill_dir: str) -> tuple[str, str, None]:
+    """Bundle chép tay trong hf-pill: dùng khi chưa có bản OTA hoặc bản OTA không nạp được."""
     return os.path.join(pill_dir, "bundle"), os.path.join(pill_dir, "runtime-config.json"), None
 
 
-def loaded_is_stale(loaded_dir: str | None, pill_dir: str, models_dir: str = MODELS_DIR) -> bool:
-    """True nếu model đang nạp không còn là bản current (vd OTA lúc khởi động máy đã đổi current)."""
-    return loaded_dir is not None and model_paths(pill_dir, models_dir)[0] != loaded_dir
+def loaded_is_stale(loaded_dir: str | None, pill_dir: str, models_dir: str = MODELS_DIR,
+                    ignore: str | None = None) -> bool:
+    """True nếu model đang nạp không còn là bản current (vd OTA lúc khởi động máy đã đổi current).
+
+    ignore: bản current đã nạp lỗi (đang dùng bundle dự phòng) -> không coi là bản mới cần nạp.
+    """
+    if loaded_dir is None:
+        return False
+    target = model_paths(pill_dir, models_dir)[0]
+    return target != loaded_dir and target != ignore
 
 
 def read_version(release_dir: str) -> str | None:
@@ -209,8 +221,13 @@ class ModelUpdater:
             after = _resolved_current(self.models_dir)
             if after and after != before:
                 on_switched()
-            msg = (f"OTA quá thời gian ({self.timeout:.0f}s)"
-                   + ("" if stopped else ", vẫn chưa dừng"))
+                # OTA chậm nhưng đã đổi bản xong: báo thành công, không báo lỗi "quá thời gian".
+                ok = stopped
+                msg = (f"Đã chuyển sang model v{self.version()} và nạp lại (OTA chậm hơn {self.timeout:.0f}s)"
+                       + ("" if stopped else ", pill-ota.service vẫn chưa dừng"))
+            else:
+                msg = (f"OTA quá thời gian ({self.timeout:.0f}s)"
+                       + ("" if stopped else ", vẫn chưa dừng"))
         except Exception as e:  # noqa: BLE001 - báo lên web thay vì làm chết luồng
             msg = f"{type(e).__name__}: {e}"
         finally:

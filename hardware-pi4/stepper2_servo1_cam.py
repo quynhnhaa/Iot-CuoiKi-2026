@@ -964,6 +964,7 @@ class PillAnalyzer:
         self.camera = camera
         self.model_version = None
         self.model_dir = None                   # thư mục model đang nạp: so với current để biết OTA đã đổi bản
+        self.bad_model_dir = None               # bản OTA nạp lỗi (đã dùng bundle dự phòng): không thử lại mỗi khung hình
         self.on = False
         self.loading = False
         self.waiting = False
@@ -1001,10 +1002,19 @@ class PillAnalyzer:
             self.MotionGate = gate_module.MotionGate
             # Model: bản OTA đang dùng (/opt/pill-counter/models/current), chưa có thì bundle chép tay.
             bundle_dir, config_path, version = model_update.model_paths(PILL_DIR)
-            cfg = infer.load_runtime_config(config_path)
-            cfg["threads"] = PILL_THREADS
             self.infer = infer
-            self.predictor = infer.Predictor(bundle_dir, keep_loaded=True, **cfg)
+            try:
+                self.predictor = self._new_predictor(bundle_dir, config_path)
+                self.bad_model_dir = None
+            except Exception as e:
+                fallback = model_update.fallback_paths(PILL_DIR)
+                if bundle_dir == fallback[0]:
+                    raise
+                # Bản OTA hỏng (không nạp được): dùng bundle chép tay trong hf-pill thay vì lỗi mọi khung hình.
+                print(f"[Pill] Không nạp được model OTA {bundle_dir}: {e} -> dùng bundle dự phòng")
+                self.bad_model_dir = bundle_dir
+                bundle_dir, config_path, version = fallback
+                self.predictor = self._new_predictor(bundle_dir, config_path)
             self.model_version = version
             self.model_dir = bundle_dir
             print(f"[Pill] Đã nạp model {'v' + version if version else '(bundle chép tay)'} từ {bundle_dir}")
@@ -1105,10 +1115,15 @@ class PillAnalyzer:
                 raise RuntimeError("model đã đóng")
             self._ensure_current_locked()
 
+    def _new_predictor(self, bundle_dir, config_path):
+        cfg = self.infer.load_runtime_config(config_path)
+        cfg["threads"] = PILL_THREADS
+        return self.infer.Predictor(bundle_dir, keep_loaded=True, **cfg)
+
     def _ensure_current_locked(self):
         # OTA không do chương trình này gọi (lần chạy lúc khởi động máy) cũng đổi current:
-        # thấy model đang nạp không còn là current thì bỏ và nạp bản mới.
-        if model_update.loaded_is_stale(self.model_dir, PILL_DIR):
+        # thấy model đang nạp không còn là current thì bỏ và nạp bản mới (trừ bản vừa nạp lỗi).
+        if model_update.loaded_is_stale(self.model_dir, PILL_DIR, ignore=self.bad_model_dir):
             print("[Pill] current đã đổi, nạp lại model")
             self._drop_locked()
         if self.predictor is None:
@@ -1808,7 +1823,8 @@ class AutoCycle:
             if self.pill.on:
                 self._set_step("Tắt predict tay...")
                 self.pill.stop_and_wait()
-            if self.pill.predictor is None or model_update.loaded_is_stale(self.pill.model_dir, PILL_DIR):
+            if self.pill.predictor is None or model_update.loaded_is_stale(
+                    self.pill.model_dir, PILL_DIR, ignore=self.pill.bad_model_dir):
                 self._set_step("Đang nạp model...")
             self.pill.ensure_loaded()
             self._check()
