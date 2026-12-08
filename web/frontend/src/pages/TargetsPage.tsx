@@ -399,19 +399,12 @@ export function TargetsPage() {
                           <JobResult job={job} />
                         </td>
                         <td className="cell-reason">
-                          {expandedLogs[job.id] ?? job.log ?? job.note ?? '—'}
-                          {job.log_truncated && !(job.id in expandedLogs) && (
-                            <>
-                              {' '}
-                              <button
-                                type="button"
-                                className="btn secondary sm"
-                                onClick={() => void expandJobLog(job.id)}
-                              >
-                                Xem đầy đủ
-                              </button>
-                            </>
-                          )}
+                          <JobLog
+                            job={job}
+                            log={expandedLogs[job.id] ?? job.log}
+                            canExpand={job.log_truncated && !(job.id in expandedLogs)}
+                            onExpand={() => void expandJobLog(job.id)}
+                          />
                         </td>
                         <td className="nums">{formatUtcTime(job.created_at)}</td>
                         <td className="nums">{formatUtcTime(job.finished_at)}</td>
@@ -462,6 +455,42 @@ function gateLook(release: TrainingJobRelease): { status: Status; label: string 
   if (!release.publishable) return { status: 'critical', label: 'Bị chặn' }
   if (release.warning_count > 0) return { status: 'warning', label: `Cảnh báo (${release.warning_count})` }
   return { status: 'good', label: 'Đạt' }
+}
+
+/** Ghi chú + dòng tóm tắt cuối, nhật ký train đầy đủ gấp lại trong khung chữ đều (giữ xuống dòng). */
+function JobLog({
+  job,
+  log,
+  canExpand,
+  onExpand,
+}: {
+  job: TrainingJob
+  log: string | null | undefined
+  canExpand: boolean
+  onExpand: () => void
+}) {
+  const lines = (log ?? '').split('\n').map((line) => line.trimEnd()).filter(Boolean)
+  const summary = lines.length > 0 ? lines[lines.length - 1] : null
+  if (!job.note && lines.length === 0) return <>—</>
+  return (
+    <div className="job-log-cell">
+      {job.note && <div className="job-note">{job.note}</div>}
+      {summary && (
+        <div className={job.status === 'failed' ? 'job-summary is-error' : 'job-summary'}>{summary}</div>
+      )}
+      {lines.length > 1 && (
+        <details className="job-log">
+          <summary>Nhật ký train ({lines.length} dòng)</summary>
+          <pre>{lines.join('\n')}</pre>
+          {canExpand && (
+            <button type="button" className="btn secondary sm" onClick={onExpand}>
+              Xem đầy đủ
+            </button>
+          )}
+        </details>
+      )}
+    </div>
+  )
 }
 
 function JobResult({ job }: { job: TrainingJob }) {

@@ -1746,3 +1746,47 @@ tfoot td {
   max-width: 640px;
   margin-bottom: var(--space-4);
 }
+
+/* Lịch sử train: ghi chú + tóm tắt, nhật ký gấp lại trong khung chữ đều */
+.job-log-cell {
+  display: grid;
+  gap: var(--space-1);
+  min-width: 36ch;
+}
+
+.job-note {
+  color: var(--ink);
+  font-weight: 500;
+}
+
+.job-summary {
+  color: var(--ink-secondary);
+}
+
+.job-summary.is-error {
+  color: var(--critical-ink);
+}
+
+.job-log summary {
+  cursor: pointer;
+  color: var(--accent);
+  font-size: var(--text-xs);
+  width: fit-content;
+}
+
+.job-log pre {
+  margin: var(--space-2) 0;
+  padding: var(--space-3);
+  max-height: 260px;
+  max-width: 72ch;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: var(--text-xs);
+  line-height: 1.55;
+  background: var(--surface-sunken);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius);
+  color: var(--ink-secondary);
+}
