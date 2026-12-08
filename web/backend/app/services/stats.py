@@ -10,9 +10,10 @@ he va giu nguyen UTC+7 tu 1975, nen offset co dinh la dung tuyet doi o day, lai
 khong keo theo goi `tzdata` — thu ma Windows khong co san va se lam
 `ZoneInfo('Asia/Ho_Chi_Minh')` nem loi ngay tren may dev.
 
-Viec dem tung nhan khong duoc viet lai o day: moi nhom su kien duoc dua cho
-`counters.summarize`, dung ham ma trang chi tiet me va ThingsBoard dang dung.
-Neu quy tac dem doi, no doi o mot cho.
+So vien lay tu ket qua khay (`tray_results`) ma may gui: cot correct / wrong / broken
+da duoc backend tinh va luu luc nhan ket qua (app/services/tray_verdict.py), o day chi
+cong lai. Moi me tinh vao ky cua ngay tao me, de so me va so vien cua mot ky luon khop.
+Me da huy khong tinh.
 
 Gop bang Python chu khong bang SQL: so su kien cua mot do an co quy mo nghin,
 va mot cau `GROUP BY` co dich mui gio se khac nhau giua SQLite va Postgres. Neu
@@ -25,8 +26,7 @@ from typing import Literal
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.models import Batch, PillEvent
-from app.services.counters import summarize
+from app.models import Batch, BatchStatus, TrayResult
 
 Period = Literal['day', 'week', 'month']
 PERIODS: tuple[str, ...] = ('day', 'week', 'month')
@@ -136,6 +136,13 @@ def _group(items: Iterable, period: str, attr: str) -> dict[date, list]:
     return grouped
 
 
+VERDICTS = ('correct', 'wrong', 'broken')
+
+
+def _empty() -> dict[str, int]:
+    return {'batches': 0, 'correct': 0, 'wrong': 0, 'broken': 0, 'total': 0}
+
+
 def summarize_periods(session: Session, period: str, first: date, last: date) -> list[dict]:
     """Mot dong cho moi ky trong khoang, theo thu tu thoi gian."""
     # `first` co the roi vao giua mot ky; lay tu dau ky do de con so cua ky dau
@@ -145,58 +152,37 @@ def summarize_periods(session: Session, period: str, first: date, last: date) ->
     naive_start = start_utc.replace(tzinfo=None)
     naive_end = end_utc.replace(tzinfo=None)
 
-    events = list(
-        session.scalars(
-            select(PillEvent)
-            .where(PillEvent.created_at >= naive_start)
-            .where(PillEvent.created_at < naive_end)
-            .where(PillEvent.route != 'EMPTY_FRAME')
-            .where(PillEvent.route != 'MULTIPLE_PILLS')
-        )
-    )
     batches = list(
         session.scalars(
             select(Batch)
             .where(Batch.created_at >= naive_start)
             .where(Batch.created_at < naive_end)
+            .where(Batch.status != BatchStatus.ABORTED)
         )
     )
+    trays: dict[int, list[TrayResult]] = {}
+    if batches:
+        for result in session.scalars(
+            select(TrayResult).where(TrayResult.batch_id.in_([batch.id for batch in batches]))
+        ):
+            trays.setdefault(result.batch_id, []).append(result)
 
-    by_event = _group(events, period, 'created_at')
-    by_batch = _group(batches, period, 'created_at')
+    sums: dict[date, dict[str, int]] = {}
+    for bucket, items in _group(batches, period, 'created_at').items():
+        row = sums.setdefault(bucket, _empty())
+        for batch in items:
+            row['batches'] += 1
+            for result in trays.get(batch.id, []):
+                for verdict in VERDICTS:
+                    row[verdict] += getattr(result, verdict) or 0
+        row['total'] = sum(row[verdict] for verdict in VERDICTS)
 
-    rows: list[dict] = []
-    for bucket in buckets_between(span_first, last, period):
-        counters = summarize(by_event.get(bucket, []))
-        rows.append(
-            {
-                'key': bucket.isoformat(),
-                'label': label_of(bucket, period),
-                'batches': len(by_batch.get(bucket, [])),
-                'observed': counters['observed'],
-                'confirmed': counters['confirmed'],
-                'observed_total': sum(counters['observed'].values()),
-                'confirmed_total': counters['confirmed_total'],
-                'accepted_total': counters['accepted_total'],
-            }
-        )
-    return rows
+    return [
+        {'key': bucket.isoformat(), 'label': label_of(bucket, period), **sums.get(bucket, _empty())}
+        for bucket in buckets_between(span_first, last, period)
+    ]
 
 
 def totals_of(rows: list[dict]) -> dict:
     """Tong ca khoang. Cong tu cac dong de bang va dong tong khong bao gio lech."""
-    observed: dict[str, int] = {}
-    confirmed: dict[str, int] = {}
-    for row in rows:
-        for route, count in row['observed'].items():
-            observed[route] = observed.get(route, 0) + count
-        for route, count in row['confirmed'].items():
-            confirmed[route] = confirmed.get(route, 0) + count
-    return {
-        'batches': sum(row['batches'] for row in rows),
-        'observed': observed,
-        'confirmed': confirmed,
-        'observed_total': sum(row['observed_total'] for row in rows),
-        'confirmed_total': sum(row['confirmed_total'] for row in rows),
-        'accepted_total': sum(row['accepted_total'] for row in rows),
-    }
+    return {field: sum(row[field] for row in rows) for field in ('batches', *VERDICTS, 'total')}

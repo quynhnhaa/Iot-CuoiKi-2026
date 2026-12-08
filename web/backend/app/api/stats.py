@@ -17,21 +17,8 @@ router = APIRouter(prefix='/stats', tags=['stats'])
 
 PERIOD_LABELS = {'day': 'ngày', 'week': 'tuần', 'month': 'tháng'}
 
-# Nhan nam duong dich bang tieng Viet cho file CSV.
-#
-# Frontend giu ban cua rieng no trong `components/ui.tsx` (`ROUTE_LOOK`), vi o
-# do nhan con di kem mau va icon. Hai noi, cung nam cai ten: doi ten o day thi
-# phai doi ca ben kia, neu khong file tai ve se goi khac man hinh.
-ROUTE_LABELS = {
-    'ACCEPTED': 'Đúng, nguyên',
-    'DEFECTIVE': 'Sứt, vỡ',
-    'WRONG_DRUG': 'Sai thuốc',
-}
-
-# Chi hai duong nay tung duoc tha xuong o, nen chi hai duong nay co so "da xac
-# nhan". Ba duong con lai luon bang 0 — dua chung vao file la tao ra ba cot so
-# khong vinh vien, dung cai loi ma giao dien vua phai sua.
-DROPPABLE = ('ACCEPTED', 'DEFECTIVE')
+# Cot so vien trong file CSV, cung ten voi giao dien.
+VERDICT_LABELS = {'correct': 'Đúng thuốc', 'wrong': 'Sai thuốc', 'broken': 'Viên bể'}
 
 # Chan truy van qua rong: mot bang vai nghin dong khong ai doc, ma van bat may
 # chu gop het tung ky mot.
@@ -79,21 +66,10 @@ def read_stats(
 
 
 def _csv_rows(rows: list[dict], totals: dict) -> list[list]:
-    header = ['Kỳ', 'Số mẻ', 'Camera soi']
-    header += [f'{ROUTE_LABELS[route]} (camera)' for route in ROUTE_LABELS]
-    header += [f'{ROUTE_LABELS[route]} (đã xác nhận)' for route in DROPPABLE]
-    header += ['Đã xác nhận rơi', 'Viên đạt']
+    header = ['Kỳ', 'Số mẻ', 'Tổng viên', *VERDICT_LABELS.values()]
 
     def line(label: str, row: dict) -> list:
-        return [
-            label,
-            row['batches'],
-            row['observed_total'],
-            *[row['observed'].get(route, 0) for route in ROUTE_LABELS],
-            *[row['confirmed'].get(route, 0) for route in DROPPABLE],
-            row['confirmed_total'],
-            row['accepted_total'],
-        ]
+        return [label, row['batches'], row['total'], *[row[key] for key in VERDICT_LABELS]]
 
     return [header, *(line(row['label'], row) for row in rows), line('Tổng', totals)]
 
@@ -114,7 +90,7 @@ def export_stats_csv(
     csv.writer(buffer, lineterminator='\r\n').writerows(_csv_rows(rows, stats.totals_of(rows)))
 
     # BOM o dau file. Excel tren Windows khong tu doan ra UTF-8: thieu BOM thi
-    # "Sứt, vỡ" mo ra thanh "Sá»©t, vá»¡". Trinh doc khac bo qua BOM nay.
+    # "Viên bể" mo ra thanh chu loi. Trinh doc khac bo qua BOM nay.
     body = ('﻿' + buffer.getvalue()).encode('utf-8')
     name = f'thong-ke-{period}-{first.isoformat()}-den-{last.isoformat()}.csv'
     return Response(

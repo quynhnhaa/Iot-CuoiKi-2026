@@ -5,17 +5,14 @@ from pydantic import BaseModel, Field
 
 
 class StatsTotals(BaseModel):
-    """Tong cua ca khoang."""
+    """Tong cua ca khoang (me da huy khong tinh)."""
 
     batches: int
-    observed: dict[str, int]
-    confirmed: dict[str, int]
-    # Tong so lan camera soi, ke ca lan bi loai ngay tu anh.
-    observed_total: int
-    # Vien da roi co cam bien xac nhan, ke ca vien loai.
-    confirmed_total: int
-    # Chi vien dat; day moi la so vien lay duoc.
-    accepted_total: int
+    # Vien theo ket luan so voi mau cua me (backend tinh luc nhan ket qua khay).
+    correct: int
+    wrong: int
+    broken: int
+    total: int
 
 
 class StatsRow(StatsTotals):

@@ -23,6 +23,8 @@ class TrayObject(BaseModel):
     defect: str | None = Field(default=None, max_length=32)
     p_defect: float | None = Field(default=None, ge=0, le=1)
     bbox: list[float] | None = Field(default=None, min_length=4, max_length=4)
+    # Backend tu tinh khi luu (correct / wrong / broken); may gui len thi bi tinh lai.
+    verdict: str | None = Field(default=None, max_length=16)
 
     @field_validator('bbox')
     @classmethod
@@ -68,6 +70,10 @@ def clean_objects(raw: list[Any] | None) -> list[dict] | None:
 
 class TrayResultRead(TrayResultIn):
     objects: list[TrayObject] | None = None
+    # Ket luan so voi mau cua me, backend tinh va luu khi nhan ket qua.
+    correct: int = 0
+    wrong: int = 0
+    broken: int = 0
     tray_number: int
     created_at: datetime
     updated_at: datetime

@@ -11,8 +11,9 @@ from app.api.batches import get_batch_or_404
 from app.api.deps import require_reader, require_recorder
 from app.config import get_settings
 from app.db import get_session
-from app.models import BatchStatus, TrayResult
+from app.models import BatchStatus, Target, TrayResult
 from app.schemas.tray_result import TrayResultIn, TrayResultRead, clean_objects
+from app.services.tray_verdict import summarize_counts, with_pill_verdicts
 
 router = APIRouter(prefix='/batches/{batch_id}/tray-results', tags=['tray-results'])
 
@@ -23,6 +24,9 @@ def serialize(result: TrayResult) -> dict:
         'counts': json.loads(result.counts_json),
         'image_path': result.image_path,
         'objects': json.loads(result.objects_json) if result.objects_json else None,
+        'correct': result.correct,
+        'wrong': result.wrong,
+        'broken': result.broken,
         'created_at': result.created_at,
         'updated_at': result.updated_at,
     }
@@ -64,9 +68,13 @@ def replace_tray_result(
             TrayResult.batch_id == batch_id, TrayResult.tray_number == tray_number
         )
     )
-    counts_json = json.dumps([item.model_dump() for item in payload.counts], ensure_ascii=False)
+    counts = [item.model_dump() for item in payload.counts]
+    counts_json = json.dumps(counts, ensure_ascii=False)
+    # Tinh ket luan mot lan o day roi luu: moi noi khac chi doc lai.
+    target = session.get(Target, batch.target_id)
+    summary = summarize_counts(counts, target)
     # Tung vien thuoc cung snapshot voi so luong: gui lai thi thay luon (khong gui = khong co).
-    objects = clean_objects(payload.objects)
+    objects = with_pill_verdicts(clean_objects(payload.objects), target)
     objects_json = None if objects is None else json.dumps(objects, ensure_ascii=False)
     if result is None:
         result = TrayResult(
@@ -75,11 +83,13 @@ def replace_tray_result(
             counts_json=counts_json,
             image_path=payload.image_path,
             objects_json=objects_json,
+            **summary,
         )
         session.add(result)
     else:
         result.counts_json = counts_json
         result.objects_json = objects_json
+        result.correct, result.wrong, result.broken = summary['correct'], summary['wrong'], summary['broken']
         # Gui lai so luong khong kem anh thi giu anh da co (may gui so luong truoc, anh sau).
         if payload.image_path is not None:
             result.image_path = payload.image_path
