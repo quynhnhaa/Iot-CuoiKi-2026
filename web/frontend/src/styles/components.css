@@ -2147,3 +2147,26 @@ tfoot td {
   outline-offset: 2px;
   border-radius: 3px;
 }
+
+/* "Từng viên": ảnh cắt từ ảnh chốt khay (background-position, không tải ảnh riêng). */
+.pill-thumb {
+  display: block;
+  width: 64px;
+  height: 64px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius);
+  background-color: var(--surface-raised);
+  background-repeat: no-repeat;
+}
+
+.pill-thumb.empty {
+  background-image: none;
+}
+
+.pill-table td {
+  vertical-align: middle;
+}
+
+.pill-label {
+  word-break: break-word;
+}

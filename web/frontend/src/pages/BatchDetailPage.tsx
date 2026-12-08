@@ -3,8 +3,9 @@ import { Link, useParams } from 'react-router-dom'
 import { AuthImage } from '../components/AuthImage'
 import { MachinePanel } from '../components/MachinePanel'
 import { RetryImageButton } from '../components/RetryImageButton'
+import { TrayPillRows, type PillVerdict } from '../components/TrayPills'
 import { Alert, Badge, BatchStatusBadge, Card, EmptyState, PageHeader, RouteBadge, Tile } from '../components/ui'
-import { api, type BatchDetail, type BatchStatus, type MachineStatus, type PillEvent, type Target, type TrayCount, type TrayResult } from '../lib/api'
+import { api, type BatchDetail, type BatchStatus, type MachineStatus, type PillEvent, type Target, type TrayCount, type TrayObject, type TrayResult } from '../lib/api'
 import { RoleGate } from '../lib/auth'
 import { useToast } from '../lib/toast'
 
@@ -41,10 +42,20 @@ function isBroken(label: string) {
   return ['broken', 'defective', 'cracked', 'vien be', 'sut vo', 'be vo'].includes(normalized(label))
 }
 
-function summarizeTray(counts: TrayCount[], target: Target | null): TraySummary {
-  const acceptedLabels = target
+function acceptedLabelsOf(target: Target | null) {
+  return target
     ? [target.recognition_label, target.code, target.name].filter((label): label is string => Boolean(label)).map(normalized)
     : []
+}
+
+/** Kết luận một viên giống cách tính theo khay: viên lỗi = bể (Pi gộp vào nhãn "broken"), còn lại so nhãn với mẫu. */
+function pillVerdict(pill: TrayObject, acceptedLabels: string[]): PillVerdict {
+  if (pill.defect === 'DEFECTIVE' || (pill.label && isBroken(pill.label))) return 'broken'
+  return pill.label && acceptedLabels.includes(normalized(pill.label)) ? 'correct' : 'wrong'
+}
+
+function summarizeTray(counts: TrayCount[], target: Target | null): TraySummary {
+  const acceptedLabels = acceptedLabelsOf(target)
   return counts.reduce<TraySummary>((summary, item) => {
     summary.total += item.count
     if (isBroken(item.label)) summary.broken += item.count
@@ -114,6 +125,13 @@ export function BatchDetailPage() {
   const filteredEvents = selectedTray === 'all'
     ? visibleEvents
     : visibleEvents.filter((event) => event.tray_number === selectedTray)
+  // "Từng viên": danh sách máy gửi kèm kết quả khay. Bản máy cũ (sự kiện từng viên) vẫn hiện bảng cũ.
+  const acceptedLabels = acceptedLabelsOf(target)
+  const pillTrays = TRAYS.map((tray) => trayResults.find((result) => result.tray_number === tray))
+    .filter((result): result is TrayResult => Boolean(result?.objects?.length))
+  const pillTotal = pillTrays.reduce((total, result) => total + (result.objects?.length ?? 0), 0)
+  const shownPillTrays = selectedTray === 'all' ? pillTrays : pillTrays.filter((result) => result.tray_number === selectedTray)
+  const shownPills = shownPillTrays.reduce((total, result) => total + (result.objects?.length ?? 0), 0)
   const summaries = TRAYS.map((tray) => summarizeTray(
     trayResults.find((result) => result.tray_number === tray)?.counts ?? [], target,
   ))
@@ -184,12 +202,20 @@ export function BatchDetailPage() {
       </Card>
 
       <section className="card"><div className="card-header">
-        <div><h2>Từng viên</h2><p className="hint">{filteredEvents.length} / {visibleEvents.length} viên</p></div>
+        <div><h2>Từng viên</h2><p className="hint">{pillTotal
+          ? `${shownPills} / ${pillTotal} viên · ảnh cắt từ ảnh chốt khay`
+          : `${filteredEvents.length} / ${visibleEvents.length} viên`}</p></div>
         <label className="table-filter"><span>Khay</span><select value={selectedTray} onChange={(event) => setSelectedTray(event.target.value === 'all' ? 'all' : Number(event.target.value))}>
           <option value="all">Tất cả khay</option>{TRAYS.map((tray) => <option key={tray} value={tray}>Khay {tray}</option>)}
         </select></label>
       </div>
-      {visibleEvents.length === 0 ? <EmptyState icon="pill" title="Chưa có viên nào được ghi nhận">Thiết bị sẽ đẩy kết quả soi từng viên vào đây khi mẻ đang chạy.</EmptyState>
+      {pillTotal > 0 ? (shownPills === 0
+        ? <EmptyState icon="inbox" title="Khay này chưa có viên nào">Chọn khay khác hoặc xem tất cả khay.</EmptyState>
+        : <div className="table-wrap"><table className="pill-table"><thead><tr><th>Ảnh</th><th className="num">#</th><th>Khay</th><th>Nhãn AI</th><th className="num">Độ tin cậy</th><th>Kết luận</th><th className="num">Khả năng lỗi</th></tr></thead><tbody>
+          {shownPillTrays.map((result) => <TrayPillRows key={result.tray_number} tray={result.tray_number} objects={result.objects ?? []}
+            imagePath={result.image_path} version={result.updated_at} verdict={(pill) => pillVerdict(pill, acceptedLabels)} />)}
+        </tbody></table></div>)
+      : visibleEvents.length === 0 ? <EmptyState icon="pill" title="Chưa có viên nào được ghi nhận">Máy gửi danh sách từng viên kèm kết quả mỗi khay khi chốt khay.</EmptyState>
         : filteredEvents.length === 0 ? <EmptyState icon="inbox" title="Khay này chưa có lần soi nào">Chọn khay khác hoặc xem tất cả khay.</EmptyState>
         : <div className="table-wrap"><table><thead><tr><th className="num">#</th><th>Lúc</th><th>Khay</th><th>Kết quả</th><th>Lý do</th></tr></thead><tbody>
           {filteredEvents.map((event) => <tr key={event.id}><td className="num">{event.sequence}</td><td className="hint">{new Date(event.created_at).toLocaleTimeString('vi-VN')}</td><td>{event.tray_number ? `Khay ${event.tray_number}` : 'Chưa gán khay'}</td><td><RouteBadge route={event.route} /></td><td className="cell-reason">{event.reason}</td></tr>)}

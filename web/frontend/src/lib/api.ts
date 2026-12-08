@@ -207,10 +207,22 @@ export type PillEvent = {
 /** Snapshot AI: so vien cua tung nhan trong mot khay. */
 export type TrayCount = { label: string; count: number }
 
+/** Một viên máy nhận ra trong khay; bbox = [x, y, rộng, cao] tỉ lệ 0-1 của ảnh chốt khay. */
+export type TrayObject = {
+  id: number
+  label: string | null
+  confidence: number | null
+  defect: string | null
+  p_defect: number | null
+  bbox: number[] | null
+}
+
 export type TrayResult = {
   tray_number: number
   counts: TrayCount[]
   image_path: string | null
+  /** null = máy không gửi từng viên (bản cũ). */
+  objects?: TrayObject[] | null
   created_at: string
   updated_at: string
 }
