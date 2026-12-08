@@ -237,11 +237,29 @@ def test_tray_result_stores_each_pill_with_its_box(client, roles):
 
 
 @pytest.mark.parametrize('bbox', [[0.8, 0.1, 0.3, 0.2], [-0.1, 0.1, 0.2, 0.2], [0.1, 0.1, 0, 0.2], [0.1, 0.2, 0.3]])
-def test_tray_result_rejects_boxes_outside_the_image(client, roles, bbox):
+def test_bad_box_is_dropped_without_losing_the_tray_counts(client, roles, bbox):
     batch = running_batch(client, roles)
     response = client.put(
         f'/api/batches/{batch["id"]}/tray-results/1',
-        json={'counts': [], 'objects': [{'id': 1, 'bbox': bbox}]},
+        json={'counts': [{'label': 'drug_a', 'count': 1}],
+              'objects': [{'id': 1, 'label': 'drug_a', 'bbox': bbox}, 'rac', {'id': 0}]},
         headers=roles['operator'],
     )
-    assert response.status_code == 422
+    assert response.status_code == 200
+    body = response.json()
+    assert body['counts'] == [{'label': 'drug_a', 'count': 1}]
+    assert body['objects'] == [{'id': 1, 'label': 'drug_a', 'confidence': None, 'defect': None,
+                                'p_defect': None, 'bbox': None}]
+
+
+def test_old_database_gets_the_objects_column(tmp_path):
+    from sqlalchemy import create_engine, inspect, text
+
+    from app.schema_upgrade import ensure_added_columns
+
+    engine = create_engine(f'sqlite:///{tmp_path / "old.db"}')
+    with engine.begin() as connection:
+        connection.execute(text('CREATE TABLE tray_results (id INTEGER PRIMARY KEY, counts_json TEXT)'))
+    assert ensure_added_columns(engine) == ['tray_results.objects_json']
+    assert 'objects_json' in {c['name'] for c in inspect(engine).get_columns('tray_results')}
+    assert ensure_added_columns(engine) == []

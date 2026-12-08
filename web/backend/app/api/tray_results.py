@@ -12,7 +12,7 @@ from app.api.deps import require_reader, require_recorder
 from app.config import get_settings
 from app.db import get_session
 from app.models import BatchStatus, TrayResult
-from app.schemas.tray_result import TrayResultIn, TrayResultRead
+from app.schemas.tray_result import TrayResultIn, TrayResultRead, clean_objects
 
 router = APIRouter(prefix='/batches/{batch_id}/tray-results', tags=['tray-results'])
 
@@ -66,10 +66,8 @@ def replace_tray_result(
     )
     counts_json = json.dumps([item.model_dump() for item in payload.counts], ensure_ascii=False)
     # Tung vien thuoc cung snapshot voi so luong: gui lai thi thay luon (khong gui = khong co).
-    objects_json = (
-        None if payload.objects is None
-        else json.dumps([item.model_dump() for item in payload.objects], ensure_ascii=False)
-    )
+    objects = clean_objects(payload.objects)
+    objects_json = None if objects is None else json.dumps(objects, ensure_ascii=False)
     if result is None:
         result = TrayResult(
             batch_id=batch_id,

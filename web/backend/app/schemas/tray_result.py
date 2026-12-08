@@ -1,6 +1,7 @@
 from datetime import datetime
+from typing import Any
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, ValidationError, field_validator
 
 
 class TrayCount(BaseModel):
@@ -40,11 +41,33 @@ class TrayResultIn(BaseModel):
     # Rong = may da dem va khay khong co vien nao (khac voi chua gui ket qua).
     counts: list[TrayCount] = Field(max_length=100)
     image_path: str | None = Field(default=None, max_length=512)
-    # None = may cu khong gui tung vien (giao dien chi hien so luong).
-    objects: list[TrayObject] | None = Field(default=None, max_length=500)
+    # None = may cu khong gui tung vien (giao dien chi hien so luong). Nhan long (list tho) roi
+    # loc tung vien o clean_objects: mot vien hong khong duoc lam mat ca so luong cua khay.
+    objects: list[Any] | None = None
+
+
+MAX_TRAY_OBJECTS = 500
+
+
+def clean_objects(raw: list[Any] | None) -> list[dict] | None:
+    """Giu vien hop le; khung sai thi bo khung, vien sai han thi bo vien; toi da MAX_TRAY_OBJECTS."""
+    if raw is None:
+        return None
+    cleaned = []
+    for item in raw[:MAX_TRAY_OBJECTS]:
+        if not isinstance(item, dict):
+            continue
+        for candidate in (item, {**item, 'bbox': None}):
+            try:
+                cleaned.append(TrayObject.model_validate(candidate).model_dump())
+                break
+            except ValidationError:
+                continue
+    return cleaned
 
 
 class TrayResultRead(TrayResultIn):
+    objects: list[TrayObject] | None = None
     tray_number: int
     created_at: datetime
     updated_at: datetime
