@@ -1945,7 +1945,7 @@ class AutoCycle:
 
             # ----- Khay 2 -----
             self.phase = "move"
-            self.pill.last_result = None      # khay đang chạy: khung của khay 1 không còn khớp hình
+            self.pill.last_result = None      # đang đổi khay: khung của khay 1 không còn khớp hình
             self._set_step(f"Servo 2 quay tới {SERVO2_TRAY2_ANGLE}° sang khay 2")
             self._servo2(SERVO2_TRAY2_ANGLE)
             if c["pause"] > 0:
@@ -2324,10 +2324,10 @@ def api_retry_image():
 
 
 # ---------- cấu hình cho web quản lý (trang "Cấu hình máy") ----------
-# Chép từ stepper2_servo1_cam.py; phần cứng dùng SERVO2_HARDWARE_FIELDS (1 động cơ bước + servo 2).
 # hardware.json chỉ được đọc lúc khởi động (chân GPIO, PWM đã được cấp cho động cơ), nên lưu
 # xong phải CHẠY LẠI chương trình mới có hiệu lực. HW_SAVED là nội dung đang nằm trong file;
 # HW là cái chương trình đang thực sự dùng. Hai cái khác nhau -> restart_required.
+# Bản này dùng mô tả phần cứng riêng (config.SERVO2_HARDWARE_FIELDS): 1 động cơ bước + 2 servo.
 HW_SAVED = copy.deepcopy(HW)
 PROCESS_FIELDS = [
     config_files.field(k, label, "int" if float(step).is_integer() else "float", lo, hi, step, unit, group)
@@ -2378,8 +2378,9 @@ PREVIEW_WIDTH = 720           # ảnh xem trước gửi cho web (nhẹ, đủ t
 def _config_sections():
     return [
         {"name": "hardware", "title": "Phần cứng", "apply": "restart",
-         "fields": config_files.SERVO2_HARDWARE_FIELDS, "values": HW_SAVED,
-         "defaults": config_files.DEFAULTS["hardware"]},
+         "fields": config_files.SERVO2_HARDWARE_FIELDS,
+         "values": config_files.servo2_hardware_form(HW_SAVED),
+         "defaults": config_files.servo2_hardware_form(config_files.DEFAULTS["hardware"])},
         {"name": "process", "title": "Chu trình tự động", "apply": "live",
          "fields": PROCESS_FIELDS, "values": dict(auto.cfg),
          "defaults": {spec["key"]: _PD[spec["key"]] for spec in PROCESS_FIELDS}},
@@ -2487,8 +2488,7 @@ def api_config_save(name):
         if reset:
             merged = copy.deepcopy(config_files.DEFAULTS["hardware"])
         else:
-            clean, errors = config_files.validate_hardware(HW_SAVED, d.get("values"),
-                                                           config_files.SERVO2_HARDWARE_FIELDS)
+            clean, errors = config_files.validate_hardware_servo2(HW_SAVED, d.get("values"))
             if errors:
                 return jsonify(ok=False, errors=errors,
                                error=config_files.error_text(config_files.SERVO2_HARDWARE_FIELDS, errors)), 400

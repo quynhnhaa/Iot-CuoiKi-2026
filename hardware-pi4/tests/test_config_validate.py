@@ -17,46 +17,67 @@ def check(values):
     return config.validate_hardware(copy.deepcopy(HW), values)
 
 
-SERVO2_KEYS = {key for key in HW if key.startswith("servo2_")}
-
-
 def test_every_default_is_described_and_valid():
-    # hardware.json dùng chung cho 2 bản: stepper2_servo1 không dùng các khoá servo2_*,
-    # stepper1_servo2 không dùng stepper_pins (thay bằng servo2_stepper1_pins).
-    assert {spec["key"] for spec in config.HARDWARE_FIELDS} == set(HW) - SERVO2_KEYS
-    stepper2 = {k: v for k, v in HW.items() if k not in SERVO2_KEYS}
-    clean, errors = check(copy.deepcopy(stepper2))
+    # Mỗi khoá mặc định phải có ô nhập trên web ở ít nhất một bản chương trình.
+    described = {spec["key"] for spec in config.HARDWARE_FIELDS}
+    servo2 = {spec["key"] for spec in config.SERVO2_HARDWARE_FIELDS}
+    assert described | servo2 == set(HW)
+    stepper2 = {key: value for key, value in copy.deepcopy(HW).items() if key in described}
+    clean, errors = check(stepper2)
     assert errors == {}
     assert clean == stepper2
 
 
+# ---------- bản servo 2 (stepper1_servo2_cam.py) ----------
+
 def check_servo2(values):
-    return config.validate_hardware(copy.deepcopy(HW), values, config.SERVO2_HARDWARE_FIELDS)
+    return config.validate_hardware_servo2(copy.deepcopy(HW), values)
 
 
-def test_servo2_fields_describe_every_key_it_uses_and_defaults_are_valid():
-    assert {spec["key"] for spec in config.SERVO2_HARDWARE_FIELDS} == set(HW) - {"stepper_pins"}
-    servo2 = {k: v for k, v in HW.items() if k != "stepper_pins"}
-    clean, errors = check_servo2(copy.deepcopy(servo2))
+def test_servo2_defaults_round_trip_through_web_form():
+    form = config.servo2_hardware_form(HW)
+    assert form["servo2_stepper1_pins"] == {"1": HW["servo2_stepper1_pins"]}
+    assert "stepper_pins" not in form           # bản này không có động cơ bước 2
+    clean, errors = check_servo2(form)
     assert errors == {}
-    assert clean == servo2
+    # Lưu lại đúng dạng file: chân động cơ 1 là danh sách 4 chân.
+    assert clean == {key: HW[key] for key in form}
 
 
-def test_servo2_pin_conflicts_and_angles_are_rejected():
-    _, errors = check_servo2({"servo2_pin": 5})                 # trùng chân động cơ bước
-    assert "servo2_pin" in errors
-    _, errors = check_servo2({"servo2_pin": 18})                # trùng chân servo 1
-    assert "servo2_pin" in errors
+def test_servo2_pins_need_exactly_motor_1():
+    _, errors = check_servo2({"servo2_stepper1_pins": {"1": [5, 6, 13, 16], "2": [20, 21, 22, 23]}})
+    assert "servo2_stepper1_pins" in errors
+    _, errors = check_servo2({"servo2_stepper1_pins": {"1": [5, 6, 13, 13]}})
+    assert "khác nhau" in errors["servo2_stepper1_pins"]
+
+
+def test_servo2_pin_conflicts_are_rejected():
+    _, errors = check_servo2({"servo2_pin": 13})
+    assert errors == {"servo2_pin": "trùng với một chân của động cơ bước"}
+    _, errors = check_servo2({"servo2_pin": 18})
+    assert errors == {"servo2_pin": "trùng với chân servo 1"}
+    _, errors = check_servo2({"servo_pin": 16})
+    assert errors == {"servo_pin": "trùng với một chân của động cơ bước"}
+
+
+def test_servo2_hardware_pwm_channels_cannot_be_swapped():
+    # Đổi chéo 2 chân PWM phần cứng (19 và 18 không trùng chân động cơ 1 mặc định).
+    _, errors = check_servo2({"servo_pin": 19, "servo2_pin": 18})
+    assert set(errors) == {"servo_pin", "servo2_pin"}
+    _, errors = check_servo2({"servo_pin": 17})        # PWM phần mềm: được
+    assert errors == {}
+
+
+def test_servo2_angles_must_be_ordered():
     _, errors = check_servo2({"servo2_min_angle": 180, "servo2_max_angle": 90})
-    assert "servo2_min_angle" in errors
-    _, errors = check_servo2({"servo2_stepper1_pins": [5, 6, 13, 13]})
-    assert "servo2_stepper1_pins" in errors
-    _, errors = check_servo2({"servo2_stepper1_pins": [5, 6, 13]})
-    assert "servo2_stepper1_pins" in errors
-    _, errors = check_servo2({"servo_pin": 16})                 # servo 1 trùng IN4 của động cơ bước
-    assert "servo_pin" in errors
-    # stepper_pins (của bản 2 động cơ bước) không phải khoá của bản servo 2
-    assert "stepper_pins" in check_servo2({"stepper_pins": HW["stepper_pins"]})[1]
+    assert set(errors) == {"servo2_min_angle"}
+    _, errors = check_servo2({"servo2_tray2_angle": 5})
+    assert errors == {"servo2_tray2_angle": "phải từ 8 đến 180"}
+
+
+def test_servo2_rejects_stepper2_key():
+    _, errors = check_servo2({"stepper_pins": HW["stepper_pins"]})
+    assert set(errors) == {"stepper_pins"}
 
 
 def test_out_of_range_is_rejected_not_clamped():

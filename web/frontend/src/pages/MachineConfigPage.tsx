@@ -37,7 +37,7 @@ const APPLY_NOTE: Record<MachineConfigSection['apply'], string> = {
 }
 
 function isPins(value: MachineConfigValue | undefined): value is StepperPins {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
+  return typeof value === 'object' && value !== null
 }
 
 function toDraft(section: MachineConfigSection): Draft {
@@ -48,16 +48,14 @@ function toDraft(section: MachineConfigSection): Draft {
     else if (field.kind === 'choice') draft[field.key] = value === null || value === undefined ? '' : String(value)
     else if (field.kind === 'pins') {
       const pins = isPins(value) ? value : {}
+      // Pi nói ô này có những động cơ nào (bản servo 2 chỉ có động cơ 1).
+      const motors = field.motors ?? Object.keys(MOTOR_LABEL)
       draft[field.key] = Object.fromEntries(
-        Object.keys(MOTOR_LABEL).map((motor) => [
+        motors.map((motor) => [
           motor,
           PIN_LABEL.map((_, index) => String(pins[motor]?.[index] ?? '')),
         ]),
       )
-    } else if (field.kind === 'pins4') {
-      // 4 chân của MỘT động cơ bước (bản stepper1_servo2): dùng chung ô nhập với "pins", chỉ 1 dòng.
-      const pins = Array.isArray(value) ? value : []
-      draft[field.key] = { '1': PIN_LABEL.map((_, index) => String(pins[index] ?? '')) }
     } else draft[field.key] = value === null || value === undefined ? '' : String(value)
   }
   return draft
@@ -67,7 +65,6 @@ function formatValue(value: MachineConfigValue | undefined, unit: string): strin
   if (value === null || value === undefined) return 'không dùng'
   if (typeof value === 'boolean') return value ? 'bật' : 'tắt'
   if (typeof value === 'string') return value
-  if (Array.isArray(value)) return value.join(', ')       // pins4: 4 chân của 1 động cơ bước
   if (isPins(value)) {
     return Object.entries(value)
       .map(([motor, pins]) => `${MOTOR_LABEL[motor] ?? motor}: ${pins.join(', ')}`)
@@ -109,15 +106,6 @@ function parseField(field: MachineConfigField, raw: Draft[string]): Parsed {
       }
     }
     return { ok: true, value: pins }
-  }
-  if (field.kind === 'pins4') {
-    const out: number[] = []
-    for (const cell of (raw as Record<string, string[]>)['1'] ?? []) {
-      const parsed = parseNumber(cell, { ...field, kind: 'int', nullable: false })
-      if (!parsed.ok) return { ok: false, error: `mỗi chân ${parsed.error}` }
-      out.push(parsed.value as number)
-    }
-    return { ok: true, value: out }
   }
   return parseNumber(raw as string, field)
 }
@@ -240,7 +228,7 @@ function SectionCard({
                 .filter(Boolean)
                 .join(' ')
 
-              if (field.kind === 'pins' || field.kind === 'pins4') {
+              if (field.kind === 'pins') {
                 const pins = draft[field.key] as Record<string, string[]>
                 return (
                   <div className={`field config-pins${error ? ' invalid' : ''}`} key={field.key}>

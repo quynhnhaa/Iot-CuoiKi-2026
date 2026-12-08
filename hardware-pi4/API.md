@@ -162,6 +162,10 @@ Content-Type: application/json
   `default_rpm` ≤ `max_rpm`, xung 0° < xung 180°) được kiểm tra trên cấu hình sau khi gộp.
 - `process`: có hiệu lực ngay cho chu trình kế tiếp. `hardware`: chỉ ghi file, **phải chạy lại
   chương trình** (chân GPIO và PWM được cấp lúc khởi động).
+- Nhóm `hardware` tuỳ bản chương trình. Bản `stepper1_servo2_cam.py` (1 động cơ bước + 2 servo, bản máy
+  đang dùng) mô tả bằng `config.SERVO2_HARDWARE_FIELDS`: chân động cơ 1 (`servo2_stepper1_pins`, gửi dạng
+  `{"1": [4 chân]}`, ô `pins` có `motors: ["1"]`), chân / góc / tốc độ servo 2; không có `stepper_pins`.
+  Bản `stepper2_servo1_cam.py` dùng `config.HARDWARE_FIELDS`.
 - `camera`: có hiệu lực ngay (đổi khung / zoom / tương phản / độ đậm màu thì Pi bỏ ảnh mốc màu, cần khoá
   lại bằng giấy trắng thì mới tự bù màu được).
 - Như các API khác của Pi, hai API này không có khoá: chỉ dùng trong mạng ZeroTier riêng.
