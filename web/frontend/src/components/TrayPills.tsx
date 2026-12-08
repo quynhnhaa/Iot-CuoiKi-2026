@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 
-import { api, type TrayObject } from '../lib/api'
+import { type TrayObject } from '../lib/api'
+import { loadSharedBlob } from '../lib/sharedImage'
 import { Badge } from './ui'
 
 export type PillVerdict = 'correct' | 'wrong' | 'broken'
@@ -13,7 +14,7 @@ const VERDICT_LOOK: Record<PillVerdict, { status: 'good' | 'critical' | 'warning
 
 type TrayImage = { url: string; width: number; height: number }
 
-/** Tải ảnh chốt khay (cần token) một lần cho cả khay, kèm kích thước thật để cắt từng viên. */
+/** Ảnh chốt khay (dùng chung lần tải với mục "Ảnh theo khay"), kèm kích thước thật để cắt từng viên. */
 function useTrayImage(src: string | null, version?: string): TrayImage | null {
   const [image, setImage] = useState<TrayImage | null>(null)
   useEffect(() => {
@@ -21,9 +22,11 @@ function useTrayImage(src: string | null, version?: string): TrayImage | null {
     if (!src) return
     let cancelled = false
     let url: string | null = null
-    const controller = new AbortController()
     const load = src.startsWith('/api/')
-      ? api.getProtectedFile(src, controller.signal).then((blob) => (url = URL.createObjectURL(blob)))
+      ? loadSharedBlob(src, version).then((blob) => {
+        if (cancelled) throw new Error('cancelled')
+        return (url = URL.createObjectURL(blob))
+      })
       : Promise.resolve(src)
     load.then((objectUrl) => {
       const img = new Image()
@@ -32,7 +35,6 @@ function useTrayImage(src: string | null, version?: string): TrayImage | null {
     }).catch(() => undefined)
     return () => {
       cancelled = true
-      controller.abort()
       if (url) URL.revokeObjectURL(url)
     }
   }, [src, version])

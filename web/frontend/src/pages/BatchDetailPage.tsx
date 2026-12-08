@@ -196,7 +196,7 @@ export function BatchDetailPage() {
             {trayResult && !trayResult.image_path && machine?.enabled && (batch.status === 'running' || batch.status === 'done') && tray <= 2 && (
               <RetryImageButton batchId={batch.id} tray={tray} label="Gửi lại ảnh từ máy" onDone={afterImageRetry} />
             )}
-            {trayResult?.image_path || trayEvent?.image_path ? <AuthImage src={trayResult?.image_path ?? trayEvent?.image_path ?? ''} version={trayResult?.updated_at} alt={`Ảnh chốt kết quả khay ${tray}`} /> : <div className="tray-image-empty">Chưa có ảnh cho khay này</div>}
+            {trayResult?.image_path || trayEvent?.image_path ? <AuthImage src={trayResult?.image_path ?? trayEvent?.image_path ?? ''} version={trayResult?.updated_at} alt={`Ảnh chốt kết quả khay ${tray}`} shared /> : <div className="tray-image-empty">Chưa có ảnh cho khay này</div>}
           </article>
         })}</div>
       </Card>
