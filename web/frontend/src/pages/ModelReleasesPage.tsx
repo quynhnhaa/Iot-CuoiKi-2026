@@ -308,7 +308,7 @@ export function ModelReleasesPage() {
                           {gate.is_rollback && gate.publishable && <div className="hint">Cho phép rollback</div>}
                         </div>
                       </td>
-                      <td>
+                      <td className="release-eval">
                         {hasMetrics ? (
                           <div className="job-result">
                             <dl className="job-metrics">
@@ -349,8 +349,10 @@ export function ModelReleasesPage() {
                       </td>
                       <td className="nums">
                         <div>{formatBytes(rel.size_bytes)}</div>
-                        <div className="muted" title={rel.sha256}>
-                          <code>{rel.sha256.slice(0, 12)}…</code>
+                        <div className="muted">
+                          <code className="tooltip" tabIndex={0} data-tooltip={rel.sha256} aria-label={`SHA-256 ${rel.sha256}`}>
+                            {rel.sha256.slice(0, 12)}…
+                          </code>
                         </div>
                       </td>
                       <td className="nums">
@@ -362,7 +364,7 @@ export function ModelReleasesPage() {
                           </div>
                         )}
                       </td>
-                      <td>
+                      <td className="release-notes">
                         <div className="job-log-cell">
                           <div className={rel.changelog ? 'job-note' : 'job-note is-empty'}>
                             {rel.changelog || 'Không có ghi chú'}

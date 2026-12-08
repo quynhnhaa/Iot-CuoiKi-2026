@@ -1971,9 +1971,18 @@ tfoot td {
   gap: var(--space-2);
 }
 
-.release-table .job-log-cell {
-  min-width: 26ch;
-  max-width: 38ch;
+/* Cố định độ rộng 2 cột hay mở / gấp nội dung: bấm "Lưu ý" hay "Chi tiết" chỉ làm dòng cao lên,
+   không làm các cột khác nhảy. */
+.release-table td.release-notes,
+.release-table td.release-notes .job-log-cell {
+  width: 36ch;
+  min-width: 36ch;
+  max-width: 36ch;
+}
+
+.release-table td.release-eval {
+  width: 46ch;
+  min-width: 46ch;
 }
 
 .gate-more summary {
@@ -1990,4 +1999,48 @@ tfoot td {
   font-size: var(--text-xs);
   line-height: 1.5;
   color: var(--ink-secondary);
+}
+
+/* Tooltip chữ (vd SHA-256 bị cắt "…"): hiện khi rê chuột hoặc focus bằng bàn phím */
+.tooltip {
+  position: relative;
+  cursor: help;
+  border-bottom: 1px dotted currentColor;
+}
+
+.tooltip::after {
+  content: attr(data-tooltip);
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 6px);
+  z-index: 20;
+  width: max-content;
+  max-width: 340px;
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--radius);
+  background: var(--ink);
+  color: #fff;
+  font-size: var(--text-xs);
+  line-height: 1.4;
+  white-space: normal;
+  word-break: break-all;
+  box-shadow: 0 6px 20px rgba(16, 23, 50, 0.25);
+  opacity: 0;
+  visibility: hidden;
+  transform: translateY(2px);
+  transition: opacity 120ms ease, transform 120ms ease, visibility 120ms;
+  pointer-events: none;
+}
+
+.tooltip:hover::after,
+.tooltip:focus-visible::after {
+  opacity: 1;
+  visibility: visible;
+  transform: translateY(0);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tooltip::after {
+    transition: none;
+  }
 }
