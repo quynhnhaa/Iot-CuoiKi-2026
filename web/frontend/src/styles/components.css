@@ -2253,16 +2253,66 @@ tfoot td {
   width: 100%;
 }
 
-.pill-dialog-mark {
+/* Khung từng viên web tự vẽ trên ảnh khay (ảnh máy gửi là ảnh sạch) */
+.tray-image-frame {
+  position: relative;
+}
+
+.pill-box {
+  --pill-box: #1f9d55;
   position: absolute;
-  border: 3px solid #f2c94c;
-  border-radius: 4px;
-  box-shadow: 0 0 0 9999px rgba(16, 23, 50, 0.35);
+  border: 2px solid var(--pill-box);
+  border-radius: 3px;
   pointer-events: none;
+}
+
+.pill-box.is-wrong { --pill-box: #d64545; }
+.pill-box.is-broken { --pill-box: #e0a100; }
+
+.pill-box.is-selected {
+  border-width: 3px;
+  box-shadow: 0 0 0 9999px rgba(16, 23, 50, 0.4);
+  z-index: 1;
+}
+
+.pill-box.is-dim {
+  opacity: 0.55;
+}
+
+.pill-box-label {
+  position: absolute;
+  left: -2px;
+  bottom: 100%;
+  max-width: 220px;
+  overflow: hidden;
+  padding: 1px 5px;
+  border-radius: 3px 3px 3px 0;
+  background: var(--pill-box);
+  color: #fff;
+  font-size: 11px;
+  line-height: 16px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.toggle-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--text-sm);
+  white-space: nowrap;
+  cursor: pointer;
 }
 
 @media (max-width: 720px) {
   .pill-dialog-body {
     grid-template-columns: 1fr;
   }
+}
+
+.pill-box.label-inside .pill-box-label {
+  top: 0;
+  bottom: auto;
+  left: 0;
+  border-radius: 0 0 3px 0;
 }

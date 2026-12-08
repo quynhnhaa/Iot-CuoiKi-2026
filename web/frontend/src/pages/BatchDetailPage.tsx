@@ -3,7 +3,7 @@ import { Link, useParams } from 'react-router-dom'
 import { AuthImage } from '../components/AuthImage'
 import { MachinePanel } from '../components/MachinePanel'
 import { RetryImageButton } from '../components/RetryImageButton'
-import { TrayPillRows, type PillVerdict } from '../components/TrayPills'
+import { PillBoxes, TrayPillRows, type PillVerdict } from '../components/TrayPills'
 import { Alert, Badge, BatchStatusBadge, Card, EmptyState, PageHeader, RouteBadge, Tile } from '../components/ui'
 import { api, type BatchDetail, type BatchStatus, type MachineStatus, type PillEvent, type Target, type TrayCount, type TrayObject, type TrayResult } from '../lib/api'
 import { RoleGate } from '../lib/auth'
@@ -79,6 +79,7 @@ export function BatchDetailPage() {
   const [target, setTarget] = useState<Target | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [selectedTray, setSelectedTray] = useState<'all' | number>('all')
+  const [showBoxes, setShowBoxes] = useState(true)
   const [machine, setMachine] = useState<MachineStatus | null>(null)
   const reload = useCallback(async () => {
     const [nextBatch, nextEvents, nextTrayResults, targets] = await Promise.all([
@@ -186,7 +187,10 @@ export function BatchDetailPage() {
         })}</div>
       </Card>
 
-      <Card title="Ảnh theo khay" description="Ảnh máy chụp lúc chốt kết quả từng khay, có khung model nhận ra từng viên.">
+      <Card title="Ảnh theo khay" description="Ảnh máy chụp lúc chốt kết quả từng khay. Khung do web vẽ từ vị trí từng viên máy gửi: xanh = đúng thuốc, đỏ = sai thuốc, vàng = viên bể."
+        actions={trayResults.some((result) => result.objects?.some((pill) => pill.bbox)) ? <label className="toggle-inline">
+          <input type="checkbox" checked={showBoxes} onChange={(event) => setShowBoxes(event.target.checked)} /> Hiện khung từng viên
+        </label> : undefined}>
         <div className="tray-images">{TRAYS.map((tray) => {
           const trayResult = trayResults.find((result) => result.tray_number === tray)
           const trayEvent = visibleEvents.find((event) => event.tray_number === tray)
@@ -196,7 +200,11 @@ export function BatchDetailPage() {
             {trayResult && !trayResult.image_path && machine?.enabled && (batch.status === 'running' || batch.status === 'done') && tray <= 2 && (
               <RetryImageButton batchId={batch.id} tray={tray} label="Gửi lại ảnh từ máy" onDone={afterImageRetry} />
             )}
-            {trayResult?.image_path || trayEvent?.image_path ? <AuthImage src={trayResult?.image_path ?? trayEvent?.image_path ?? ''} version={trayResult?.updated_at} alt={`Ảnh chốt kết quả khay ${tray}`} shared /> : <div className="tray-image-empty">Chưa có ảnh cho khay này</div>}
+            {trayResult?.image_path || trayEvent?.image_path ? <div className="tray-image-frame">
+              <AuthImage src={trayResult?.image_path ?? trayEvent?.image_path ?? ''} version={trayResult?.updated_at} alt={`Ảnh chốt kết quả khay ${tray}`} shared />
+              {showBoxes && trayResult?.image_path && trayResult.objects?.length
+                ? <PillBoxes objects={trayResult.objects} verdict={(pill) => pillVerdict(pill, acceptedLabels)} /> : null}
+            </div> : <div className="tray-image-empty">Chưa có ảnh cho khay này</div>}
           </article>
         })}</div>
       </Card>
