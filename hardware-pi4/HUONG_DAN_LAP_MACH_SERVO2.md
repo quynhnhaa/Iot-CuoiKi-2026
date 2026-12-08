@@ -1,6 +1,6 @@
 # Lắp mạch: 1 động cơ bước + 2 servo + Camera Pi (Raspberry Pi 4)
 
-Chương trình: [stepper1_servo2_cam.py](stepper1_servo2_cam.py) (thay động cơ bước 2 bằng servo 2).
+Chương trình chính: [stepper1_servo2_cam.py](stepper1_servo2_cam.py) (thay động cơ bước 2 bằng servo 2).
 Camera, nguồn ngoài, tụ lọc giữ nguyên như [HUONG_DAN_LAP_MACH_STEPPER.md](HUONG_DAN_LAP_MACH_STEPPER.md).
 
 | Thiết bị | Dây | Nối vào |
@@ -22,5 +22,5 @@ sudo reboot
 ```
 Khi chạy phải thấy `[Servo] GPIO18 - PWM PHẦN CỨNG` và `[Servo2] GPIO19 - PWM PHẦN CỨNG`.
 
-Góc servo 2: khay 1 = `SERVO2_START_ANGLE` (0°), khay 2 = `SERVO2_TRAY2_ANGLE` (180°) ở đầu file.
+Góc servo 2 (trong `config/hardware.json` hoặc trang Cấu hình máy trên web): khay 1 = góc nhỏ nhất `servo2_min_angle` (mặc định 8°; không để 0° vì servo gồng vào chốt chặn), khay 2 = `servo2_tray2_angle` (mặc định 180°).
 Không chạy cùng lúc với `stepper2_servo1_cam.py`.
