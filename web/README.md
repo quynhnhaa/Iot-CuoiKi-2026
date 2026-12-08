@@ -11,7 +11,7 @@ Hệ thống dùng **cả hai**. ThingsBoard lo telemetry thời gian thực và
 | | ThingsBoard | Web này |
 |---|---|---|
 | Telemetry thời gian thực, trạng thái máy, lỗi phần cứng | ✅ | ❌ |
-| Nút start/pause/stop trên màn hình vận hành | ✅ | ✅ |
+| Nút start/pause/stop trên màn hình vận hành | ✅ | ✅ (có nối máy đếm thì không có tạm dừng) |
 | Tài khoản, mẫu chuẩn, mẻ đếm, kết quả theo khay, lịch sử | ❌ | ✅ |
 | Số viên **chính thức** của một mẻ | ❌ | ✅ (đúng / sai / bể backend tính từ kết quả khay và lưu lại) |
 
@@ -151,6 +151,28 @@ nhắc cho tới khi việc đó được làm. Web chưa tự khởi động l�
 
 Admin **không** mặc định đi qua mọi cổng: admin quản trị tài khoản, không phải người ghi kết quả soi viên. Giao diện có ẩn nút theo vai trò, nhưng đó chỉ để bớt rối mắt — quyết định thật nằm ở guard của từng route trong backend.
 
+## Mẻ đếm chạy cùng máy đếm (Raspberry Pi)
+
+Web nối máy đếm qua `WEB_MACHINE_URL=http://<ip-pi>:5000` (để trống = web chạy một mình, không gọi Pi).
+Code ở [`services/machine.py`](backend/app/services/machine.py) và [`services/batch_state.py`](backend/app/services/batch_state.py):
+
+1. **Bắt đầu** → web gọi `POST <pi>/api/start {"batch_id"}` **trước** khi đổi trạng thái. Pi không trả lời,
+   đang chạy mẻ khác hoặc đang cập nhật model thì mẻ giữ `pending` và người bấm thấy lỗi.
+2. Pi chạy chu trình 2 khay, mỗi khay gửi `PUT /api/batches/{id}/tray-results/{khay}` rồi ảnh
+   `PUT …/image` (tài khoản `machine`, `X-API-Key`). Chỉ mẻ `running` nhận kết quả (khác → 409).
+3. Pi gửi xong cả 2 khay → `POST /api/batches/{id}/finish`: mẻ sang `done` kèm thông báo "Máy đếm đã chạy
+   xong mẻ". Người vận hành đã bấm Kết thúc / Huỷ trước đó thì 409, giữ quyết định của người.
+4. **Kết thúc / Huỷ** trên web → đổi trạng thái ngay, rồi gọi `POST <pi>/api/stop` (Pi lỗi chỉ ghi log,
+   không chặn người vận hành). Cả hai gọi cùng một lệnh trên Pi; khác nhau ở web: mẻ huỷ không tính
+   thống kê và không nhận gửi bổ sung ảnh.
+5. **Tạm dừng** bị từ chối khi có nối máy: chu trình trên Pi chưa dừng giữa chừng được.
+6. Trang mẻ hỏi `GET /api/machine` (chuyển tiếp `GET <pi>/api/status`) mỗi 2,5 s khi mẻ chạy, 8 s khi
+   chờ chạy, để hiện bước chu trình và trạng thái gửi từng khay. Khay có số lượng mà thiếu ảnh thì nút
+   **Gửi lại ảnh từ máy** gọi `POST /api/machine/retry-image` (mẻ đang chạy hoặc đã xong). Nút **Xem camera**
+   lấy ảnh qua `GET /api/machine/camera-preview`.
+7. Mẻ vừa `done` / `aborted` mà Pi chưa chạy bản model đang phát hành thì web nhờ Pi cập nhật (xem
+   "Train và phát hành model").
+
 ## Số viên của một mẻ
 
 Máy Pi 2 khay gửi **kết quả theo khay** (`PUT /api/batches/{id}/tray-results/{khay}`): danh sách
@@ -164,15 +186,15 @@ từng viên ban đầu; máy Pi 2 khay không gọi nó và nó không còn đ�
 
 ## Năm trạng thái của một mẻ
 
-| Trạng thái | Nghĩa trong đời máy | Nhận sự kiện đếm? |
+| Trạng thái | Nghĩa trong đời máy | Nhận kết quả khay? |
 | --- | --- | --- |
-| `pending` — Chờ chạy | Mẻ đã khai, chọn xong mẫu chuẩn, chưa bấm bắt đầu. Khay có thể chưa nạp. | Không |
-| `running` — Đang chạy | Máy đang soi và thả viên. | **Có** |
-| `paused` — Tạm dừng | Người vận hành dừng giữa chừng và định chạy tiếp. | Không |
-| `done` — Xong | Kết thúc bình thường. **Số đếm dùng được.** | Không, vĩnh viễn |
+| `pending` — Chờ chạy | Mẻ đã khai, chọn xong mẫu chuẩn, chưa bấm bắt đầu. | Không |
+| `running` — Đang chạy | Máy đang lắc, chụp và gửi kết quả từng khay. | **Có** |
+| `paused` — Tạm dừng | Người vận hành dừng giữa chừng (chỉ khi web không nối máy đếm). | Không |
+| `done` — Xong | Kết thúc bình thường (người bấm, hoặc máy tự báo xong). **Số đếm dùng được.** | Không (chỉ nhận gửi bổ sung ảnh) |
 | `aborted` — Đã huỷ | Kết thúc bất thường. **Số đếm bỏ đi.** | Không, vĩnh viễn |
 
-Chỉ `running` mới ghi được sự kiện; mọi trạng thái khác bị `pill_events.py` trả 409. Nên `paused` không phải nhãn trang trí — nó thật sự đóng cửa với thiết bị.
+Chỉ `running` mới ghi được kết quả khay (và sự kiện từng viên); trạng thái khác bị trả 409. Nên `paused` không phải nhãn trang trí — nó thật sự đóng cửa với thiết bị.
 
 Cặp quan trọng nhất là `done` với `aborted`. Cả hai đều là "mẻ đã kết thúc", nhưng chúng trả lời một câu khác hẳn: **số đếm này có tin được không**. Một mẻ huỷ vì nghi ống kính mờ thì mấy viên đã đếm là rác; một mẻ xong thì số đó là thật. Người đọc lại lịch sử sau vài tháng cần phân biệt đúng chỗ đó, nên hai nhãn này không gộp được.
 
@@ -213,6 +235,34 @@ Nâng cấp lên bản có chọn model nhận diện khi Train cũng cần ch�
 ```bash
 cd web/backend && .venv/bin/python migrations/007_add_training_job_recognizer.py
 ```
+
+## Train và phát hành model (OTA)
+
+Trang **Phiên bản AI** (chỉ admin). Code: [`api/training_jobs.py`](backend/app/api/training_jobs.py),
+[`api/model_releases.py`](backend/app/api/model_releases.py), [`services/quality_gate.py`](backend/app/services/quality_gate.py),
+[`services/model_sync.py`](backend/app/services/model_sync.py).
+
+1. **Yêu cầu train**: admin chọn số phiên bản và model nhận diện. Số phiên bản phải mới
+   ([`services/model_versions.py`](backend/app/services/model_versions.py)): không trùng bản đã có, bản đang
+   train, bản đã từng train xong (kể cả khi gói đã xoá) hay bản Pi đang chạy / đang tải — dùng lại số cũ thì
+   Pi so phiên bản sẽ bỏ qua bản mới. Trang gợi ý số kế tiếp.
+2. **Máy GPU** (vai trò `trainer`, `model/scripts/train_worker.py`) nhận việc (`/claim`), tải `dataset.zip`,
+   train, rồi nộp gói `.tar.gz` (`/complete`) → bản **nháp** + thông báo cho admin. Lỗi thì `/fail` kèm nhật ký.
+   Nhật ký train xem được trong popup ở bảng lịch sử.
+3. **Xuất bản** đi qua **Publish Quality Gate**: đọc `manifest.evaluation` của gói (accuracy, macro F1, F1
+   từng lớp, số mẫu, chênh lệch so với bản đang chạy) theo ngưỡng `WEB_QUALITY_GATE_*` trong `config.py`.
+   Không đạt thì không xuất bản được (gói `--demo` chỉ qua khi bật `WEB_QUALITY_GATE_ALLOW_DEMO_PUBLISH`).
+   Xuất bản thì bản đang phát hành chuyển sang **lưu trữ**; xuất bản lại một bản lưu trữ là **rollback**.
+4. **Báo Pi**: xuất bản xong web gọi `POST <pi>/api/update_model`. Pi đang chạy mẻ → gọi lại khi mẻ kết thúc;
+   Pi đang cập nhật bản khác hoặc mất kết nối → tự gọi lại ở nền ~10 phút. Nút **Cập nhật lại máy**
+   (`POST /api/machine/update-model`) nhờ Pi cập nhật ngay.
+5. **Pi báo về**: `ota_updater.py` trên Pi gọi `POST /api/device/model/report` (`downloading` → `verifying`
+   → `applied` / `failed` / `rolled_back`), web lưu vào bảng thiết bị và tạo thông báo khi trạng thái đổi.
+   Khung **Máy đếm báo trực tiếp** đọc `model` trong `GET /api/machine`: bản trên máy, bản đang dùng, kết quả
+   lần cập nhật gần nhất (xem "Thông báo trong ứng dụng và toast").
+6. **Xoá gói** để giải phóng ổ đĩa: không xoá được bản đang phát hành, bản Pi đang chạy hoặc đang tải.
+
+Gói lưu ở `web/backend/storage/releases/` (không commit).
 
 ## Thống kê theo ngày, tuần, tháng
 
@@ -262,9 +312,12 @@ web/
 │   ├── app/
 │   │   ├── api/        routes + deps.py (xác định người gọi, guard theo vai trò)
 │   │   ├── core/       security.py: bcrypt, JWT, TOTP, API key
-│   │   ├── models/     ORM: User, RecoveryCode, Target, TargetImage, Batch, PillEvent, TrayResult, ModelRelease, DeviceOtaStatus, TrainingJob
+│   │   ├── models/     ORM: User, RecoveryCode, Target, TargetImage, Batch, PillEvent, TrayResult,
+│   │   │               ModelRelease, DeviceOtaStatus, TrainingJob, Notification
 │   │   ├── schemas/    pydantic request/response
-│   │   ├── services/   auth, decision (nạp từ nhánh AI), tray_verdict (đúng/sai/bể), stats, ai_runs, quality_gate
+│   │   ├── services/   auth, batch_state (chuyển trạng thái mẻ), machine (gọi Pi), model_sync (báo Pi
+│   │   │               cập nhật model), model_versions, quality_gate, tray_verdict (đúng/sai/bể), stats,
+│   │   │               notifications, thingsboard, decision (nạp từ nhánh AI), ai_runs
 │   │   ├── schema_upgrade.py  thêm cột mới cho DB cũ lúc khởi động (+ tính bù kết luận khay)
 │   │   ├── config.py
 │   │   ├── db.py
@@ -276,17 +329,20 @@ web/
     └── src/
         ├── styles/     tokens.css (màu, khoảng cách, bóng), base, layout,
         │               components — không có hex rời rạc ngoài tokens.css
-        ├── components/ Icon, UserMenu, ui.tsx (Card, Badge, Tile, Alert…)
-        ├── lib/        api.ts, auth.tsx (AuthProvider, RoleGate)
-        └── pages/      LoginPage, BatchesPage, BatchDetailPage, StatsPage,
-                        TargetsPage, ModelReleasesPage, UsersPage
+        ├── components/ ui.tsx (Card, Badge, Tile, Alert…), MachinePanel (máy đếm ở trang mẻ),
+        │               TrayPills (từng viên, khung trên ảnh khay), CameraPreview, AuthImage,
+        │               RetryImageButton, PillChart, NotificationBell, UserMenu, Icon
+        ├── lib/        api.ts, auth.tsx (AuthProvider, RoleGate), notifications.tsx, toast.tsx,
+        │               sharedImage.ts (ảnh cần đăng nhập tải một lần dùng chung), date.ts, format.ts
+        └── pages/      LoginPage, BatchesPage, BatchDetailPage, StatsPage, TargetsPage,
+                        ModelReleasesPage, MachineConfigPage, UsersPage
 ```
 
 ## Giao diện
 
-Menu bên trái chia hai nhóm — **Vận hành** (Mẻ đếm, Thống kê, Mẫu chuẩn) và **Quản trị** (Tài khoản, chỉ admin thấy). Dưới 880px menu thu thành ngăn trượt mở bằng nút ở thanh trên. Tài khoản và nút đăng xuất nằm trong menu người dùng ở góc phải.
+Menu bên trái chia hai nhóm — **Vận hành** (Mẻ đếm, Thống kê, Mẫu chuẩn) và **Quản trị** (Phiên bản AI, Cấu hình máy, Tài khoản; chỉ admin thấy). Dưới 880px menu thu thành ngăn trượt mở bằng nút ở thanh trên. Tài khoản và nút đăng xuất nằm trong menu người dùng ở góc phải.
 
-Màu lấy từ bảng đã kiểm định cho trực quan hoá dữ liệu: bốn màu trạng thái (good / warning / serious / critical) dùng cho năm ô đích và trạng thái mẻ, **mỗi màu luôn đi kèm icon và nhãn chữ** nên không bao giờ để màu tự mang nghĩa. Chế độ tối là một bộ giá trị chọn riêng cho nền tối, không phải đảo ngược tự động.
+Màu lấy từ bảng đã kiểm định cho trực quan hoá dữ liệu: bốn màu trạng thái (good / warning / serious / critical) dùng cho đúng thuốc / sai thuốc / viên bể và trạng thái mẻ, **mỗi màu luôn đi kèm icon và nhãn chữ** nên không bao giờ để màu tự mang nghĩa. Chế độ tối là một bộ giá trị chọn riêng cho nền tối, không phải đảo ngược tự động.
 
 Dòng «Nguyên mẫu kỹ thuật — không dùng cho thuốc thật» không hiện trong giao diện; nó nằm ở README này và ở [đề tài gốc](../DeTai/de-tai-may-dem-va-loai-vien-loi-ai.md).
 
@@ -348,6 +404,16 @@ Nếu không kết nối được, kiểm tra hai máy cùng mạng và firewall
 cổng 8000. Các lệnh này không dùng `--reload`; chỉ thêm cờ đó khi phát triển.
 Frontend chạy trên cùng máy vẫn dùng proxy `127.0.0.1:8000` như cũ.
 
+Chiều ngược lại (web gọi Pi: bắt đầu / dừng mẻ, trạng thái, cấu hình, cập nhật model) cần thêm vào `web/.env`
+rồi khởi động lại backend:
+
+```bash
+WEB_MACHINE_URL=http://<ip-pi>:5000        # phải có http://; để trống = không nối máy
+WEB_MACHINE_TIMEOUT_SECONDS=5
+```
+
+Pi cần một tài khoản vai trò `machine` (tạo ở trang Tài khoản, bấm phát API key) để gửi kết quả và tải model.
+
 ### Dữ liệu mẫu để xem giao diện
 
 Giao diện khi chưa có mẻ nào chỉ là những ô trống. `seed_demo.py` nạp năm mẻ ở năm trạng thái khác nhau — đang chạy, xong, tạm dừng, đã huỷ, chờ chạy — để xem máy vận hành ra sao khi có dữ liệu:
@@ -384,7 +450,11 @@ Các kiểm thử bám vào những ràng buộc dễ bị phá khi sửa về s
 - **Xác thực** (`test_auth.py`): mật khẩu một mình không mở được gì, `mfa_token` không gọi được API nghiệp vụ, mã TOTP không phát lại được nhưng mã kế tiếp vẫn dùng được, mã dự phòng chỉ một lần, khoá tài khoản sau 5 lần sai, đổi mật khẩu thu hồi token cũ.
 - **Phân quyền** (`test_authorization.py`): mọi endpoint từ chối gọi vô danh, viewer không ghi được, operator không quản trị tài khoản, admin không ghi kết quả soi viên, tài khoản máy chỉ ghi được kết quả, key cũ hết hiệu lực sau khi phát key mới, admin không tự khoá mình ra ngoài.
 - **ThingsBoard** (`test_thingsboard.py`): tắt mặc định thì không gửi gì, nhận kết quả khay thì gửi `correct_total`/`wrong_total`/`broken_total`/`total` đã lưu, ThingsBoard sập không làm hỏng mẻ đang chạy, thiếu bí mật thì kênh lệnh đóng chứ không mở, lệnh từ dashboard theo đúng bảng chuyển trạng thái của web.
-- **Luồng mẻ đếm** (`test_batch_flow.py`): danh tính chưa xác minh ra `WRONG_DRUG`, bộ đếm chỉ tăng sau xác nhận rơi, không xác nhận rơi khi chưa được phép thả, không ghi sự kiện khi mẻ không `running`, không nhảy trạng thái tuỳ ý, viên loại có rơi nhưng không tính vào tiến độ.
+- **Kết quả khay** (`test_tray_results.py`): gửi lại thay chứ không cộng dồn, chỉ mẻ `running` nhận, khay 1–2, khay trống, ảnh (định dạng, dung lượng, nhận khi mẻ đã xong, không nhận khi huỷ), từng viên và khung hỏng không làm mất số lượng, backend lưu đúng / sai / bể, DB cũ được thêm cột và tính bù.
+- **Máy đếm** (`test_machine.py`): Bắt đầu phải được Pi nhận, Pi lỗi thì mẻ giữ chờ chạy, dừng vẫn được khi Pi mất kết nối, tạm dừng bị chặn khi nối máy, máy tự kết thúc mẻ, gửi lại ảnh.
+- **Báo Pi cập nhật model** (`test_model_sync.py`): xuất bản báo Pi ngay, Pi bận thì cập nhật khi hết mẻ, gọi lại ở nền khi Pi đang cập nhật / mất kết nối, mỗi lúc một luồng.
+- **OTA và train** (`test_model_ota.py`, `test_ota_dedupe.py`, `test_quality_gate.py`, `test_training_jobs.py`, `test_train_worker.py`): cổng chất lượng, Pi báo cáo trạng thái, không trùng thông báo, vòng đời yêu cầu train.
+- **Luồng sự kiện từng viên** (`test_batch_flow.py`, thiết kế máy gạt từng viên): danh tính chưa xác minh ra `WRONG_DRUG`, không xác nhận rơi khi chưa được phép thả, không ghi sự kiện khi mẻ không `running`, không nhảy trạng thái tuỳ ý; chi tiết mẻ trả `totals` từ kết quả khay.
 - **Thống kê** (`test_stats.py`): mẻ tạo lúc 23:30 UTC thuộc về ngày hôm sau theo giờ Việt Nam, kỳ rỗng vẫn có mặt, tuần bắt đầu thứ Hai, chia đúng thuốc / sai thuốc / viên bể theo mẫu của mẻ, mẻ huỷ không tính, dòng tổng bằng tổng các dòng, khoảng ngược hoặc quá rộng bị từ chối, file CSV có BOM và cùng cột với màn hình.
 - **Lỗi kiểm tra trường** (`test_validation.py`): `detail` luôn là chuỗi chứ không phải mảng, tên trường hiện bằng nhãn người đọc hiểu, JSON hỏng không bịa ra tên trường.
 
@@ -399,12 +469,14 @@ Các kiểm thử bám vào những ràng buộc dễ bị phá khi sửa về s
 | POST | `/api/auth/totp/enroll` | `mfa_token` | sinh secret để ghi danh |
 | POST | `/api/auth/totp/confirm` | `mfa_token` | bật 2FA, trả mã dự phòng |
 | GET | `/api/auth/me` | đã đăng nhập | thông tin tài khoản hiện tại |
+| PATCH | `/api/auth/me` | đã đăng nhập | tự cập nhật email liên hệ |
 | POST | `/api/auth/password` | đã đăng nhập | đổi mật khẩu, thu hồi token cũ |
 | GET POST | `/api/users` | admin | danh sách / tạo tài khoản |
 | PATCH | `/api/users/{id}` | admin | đổi vai trò, vô hiệu |
 | POST | `/api/users/{id}/reset-totp` | admin | buộc ghi danh 2FA lại |
 | POST | `/api/users/{id}/rotate-api-key` | admin | phát API key mới cho tài khoản máy |
 | GET | `/api/targets` | đã đăng nhập | danh sách mẫu chuẩn |
+| GET | `/api/targets/{id}` | đã đăng nhập | một mẫu chuẩn |
 | POST | `/api/targets` | admin | thêm mẫu chuẩn |
 | POST | `/api/targets/with-images` | admin | thêm mẫu chuẩn kèm ảnh mẫu để train |
 | GET POST | `/api/batches` | xem / operator | danh sách / tạo mẻ |
@@ -431,6 +503,7 @@ Các kiểm thử bám vào những ràng buộc dễ bị phá khi sửa về s
 | GET | `/api/ai-runs` | đã đăng nhập | các lần chạy trong `model/runs/pipeline/` |
 | GET | `/api/ai-runs/{name}/events` | đã đăng nhập | `events.jsonl` của một lần chạy |
 | GET POST | `/api/training-jobs` | admin | danh sách (phân trang `before_id`) / gửi yêu cầu train GPU |
+| GET | `/api/training-jobs/{id}` | admin | một yêu cầu train (kèm nhật ký đầy đủ) |
 | POST | `/api/training-jobs/{id}/cancel` | admin | hủy yêu cầu train đang `pending`/`running` |
 | POST | `/api/training-jobs/claim` | trainer | worker GPU nhận yêu cầu train kế tiếp |
 | GET | `/api/training-jobs/{id}/status` | trainer (sở hữu job) | kiểm tra trạng thái job (dừng tiến trình GPU khi bị hủy) |
@@ -439,6 +512,7 @@ Các kiểm thử bám vào những ràng buộc dễ bị phá khi sửa về s
 | POST | `/api/training-jobs/{id}/fail` | trainer (sở hữu job) | báo lỗi huấn luyện kèm nhật ký |
 | GET POST | `/api/model-releases` | admin | danh sách phiên bản (phân trang `before_id`) / tải lên thủ công |
 | POST | `/api/model-releases/{id}/publish` | admin | xuất bản / rollback (qua Publish Quality Gate) |
+| DELETE | `/api/model-releases/{id}` | admin | xoá gói (không phải bản đang phát hành / Pi đang chạy / đang tải) |
 | GET | `/api/model-releases/devices` | admin | trạng thái cập nhật OTA của các Raspberry Pi |
 | GET | `/api/device/model/latest` | machine | Pi kiểm tra bản model đang xuất bản |
 | GET | `/api/device/model/{version}/download` | machine | Pi tải gói `.tar.gz` kèm header `X-Model-SHA256` |

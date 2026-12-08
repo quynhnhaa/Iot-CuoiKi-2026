@@ -1,31 +1,62 @@
-# Cập nhật Model AI từ xa (OTA) cho Raspberry Pi
+# Cập nhật model AI từ xa (OTA) cho Raspberry Pi
 
-Tài liệu này hướng dẫn quy trình **đóng gói → xuất bản trên Web → Raspberry Pi tự tải và chuyển đổi model không cần SSH**, kèm cơ chế an toàn **A/B symlink** và **tự động rollback** khi bản mới gặp lỗi.
+Thư mục `device/` chạy trên Raspberry Pi: tải gói model đang phát hành từ web, kiểm tra rồi đổi model
+cho chương trình máy đếm (`hardware-pi4/stepper1_servo2_cam.py`) mà không cần SSH.
+
+| File | Việc |
+|---|---|
+| [`ota_updater.py`](ota_updater.py) | Một lần cập nhật (`--once`): hỏi bản đang phát hành, tải, kiểm SHA-256, giải nén, self-test, đổi symlink `current`, báo trạng thái về web |
+| [`self_test.py`](self_test.py) | Kiểm thử gói trước khi dùng: đủ tệp, SHA-256 từng tệp, nạp được model (NCNN / ONNX), smoke test suy luận |
+| [`install_pi.sh`](install_pi.sh) | Cài một lần: chép mã, tạo `device.env`, unit systemd, thư mục khoá mẻ, quyền `sudo` cho đúng một lệnh |
+| [`systemd/pill-ota.service`](systemd/pill-ota.service), [`pill-ota.timer`](systemd/pill-ota.timer) | Chạy `ota_updater.py --once`; timer chạy một lần 90 s sau khi Pi khởi động |
+| [`device.env.example`](device.env.example) | Mẫu `/etc/pill-counter/device.env` |
+
+**An toàn khi đổi model** (đúng như code hiện tại):
+
+- Bản mới chỉ được dùng khi **qua self-test** (thư mục riêng `releases/v<version>/`, chưa đụng tới bản đang chạy).
+- Đổi model là **đổi symlink `current` một bước** (bản cũ giữ ở `previous`), không ghi đè tệp đang dùng.
+- **Không đổi model giữa mẻ**: chương trình máy đếm giữ tệp khoá mẻ; OTA thấy khoá thì hoãn.
+- Sau khi đổi, nếu chương trình máy đếm **không nạp được** bản mới, nó dùng bundle chép tay trong
+  `hardware-pi4/hf-pill/pill-ai-pi4-ncnn/` và không thử lại bản đó (xem `model` trong `/api/status` của Pi).
+- `ota_updater.py` có tự **rollback** về `previous` khi khởi động lại service AI thất bại, nhưng chỉ khi có
+  `OTA_AI_SERVICE`. `install_pi.sh` để trống biến này (chương trình máy đếm tự nạp lại model, không có service
+  AI riêng), nên ở cách cài hiện tại **không có rollback tự động**; quay lại bản cũ bằng nút
+  **Quay lại bản này** trên web (xuất bản lại bản lưu trữ).
 
 ## 1. Phân bổ thư mục khi triển khai
 
 | Thư mục | Nơi chạy | Vai trò |
 |---|---|---|
-| `web/` | Server / Laptop | Chạy giao diện quản lý (nhà thuốc mở qua trình duyệt) + API OTA + lưu gói `.tar.gz`. |
-| `model/` | Máy Train GPU | Chứa code train, đánh giá và script đóng gói `package_model_bundle.py`. |
-| `data/` | Server / Máy Train | Dữ liệu train và ảnh mẫu nhà thuốc tải lên. |
-| `device/` | **Raspberry Pi** *(chép 1 lần)* | Chứa `ota_updater.py`, `self_test.py`, `systemd` và `install_pi.sh`. |
+| `web/` | Server / Laptop | Giao diện quản lý + API OTA + lưu gói `.tar.gz`; gọi Pi khi xuất bản. |
+| `model/` | Máy Train GPU | Code train, đánh giá, đóng gói (`train_worker.py`, `package_model_bundle.py`). |
+| `data/` | Server / Máy Train | Dữ liệu train và ảnh mẫu tải lên. |
+| `device/` | **Raspberry Pi** | Cập nhật model (tài liệu này). |
+| `hardware-pi4/` | **Raspberry Pi** | Chương trình máy đếm `stepper1_servo2_cam.py` (động cơ, camera, predict, gửi kết quả). |
 
 ## 2. Cấu trúc trên Raspberry Pi
 
 ```text
 /opt/pill-counter/
-├── device/                  # Mã nguồn từ thư mục device/ của repo
+├── device/                          # mã nguồn chép từ device/ của repo
 └── models/
     ├── releases/
-    │   ├── v1.0.0/          # Bản cũ (dự phòng rollback)
-    │   └── v1.1.0/          # Bản mới
-    ├── staging/             # Tải tạm, xóa ngay sau khi xong
-    ├── current -> releases/v1.1.0   # Symlink trỏ bản đang chạy
-    └── previous -> releases/v1.0.0  # Symlink bản trước đó
+    │   ├── v1.0.0/                  # bản cũ (giữ tối đa 3 bản, --keep-releases)
+    │   └── v1.1.0/                  # bản mới; tệp trùng SHA-256 với bản cũ là hard link
+    ├── current -> releases/v1.1.0   # bản đang dùng (chương trình máy đếm đọc ở đây)
+    ├── previous -> releases/v1.0.0  # bản trước đó
+    ├── current.txt                  # số phiên bản đang dùng (dự phòng khi symlink hỏng)
+    ├── last-ota.json                # kết quả lần chạy gần nhất (vd "deferred" khi hoãn vì đang chạy mẻ)
+    ├── .ota.lock                    # khoá: mỗi lúc chỉ một lần OTA
+    └── staging/                     # tải tạm + tệp đánh dấu theo phiên bản:
+                                     #   v<ver>.extracted / .verified  (đã giải nén / đã qua self-test)
+                                     #   v<ver>.sha_failures / .selftest_failures  (đếm lỗi liên tiếp)
+                                     #   v<ver>.failed  (đã cách ly: bỏ qua đúng SHA-256 này)
+/run/pill-counter/batch.running      # khoá mẻ do chương trình máy đếm ghi khi đang chạy mẻ
+/etc/pill-counter/device.env         # địa chỉ web, API key (chmod 600)
 ```
 
-> Chương trình máy đếm (`hardware-pi4/stepper1_servo2_cam.py`; bản cũ `stepper2_servo1_cam.py` không dùng nữa) đọc model từ `/opt/pill-counter/models/current/`; chưa có bản OTA nào thì dùng bundle chép tay trong `hardware-pi4/hf-pill/pill-ai-pi4-ncnn/`.
+Chương trình máy đếm đọc model từ `/opt/pill-counter/models/current/`; chưa có bản OTA nào thì dùng bundle
+chép tay trong `hardware-pi4/hf-pill/pill-ai-pi4-ncnn/`.
 
 ## 3. Bước 1 — Đánh giá & Đóng gói model (trên Máy Train)
 
@@ -105,7 +136,7 @@ Tệp đầu ra mặc định nằm tại `model/runs/bundles/pill-model-v1.0.0.
 ## 4. Bước 2 — Tải lên & Xuất bản trên Web (Admin)
 
 1. Đăng nhập Web bằng tài khoản `admin`, vào mục **Phiên bản AI** (`/model-releases`).
-2. Chọn tệp `.tar.gz` vừa đóng gói, nhập ghi chú rồi bấm **Tải lên gói model** (backend tự kiểm tra cấu trúc gói, `SHA-256` từng tệp và định dạng `manifest.evaluation`, lưu ở trạng thái *Bản nháp*).
+2. Bấm **Mở tải lên thủ công** ở khung *Tải lên gói .tar.gz thủ công* (gói do máy GPU train tự gửi về thì bỏ qua bước này), chọn tệp `.tar.gz` vừa đóng gói, nhập ghi chú rồi bấm tải lên (backend tự kiểm tra cấu trúc gói, `SHA-256` từng tệp và định dạng `manifest.evaluation`, lưu ở trạng thái *Bản nháp*).
 3. Kiểm tra cột **Cổng chất lượng (Publish Quality Gate)** — nút **Xuất bản** chỉ mở khi gói đạt đủ điều kiện (có thể cấu hình ngưỡng qua `web/.env`):
    - Không phải gói `demo` (trừ khi bật `WEB_QUALITY_GATE_ALLOW_DEMO_PUBLISH=true` để test LAN cô lập).
    - Có báo cáo đánh giá Recognition trên cả lớp thuốc cũ & mới: chỉ **chặn** khi `Accuracy < 0.80` (model hỏng). Dưới mức khuyến nghị (`Accuracy 0.95`, `Macro F1 0.93`, `F1 mỗi lớp 0.75`) hoặc tập đánh giá < 30 mẫu thì chỉ **cảnh báo** trên trang Phát hành model; admin xem metric rồi tự quyết định Publish.
@@ -116,21 +147,33 @@ Tệp đầu ra mặc định nằm tại `model/runs/bundles/pill-model-v1.0.0.
    - Bấm **Xuất bản** (phục vụ thử nghiệm đồ án — cơ chế khóa cấp phát thuốc thực tế trong `decision_simulator.py` vẫn giữ nguyên). Khi cần hạ cấp khẩn cấp về bản đã từng xuất bản (`archived`), bấm **Quay lại bản này** — cổng chất lượng chỉ chặn đường đi lên (`draft → published`), không chặn rollback về bản `archived` (chỉ kiểm tra toàn vẹn tệp & `SHA-256`).
    - Trên Pi, mỗi bản là một thư mục đầy đủ trong `models/releases/`, nhưng file có cùng SHA-256 với bản cũ (detector, defect) được **dùng chung bằng hard link**: thêm một bản chỉ tốn ~20 MB (phần nhận diện) thay vì ~60 MB. Chỉ liên kết khi SHA-256 của cả file cũ lẫn file mới được tính lại và khớp; file cũ bị hỏng sẽ không được dùng chung. Xoá bản cũ (`--keep-releases`, mặc định 3) không ảnh hưởng bản khác.
 4. Vào mục **Tài khoản**, tạo riêng **2 tài khoản dùng `X-API-Key`** để giới hạn quyền tối thiểu:
-   - Vai trò `Thiết bị (Pi)` (`machine`) cho Raspberry Pi (chỉ ghi sự kiện đếm & tải OTA).
+   - Vai trò `Thiết bị (Pi)` (`machine`) cho Raspberry Pi (gửi kết quả khay, báo xong mẻ, tải OTA và báo trạng thái OTA). Dùng cùng một key cho `hardware-pi4/.env` (`WEB_API_KEY`) và `device.env` (`OTA_MACHINE_API_KEY`).
    - Vai trò `Máy train GPU` (`trainer`) cho máy chạy `train_worker.py` (chỉ nhận job train, tải dataset & nộp gói `.tar.gz`).
 
 ## 5. Bước 3 — Cài đặt 1 lần lên Raspberry Pi
 
-Chép thư mục `device/` sang Raspberry Pi và chạy 1 lần duy nhất:
+Cài chương trình máy đếm trước (venv `hardware-pi4/.venv` có `ncnn`, xem [`hardware-pi4/README.md`](../hardware-pi4/README.md)),
+rồi chạy **bằng user chạy chương trình máy đếm** (không phải root):
 
 ```bash
 bash device/install_pi.sh
 sudo nano /etc/pill-counter/device.env
 ```
 
-Script tự cài thêm `/etc/tmpfiles.d/pill-counter.conf` để thư mục `/run/pill-counter` (trên `tmpfs`) luôn được tạo lại sau mỗi lần reboot Pi.
+`install_pi.sh` làm:
 
-Điền địa chỉ Web Backend và API key vào `/etc/pill-counter/device.env`:
+1. Chép `device/` vào `/opt/pill-counter/device/`, tạo `/opt/pill-counter/models/releases/`.
+2. Tạo `/etc/pill-counter/device.env` từ mẫu (nếu chưa có), `chmod 600`.
+3. Cài `pill-ota.service` + `pill-ota.timer` và bật timer (OTA một lần 90 s sau khi khởi động, để bắt kịp bản
+   xuất bản lúc Pi tắt).
+4. Tạo `/etc/tmpfiles.d/pill-counter.conf` để `/run/pill-counter` (tmpfs) có lại sau mỗi lần khởi động, cho
+   nhóm của user ghi được tệp khoá mẻ.
+5. Cho user đó `sudo` **đúng một lệnh** `systemctl start pill-ota.service` (`/etc/sudoers.d/pill-counter-ota`),
+   để chương trình máy đếm gọi OTA khi web yêu cầu.
+6. Đặt `OTA_AI_SERVICE=` (trống) và `OTA_SELF_TEST_PYTHON=<repo>/hardware-pi4/.venv/bin/python` (python có
+   `ncnn` để self-test); gỡ `pill-ai.service` cũ nếu còn.
+
+Điền địa chỉ web và API key vào `/etc/pill-counter/device.env`:
 
 ```env
 # http:// chỉ dùng thử trong LAN; ra khỏi LAN/Internet BẮT BUỘC dùng https://
@@ -139,39 +182,53 @@ OTA_MACHINE_API_KEY=<API key của tài khoản vai trò machine>
 OTA_MODELS_DIR=/opt/pill-counter/models
 OTA_BATCH_LOCK_FILE=/run/pill-counter/batch.running
 OTA_AI_SERVICE=
+OTA_SELF_TEST_PYTHON=/home/pi/CuoiKi-IoT/hardware-pi4/.venv/bin/python
 ```
 
-Kiểm tra nhật ký cập nhật:
+Xem nhật ký: `journalctl -u pill-ota.service -f`. Chạy chương trình máy đếm: `cd hardware-pi4 && python3 stepper1_servo2_cam.py`
+(chương trình riêng, không phải service của `install_pi.sh`).
+
+### Luồng một lần cập nhật
+
+**Web chủ động báo Pi**, Pi không hỏi server định kỳ:
+
+1. Admin bấm **Xuất bản** / **Quay lại bản này** (hoặc **Cập nhật lại máy**) → web gọi
+   `POST http://<pi>:5000/api/update_model`. Pi đang chạy mẻ → `409` (`reason: batch`), web gọi lại khi mẻ kết thúc;
+   Pi đang cập nhật bản khác (`reason: updating`) hoặc mất kết nối → web tự gọi lại ở nền ~10 phút.
+2. Pi rảnh → trả `202`, chạy nền `sudo -n systemctl start pill-ota.service` (lệnh trong `PILL_OTA_COMMAND` của
+   chương trình máy đếm). Trong lúc này Pi từ chối bắt đầu mẻ mới.
+3. `ota_updater.py --once` (giữ `.ota.lock`):
+
+| Bước | Việc | Báo web (`POST /api/device/model/report`) |
+|---|---|---|
+| a | `GET /api/device/model/latest`. Chưa có bản xuất bản → thoát. Trùng bản đang dùng → thoát. | `applied` (khi trùng) |
+| b | SHA-256 của bản này đã bị cách ly (`.failed`) → bỏ qua. | — |
+| c | Đang có khoá mẻ → hoãn, ghi `last-ota.json` = `deferred`. | `idle` |
+| d | Tải gói vào `staging/`, so SHA-256 với server (sai → thử lại chu kỳ sau; sai 3 lần liên tiếp → cách ly). Đã tải và kiểm ở chu kỳ trước thì dùng lại, không tải lại. | `downloading` → `verifying` |
+| e | Giải nén an toàn vào `releases/v<ver>/`, hard link tệp trùng với bản cũ, chạy `self_test.py` (python `OTA_SELF_TEST_PYTHON`). | `verifying` |
+| f | Kiểm lại khoá mẻ ngay trước khi đổi (có thì hoãn như bước c). | `idle` |
+| g | Đổi `current` → bản mới, `previous` → bản cũ, ghi `current.txt`. Có `OTA_AI_SERVICE` thì restart + kiểm tra service, lỗi thì rollback về `previous`. | `rolled_back` / `failed` nếu lỗi |
+| h | Dọn `staging/`, xoá bản cũ quá `--keep-releases` (giữ bản đang dùng và `previous`). | `applied` |
+
+   Lỗi ở d–e: báo `failed` kèm lý do. Gói hỏng xác định (tar / manifest sai, self-test mã thoát `10`) → cách ly
+   ngay vào `staging/v<ver>.failed`. Lỗi tạm thời ở self-test (Pi bận, thiếu thư viện) → giữ thư mục đã giải nén để
+   chu kỳ sau chỉ chạy lại self-test; lỗi 3 chu kỳ liên tiếp → cách ly. Lỗi mạng / đĩa trước khi giải nén không
+   cách ly.
+
+4. Chương trình máy đếm (`hardware-pi4/model_update.py`) chờ OTA chạy xong rồi so `current` trước/sau:
+   đổi → nạp lại model (lần predict tới dùng bản mới); không đổi → "Không có bản mới"; khoá mẻ làm hoãn → "Hoãn
+   cập nhật". Kết quả nằm ở `model` trong `GET <pi>:5000/api/status` (`version`, `loaded`, `loaded_version`,
+   `last_ok`, `last_msg`, `last_at`); web hiện ở khung **Máy đếm báo trực tiếp** trang Phiên bản AI.
+5. Trước mỗi lần predict và lúc bắt đầu mẻ, chương trình máy đếm cũng so model đang nạp với `current`, nên bản
+   do OTA lúc khởi động (timer) đổi cũng được nạp.
+6. Pi tắt hoặc mất mạng lâu hơn ~10 phút sau khi xuất bản → bấm **Cập nhật lại máy** trên web, hoặc khởi động
+   lại Pi (timer tự lấy bản đang phát hành).
+
+Muốn thử lại đúng gói đã bị cách ly (vd vừa cài thêm thư viện cho self-test):
 
 ```bash
-journalctl -u pill-ota.service -f
+sudo python3 /opt/pill-counter/device/ota_updater.py --models-dir /opt/pill-counter/models --clear-failed
 ```
-
-Chương trình máy đếm chạy riêng (không phải service của `install_pi.sh`), xem [`hardware-pi4/README.md`](../hardware-pi4/README.md):
-
-```bash
-cd hardware-pi4 && python3 stepper1_servo2_cam.py      # web của Pi: http://<ip-pi>:5000
-```
-
-Web backend gọi Pi qua `WEB_MACHINE_URL=http://<ip-pi>:5000` trong `web/.env` (phải có `http://`).
-
-Từ lúc này, **Web chủ động báo Pi cập nhật**, Pi không hỏi server định kỳ nữa:
-
-1. Admin bấm **Xuất bản** (hoặc **Quay lại bản này**) → Web gọi `POST http://<pi>:5000/api/update_model` (`WEB_MACHINE_URL`).
-2. Pi đang chạy mẻ → trả `409` (`reason: batch`), không làm gì. Khi mẻ kết thúc (Pi gọi `/finish`, hoặc người vận hành bấm Kết thúc / Huỷ), Web gọi lại (thử lại vài lần trong ~1 phút vì Pi còn đang dừng động cơ, gửi kết quả). Pi đang cập nhật bản trước (`reason: updating`) hoặc không kết nối được → Web tự gọi lại ở nền, 15 giây một lần trong ~10 phút (mỗi lúc chỉ một luồng gọi lại).
-3. Pi rảnh → trả `202` ngay, rồi chạy nền `sudo -n systemctl start pill-ota.service` (`install_pi.sh` chỉ cho phép đúng lệnh này). Trong lúc này Pi từ chối bắt đầu mẻ mới.
-4. `ota_updater.py --once`: hỏi `GET /api/device/model/latest`, tải gói, kiểm `SHA-256`, giải nén vào `releases/v<version>/`, dùng chung file trùng với bản cũ (hard link), chạy `self_test.py` (đủ tệp, `SHA-256`, smoke test NCNN), rồi đổi symlink `current`.
-5. Chương trình máy đếm thấy `current` đổi → bỏ model cũ, lần predict tới nạp bản mới. Trước mỗi lần predict và lúc bắt đầu mẻ nó cũng so model đang nạp với `current`, nên bản do OTA lúc khởi động máy đổi cũng được nạp. Tiến trình xem ở `model` trong `GET /api/status` của Pi (`version` = bản `current`, `loaded_version` = bản đang nạp thật, `loaded` = đã nạp model chưa, `last_msg` = kết quả lần cập nhật gần nhất). Trang **Phiên bản AI** hiện các giá trị này ở khung "Máy đếm báo trực tiếp" và bật toast khi có kết quả mới — kể cả "không có bản mới", "hoãn vì đang chạy mẻ", nạp lỗi, là những kết quả `ota_updater.py` không báo về server.
-6. Chương trình máy đếm ghi tệp khoá `/run/pill-counter/batch.running` suốt lúc chạy mẻ, nên cả lần OTA chạy lúc khởi động (`pill-ota.timer`, 90 giây sau khi bật máy, để bắt kịp bản xuất bản lúc Pi tắt) cũng không đổi model giữa mẻ.
-7. Pi tắt hoặc mất mạng lâu hơn ~10 phút sau khi xuất bản → bấm **Cập nhật lại máy** trên trang Phiên bản AI, hoặc khởi động lại Pi (OTA lúc khởi động tự lấy bản đang phát hành).
-
-> **Cơ chế cách ly bản hỏng (`staging/v<version>.failed`) và cách gỡ thủ công:**
-> - Khi một gói model gặp lỗi xác định của chính gói đó (cấu trúc `.tar.gz`/`manifest.json` không hợp lệ, trượt kiểm tra toàn vẹn/smoke-test trong `self_test.py` với mã thoát `10`, sai `SHA-256` 3 chu kỳ liên tiếp, ), `ota_updater.py` ghi mã băm của gói lỗi vào `/opt/pill-counter/models/staging/v<version>.failed` để các lần OTA tiếp theo bỏ qua mã `SHA-256` đó.
-> - Với lỗi tạm thời hoặc môi trường ở bước `self_test.py` (quá thời gian khi Pi bận CPU, hoặc máy chưa cài `onnxruntime`/`numpy`), gói đã qua kiểm `SHA-256` sẽ được **giữ nguyên thư mục giải nén** để chu kỳ sau chỉ chạy lại `self_test.py` mà không tải lại gói `.tar.gz`; nếu lỗi lặp lại **3 chu kỳ liên tiếp**, Pi sẽ tự cách ly vào `.failed` và báo rõ lý do lên Web. Các lỗi mạng/đĩa tạm thời trước khi giải nén (đứt kết nối thiếu `Content-Length`, `OSError` đầy đĩa, HTTP `401/403/404/5xx`) không bị ghi `.failed`.
-> - Khi quản trị viên xuất bản gói mới có `SHA-256` khác trên Web, Web gọi Pi cập nhật như bình thường mà không cần can thiệp. Nếu muốn ép Pi thử lại đúng gói cũ sau khi vừa cài bổ sung `onnxruntime` chạy lệnh gỡ cách ly (tự động giữ khóa `.ota.lock` để không đua với lần OTA đang chạy):
->   ```bash
->   sudo python3 /opt/pill-counter/device/ota_updater.py --models-dir /opt/pill-counter/models --clear-failed
->   ```
 
 ## 6. Chạy thử mô phỏng OTA ngay trên máy tính Windows (chưa cần Pi thật)
 
@@ -187,7 +244,7 @@ python device/ota_updater.py \
   --no-systemd --once
 ```
 
-Kiểm tra trang **Phiên bản AI** trên Web — bảng *Trạng thái thiết bị Raspberry Pi* sẽ hiện ngay `v1.0.0` ở trạng thái **Đã áp dụng**.
+Kiểm tra trang **Phiên bản AI** trên Web — bảng *Trạng thái cập nhật của Raspberry Pi* sẽ hiện `v1.0.0` ở trạng thái **Đã áp dụng**.
 
 ## 7. Kết nối máy GPU huấn luyện tự động (mạng LAN hoặc test trên 1 máy)
 
@@ -261,7 +318,7 @@ Máy GPU cần `ncnn==1.0.20261020`, `pnnx`, `timm`, `open_clip_torch` và các 
 
 Hai nhánh **AI + OTA** và **Phần cứng** tách biệt hoàn toàn — bên AI không can thiệp chân GPIO, bên phần cứng không cần sửa code OTA. Chỉ cần khớp đúng **3 điểm**:
 
-1. **Đường dẫn đọc model cố định:** chương trình máy đếm nạp model từ `/opt/pill-counter/models/current/` (`hardware-pi4/model_update.py`). Web gọi `POST <pi>:5000/api/update_model` khi xuất bản; Pi chạy OTA rồi tự nạp lại model, không restart service nào (`OTA_AI_SERVICE=` để trống).
+1. **Đường dẫn đọc model cố định:** chương trình máy đếm nạp model từ `/opt/pill-counter/models/current/` (`hardware-pi4/model_update.py`). Web gọi `POST <pi>:5000/api/update_model` khi xuất bản; Pi chạy OTA rồi tự nạp lại model, không restart service nào (`OTA_AI_SERVICE=` để trống, nên cũng không có rollback tự động — xem phần đầu).
 2. **Tệp khóa chống ngắt ngang mẻ đếm:** `model_update.BatchLock` ghi `/run/pill-counter/batch.running` (JSON `pid`, `started_at`, `starttime`) khi bắt đầu chu trình và xoá khi chu trình kết thúc. Tiến trình máy đếm chết giữa mẻ (PID chết hoặc PID bị tái sử dụng) thì `ota_updater.py` tự dọn tệp mồ côi để không chặn OTA vĩnh viễn.
 3. **Báo kết quả về Web (`X-API-Key` của tài khoản máy) — máy 2 khay `hardware-pi4/stepper1_servo2_cam.py`:**
    chụp cả khay sau khi khay đứng yên, đếm một lần rồi gửi theo khay (chi tiết: [`hardware-pi4/API.md`](../hardware-pi4/API.md)).
