@@ -2117,3 +2117,24 @@ tfoot td {
 .release-table thead th:not(:first-child):not(:last-child) {
   min-width: 10ch;
 }
+
+/* Nút dạng liên kết trong dòng gợi ý (vd "Dùng 1.1.1") */
+.link-button {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-weight: 600;
+  color: var(--accent);
+  cursor: pointer;
+}
+
+.link-button:hover {
+  text-decoration: underline;
+}
+
+.link-button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 3px;
+}

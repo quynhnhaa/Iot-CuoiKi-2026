@@ -58,6 +58,8 @@ export function TargetsPage() {
   const [form, setForm] = useState(EMPTY_FORM)
   const [images, setImages] = useState<File[]>([])
   const [trainVersion, setTrainVersion] = useState('')
+  // Gợi ý số tiếp theo: tăng số cuối của phiên bản lớn nhất đã từng train (server vẫn kiểm lại).
+  const suggestedVersion = nextVersion(jobs.map((job) => job.target_version))
   const [trainNote, setTrainNote] = useState('')
   const [trainRecognizer, setTrainRecognizer] = useState<TrainingRecognizer>('dinov2_small')
   const [busy, setBusy] = useState(false)
@@ -261,11 +263,18 @@ export function TargetsPage() {
           <div className="field-grid">
             <Field
               label="Phiên bản model mới"
-              hint="Ví dụ: 1.1.0 (chưa trùng phiên bản đã có ở mục Phiên bản AI)."
+              hint={
+                <>
+                  Không dùng lại số đã từng train, kể cả gói đã xoá (Raspberry Pi chỉ so số phiên bản).{' '}
+                  <button type="button" className="link-button" onClick={() => setTrainVersion(suggestedVersion)}>
+                    Dùng {suggestedVersion}
+                  </button>
+                </>
+              }
             >
               <input
                 value={trainVersion}
-                placeholder="1.1.0"
+                placeholder={suggestedVersion}
                 onChange={(e) => setTrainVersion(e.target.value)}
               />
             </Field>
@@ -580,4 +589,18 @@ function JobResult({ job }: { job: TrainingJob }) {
       )}
     </div>
   )
+}
+
+/** Phiên bản kế tiếp: lấy số lớn nhất dạng a.b.c rồi tăng c; chưa có thì 1.0.0. */
+function nextVersion(versions: (string | null | undefined)[]): string {
+  let best: number[] | null = null
+  for (const raw of versions) {
+    const match = /^v?(\d+)\.(\d+)\.(\d+)$/.exec((raw ?? '').trim())
+    if (!match) continue
+    const parts = match.slice(1).map(Number)
+    if (!best || parts[0] > best[0] || (parts[0] === best[0] && (parts[1] > best[1] || (parts[1] === best[1] && parts[2] > best[2])))) {
+      best = parts
+    }
+  }
+  return best ? `${best[0]}.${best[1]}.${best[2] + 1}` : '1.0.0'
 }
