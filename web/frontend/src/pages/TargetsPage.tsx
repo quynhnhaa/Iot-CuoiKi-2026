@@ -53,7 +53,7 @@ export function TargetsPage() {
   const [jobs, setJobs] = useState<TrainingJob[]>([])
   const [hasMoreJobs, setHasMoreJobs] = useState(false)
   const [loadingMoreJobs, setLoadingMoreJobs] = useState(false)
-  const [expandedLogs, setExpandedLogs] = useState<Record<number, string>>({})
+  const [logView, setLogView] = useState<{ job: TrainingJob; log: string; loading: boolean } | null>(null)
   const [form, setForm] = useState(EMPTY_FORM)
   const [images, setImages] = useState<File[]>([])
   const [trainVersion, setTrainVersion] = useState('')
@@ -172,17 +172,22 @@ export function TargetsPage() {
     }
   }
 
-  async function expandJobLog(jobId: number) {
+  async function openJobLog(job: TrainingJob) {
+    // Danh sách chỉ giữ phần đuôi nhật ký: bị cắt thì tải bản đầy đủ khi mở popup.
+    setLogView({ job, log: job.log ?? '', loading: job.log_truncated })
+    if (!job.log_truncated) return
     try {
-      const detail = await api.getTrainingJob(jobId)
-      setExpandedLogs((prev) => ({ ...prev, [jobId]: detail.log ?? '' }))
+      const detail = await api.getTrainingJob(job.id)
+      setLogView((prev) => (prev?.job.id === job.id ? { job, log: detail.log ?? '', loading: false } : prev))
     } catch (err) {
+      setLogView((prev) => (prev?.job.id === job.id ? { ...prev, loading: false } : prev))
       toast.error((err as Error).message)
     }
   }
 
   return (
     <div className="stack">
+      {logView && <JobLogDialog view={logView} onClose={() => setLogView(null)} />}
       <PageHeader
         title="Mẫu chuẩn"
         description="Loại viên mà một mẻ đếm đối chiếu từng viên với nó; có thể tải ảnh mẫu để máy GPU train lại."
@@ -399,12 +404,7 @@ export function TargetsPage() {
                           <JobResult job={job} />
                         </td>
                         <td className="cell-reason">
-                          <JobLog
-                            job={job}
-                            log={expandedLogs[job.id] ?? job.log}
-                            canExpand={job.log_truncated && !(job.id in expandedLogs)}
-                            onExpand={() => void expandJobLog(job.id)}
-                          />
+                          <JobLog job={job} onOpen={() => void openJobLog(job)} />
                         </td>
                         <td className="nums">{formatUtcTime(job.created_at)}</td>
                         <td className="nums">{formatUtcTime(job.finished_at)}</td>
@@ -457,21 +457,11 @@ function gateLook(release: TrainingJobRelease): { status: Status; label: string 
   return { status: 'good', label: 'Đạt' }
 }
 
-/** Ghi chú + dòng tóm tắt cuối, nhật ký train đầy đủ gấp lại trong khung chữ đều (giữ xuống dòng). */
-function JobLog({
-  job,
-  log,
-  canExpand,
-  onExpand,
-}: {
-  job: TrainingJob
-  log: string | null | undefined
-  canExpand: boolean
-  onExpand: () => void
-}) {
-  const lines = (log ?? '').split('\n').map((line) => line.trimEnd()).filter(Boolean)
+/** Ô nhật ký: ghi chú + dòng tóm tắt cuối; nhật ký đầy đủ mở trong popup. */
+function JobLog({ job, onOpen }: { job: TrainingJob; onOpen: () => void }) {
+  const lines = (job.log ?? '').split('\n').map((line) => line.trim()).filter(Boolean)
   const summary = lines.length > 0 ? lines[lines.length - 1] : null
-  if (!job.note && lines.length === 0) return <>—</>
+  if (!job.note && !summary) return <>—</>
   return (
     <div className="job-log-cell">
       {job.note && <div className="job-note">{job.note}</div>}
@@ -479,17 +469,48 @@ function JobLog({
         <div className={job.status === 'failed' ? 'job-summary is-error' : 'job-summary'}>{summary}</div>
       )}
       {lines.length > 1 && (
-        <details className="job-log">
-          <summary>Nhật ký train ({lines.length} dòng)</summary>
-          <pre>{lines.join('\n')}</pre>
-          {canExpand && (
-            <button type="button" className="btn secondary sm" onClick={onExpand}>
-              Xem đầy đủ
-            </button>
-          )}
-        </details>
+        <button type="button" className="btn secondary sm job-log-open" onClick={onOpen}>
+          Xem đầy đủ
+        </button>
       )}
     </div>
+  )
+}
+
+/** Popup nhật ký train đầy đủ (dialog gốc của trình duyệt: Esc / bấm nền / nút Đóng để tắt). */
+function JobLogDialog({
+  view,
+  onClose,
+}: {
+  view: { job: TrainingJob; log: string; loading: boolean }
+  onClose: () => void
+}) {
+  const ref = useRef<HTMLDialogElement | null>(null)
+  useEffect(() => {
+    ref.current?.showModal()
+  }, [])
+  return (
+    <dialog
+      ref={ref}
+      className="log-dialog"
+      onClose={onClose}
+      onClick={(event) => {
+        if (event.target === ref.current) ref.current?.close()
+      }}
+    >
+      <div className="log-dialog-head">
+        <div>
+          <div className="log-dialog-title">
+            Nhật ký train #{view.job.id} · v{view.job.target_version}
+          </div>
+          {view.job.note && <div className="hint">{view.job.note}</div>}
+        </div>
+        <button type="button" className="btn secondary sm" onClick={() => ref.current?.close()}>
+          Đóng
+        </button>
+      </div>
+      <pre className="log-dialog-body">{view.loading ? 'Đang tải nhật ký đầy đủ...' : view.log || '—'}</pre>
+    </dialog>
   )
 }
 
