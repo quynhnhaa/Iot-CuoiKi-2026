@@ -37,7 +37,7 @@ const APPLY_NOTE: Record<MachineConfigSection['apply'], string> = {
 }
 
 function isPins(value: MachineConfigValue | undefined): value is StepperPins {
-  return typeof value === 'object' && value !== null
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
 function toDraft(section: MachineConfigSection): Draft {
@@ -67,6 +67,7 @@ function formatValue(value: MachineConfigValue | undefined, unit: string): strin
   if (value === null || value === undefined) return 'không dùng'
   if (typeof value === 'boolean') return value ? 'bật' : 'tắt'
   if (typeof value === 'string') return value
+  if (Array.isArray(value)) return value.join(', ')       // pins4: 4 chân của 1 động cơ bước
   if (isPins(value)) {
     return Object.entries(value)
       .map(([motor, pins]) => `${MOTOR_LABEL[motor] ?? motor}: ${pins.join(', ')}`)
