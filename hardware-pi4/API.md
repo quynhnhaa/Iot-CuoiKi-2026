@@ -204,7 +204,8 @@ X-API-Key: <machine_api_key>
   "objects": [ {"id": 1, "label": "0.pracetam800", "confidence": 0.99, "defect": "NORMAL",
                 "p_defect": 0.01, "bbox": [0.34, 0.33, 0.34, 0.45]} ]
   ```
-  `bbox` = `[x, y, rộng, cao]` theo **tỉ lệ 0-1** của ảnh, để web cắt từng viên từ ảnh chốt khay (ảnh đã thu nhỏ).
+  `bbox` = `[x, y, rộng, cao]` theo **tỉ lệ 0-1 của chính ảnh chốt khay gửi lên** (đã thu nhỏ, có dải chữ COUNT ở trên),
+  để web cắt đúng từng viên từ ảnh đó.
   Thiếu thì `null`. Viên / khung không hợp lệ thì web bỏ viên / bỏ khung, **không** từ chối cả khay (số lượng vẫn lưu).
   Bản Pi cũ không gửi `objects` vẫn chạy bình thường.
 - Gửi số lượng thành công thì gửi tiếp **ảnh chốt khay** (ảnh model đã đếm, có khung từng viên):

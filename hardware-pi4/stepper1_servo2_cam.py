@@ -1094,7 +1094,12 @@ class PillAnalyzer:
             self._ensure_current_locked()
             res = self.predictor.predict(img, count_only=count_only)
         res["image_size"] = list(img.size)    # (rộng, cao) ảnh gốc: để quy khung từng viên về tỉ lệ 0-1 cho web
-        ok, jpg = cv2.imencode(".jpg", self.infer.annotate(img, res), [cv2.IMWRITE_JPEG_QUALITY, 80])
+        annotated = self.infer.annotate(img, res)
+        # Ảnh gửi web = ảnh đã thu nhỏ + dải chữ ở trên: ghi [rộng, cao, cao dải chữ] để quy khung từng viên
+        # theo đúng ảnh này (dải chữ cao theo số dòng, web không tự đoán được).
+        ah, aw = int(annotated.shape[0]), int(annotated.shape[1])
+        res["jpg_frame"] = [aw, ah, max(0, ah - round(img.size[1] * aw / img.size[0]))]
+        ok, jpg = cv2.imencode(".jpg", annotated, [cv2.IMWRITE_JPEG_QUALITY, 80])
         defects = sum(1 for o in res["objects"] if o.get("defect", {}).get("status") == "DEFECTIVE")
         self.summary = {"count": res["count"], "classes": res.get("class_counts") or {},
                         "defective": defects, "status": res["scene_status"],
@@ -1322,7 +1327,8 @@ def tray_counts(res):
 def tray_objects(res, limit=500):
     """Kết quả predict -> danh sách từng viên gửi web (mục "Từng viên").
 
-    bbox = [x, y, rộng, cao] theo tỉ lệ 0-1 của ảnh, để web cắt viên từ ảnh chốt khay (ảnh đã thu nhỏ).
+    bbox = [x, y, rộng, cao] theo tỉ lệ 0-1 của ẢNH CHỐT KHAY gửi web (đã thu nhỏ + dải chữ ở trên,
+    xem jpg_frame trong run_predict), để web cắt đúng viên từ ảnh đó.
     Thiếu kích thước ảnh / khung lỗi thì bbox=None (web vẫn hiện nhãn). Số không hợp lệ (NaN...) -> None,
     vì một giá trị hỏng làm web từ chối cả kết quả khay (mất luôn số lượng).
     """
@@ -1342,16 +1348,25 @@ def tray_objects(res, limit=500):
 
     size = res.get("image_size") or (None, None)
     iw, ih = num(size[0]), num(size[1])
+    frame = res.get("jpg_frame")
+    if iw and ih and iw > 0 and ih > 0 and frame and len(frame) == 3:
+        aw, ah, top = (num(v) for v in frame)
+    else:                                   # không biết ảnh gửi web: quy theo ảnh gốc
+        aw, ah, top = iw, ih, 0.0
+    if not (aw and ah and aw > 0 and ah > 0 and top is not None):
+        aw = ah = None
     out = []
     for o in (res.get("objects") or [])[:limit]:
         bbox = None
         b = o.get("bbox")
-        if iw and ih and iw > 0 and ih > 0 and b and len(b) == 4:
+        if iw and ih and iw > 0 and ih > 0 and aw and b and len(b) == 4:
             x, y, w, h = (num(v) for v in b)
             if None not in (x, y, w, h):
-                x0, y0 = min(max(x / iw, 0.0), 1.0), min(max(y / ih, 0.0), 1.0)
-                bw = round(min(max(w / iw, 0.0), 1.0 - x0), 5)
-                bh = round(min(max(h / ih, 0.0), 1.0 - y0), 5)
+                scale = aw / iw                 # ảnh gốc -> ảnh gửi web (cùng tỉ lệ ngang/dọc)
+                x0 = min(max(x * scale / aw, 0.0), 1.0)
+                y0 = min(max((y * scale + top) / ah, 0.0), 1.0)
+                bw = round(min(max(w * scale / aw, 0.0), 1.0 - x0), 5)
+                bh = round(min(max(h * scale / ah, 0.0), 1.0 - y0), 5)
                 if bw > 0 and bh > 0:
                     bbox = [round(x0, 5), round(y0, 5), bw, bh]
         rec = o.get("recognition") or {}
