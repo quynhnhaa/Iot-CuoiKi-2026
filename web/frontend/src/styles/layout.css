@@ -146,8 +146,10 @@
 
 .content {
   padding: var(--space-6);
-  max-width: 1180px;
+  /* Rộng theo màn hình (tới 1600px) và căn giữa: trước chỉ 1180px dính trái, bên phải trống. */
+  max-width: 1600px;
   width: 100%;
+  margin-inline: auto;
 }
 
 .page-header {

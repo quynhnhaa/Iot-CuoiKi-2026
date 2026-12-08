@@ -1678,8 +1678,28 @@ tfoot td {
 
 .tray-image .retry-image { margin-bottom: var(--space-3); }
 
+/* Bảng phiên bản model: nhiều chữ mỗi dòng -> canh trên, cột ghi chú đủ rộng, nút xếp dọc. */
+.release-table td {
+  vertical-align: top;
+}
+
+.release-table td.cell-reason {
+  min-width: 32ch;
+  max-width: 56ch;
+}
+
+.release-actions {
+  white-space: nowrap;
+}
+
+.release-actions .btn {
+  display: flex;
+  width: 100%;
+  justify-content: center;
+}
+
 .release-delete {
-  margin-left: var(--space-2);
+  margin-top: var(--space-2);
 }
 
 /* Ảnh xem trước camera (trang Cấu hình máy, nhóm Camera) */

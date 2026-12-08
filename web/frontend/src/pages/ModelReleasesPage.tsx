@@ -272,7 +272,7 @@ export function ModelReleasesPage() {
           </EmptyState>
         ) : (
           <div className="table-wrap">
-            <table>
+            <table className="release-table">
               <thead>
                 <tr>
                   <th>Phiên bản</th>
@@ -379,7 +379,7 @@ export function ModelReleasesPage() {
                           </ul>
                         )}
                       </td>
-                      <td>
+                      <td className="release-actions">
                         {rel.status !== 'published' && (
                           <button
                             className="btn secondary"
