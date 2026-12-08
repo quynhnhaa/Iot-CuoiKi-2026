@@ -14,15 +14,13 @@ class BatchCreate(BaseModel):
     note: str | None = None
 
 
-class BatchCounters(BaseModel):
-    """Hai bo dem tach biet de khong lan gi la quan sat voi gi da xac nhan."""
+class BatchTotals(BaseModel):
+    """Tong ca me tu ket qua khay: dung thuoc / sai thuoc / vien be (backend da tinh va luu)."""
 
-    observed: dict[str, int]
-    confirmed: dict[str, int]
-    # Moi vien da roi co xac nhan, ke ca vien loai.
-    confirmed_total: int
-    # Chi vien dat; day moi la tien do so voi requested_count.
-    accepted_total: int
+    correct: int
+    wrong: int
+    broken: int
+    total: int
 
 
 class BatchRead(BaseModel):
@@ -40,7 +38,7 @@ class BatchRead(BaseModel):
 
 
 class BatchDetail(BatchRead):
-    counters: BatchCounters
+    totals: BatchTotals
 
 
 class BatchStatusUpdate(BaseModel):

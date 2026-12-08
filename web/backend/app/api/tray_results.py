@@ -2,12 +2,12 @@
 import json
 import os
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, status
 from fastapi.responses import FileResponse
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.api.batches import get_batch_or_404
+from app.api.batches import get_batch_or_404, queue_batch_telemetry
 from app.api.deps import require_reader, require_recorder
 from app.config import get_settings
 from app.db import get_session
@@ -50,6 +50,7 @@ def replace_tray_result(
     batch_id: int,
     tray_number: int,
     payload: TrayResultIn,
+    background_tasks: BackgroundTasks,
     session: Session = Depends(get_session),
 ) -> dict:
     """Luu toan bo ket qua moi nhat cua mot khay (1--2).
@@ -95,6 +96,8 @@ def replace_tray_result(
             result.image_path = payload.image_path
     session.commit()
     session.refresh(result)
+    # So vien cua me vua doi: gui telemetry (ThingsBoard tat thi khong lam gi).
+    queue_batch_telemetry(background_tasks, batch, session)
     return serialize(result)
 
 

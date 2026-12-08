@@ -13,7 +13,10 @@ Quy tac (giu dung nhu giao dien truoc day):
 """
 import unicodedata
 
-from app.models import Target
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.models import Target, TrayResult
 
 BROKEN_LABELS = {'broken', 'defective', 'cracked', 'vien be', 'sut vo', 'be vo'}
 VERDICTS = ('correct', 'wrong', 'broken')
@@ -57,3 +60,12 @@ def with_pill_verdicts(objects: list[dict] | None, target: Target | None) -> lis
         return None
     accepted = accepted_labels(target)
     return [{**pill, 'verdict': pill_verdict(pill, accepted)} for pill in objects]
+
+
+def batch_totals(session: Session, batch_id: int) -> dict[str, int]:
+    """Tong dung / sai / be cua ca me = cong cac cot da luu cua tung khay (khong tinh lai)."""
+    totals = {verdict: 0 for verdict in VERDICTS}
+    for result in session.scalars(select(TrayResult).where(TrayResult.batch_id == batch_id)):
+        for verdict in VERDICTS:
+            totals[verdict] += getattr(result, verdict) or 0
+    return {**totals, 'total': sum(totals.values())}

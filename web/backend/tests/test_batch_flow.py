@@ -83,22 +83,16 @@ def test_counter_only_moves_after_drop_confirmation(client, roles):
     assert event['route'] == 'ACCEPTED'
     assert event['requires_drop_confirmation'] is True
 
-    counters = client.get(f'/api/batches/{batch["id"]}', headers=roles['operator']).json()[
-        'counters'
-    ]
-    assert counters['observed']['ACCEPTED'] == 1
-    assert counters['confirmed_total'] == 0
+    events = client.get(f'/api/batches/{batch["id"]}/events', headers=roles['operator']).json()
+    assert events[0]['drop_confirmed'] is False
 
     client.patch(
         f'/api/batches/{batch["id"]}/events/{event["id"]}/drop',
         json={'drop_confirmed': True},
         headers=roles['operator'],
     )
-    counters = client.get(f'/api/batches/{batch["id"]}', headers=roles['operator']).json()[
-        'counters'
-    ]
-    assert counters['confirmed']['ACCEPTED'] == 1
-    assert counters['confirmed_total'] == 1
+    events = client.get(f'/api/batches/{batch["id"]}/events', headers=roles['operator']).json()
+    assert events[0]['drop_confirmed'] is True
 
 
 def test_drop_cannot_be_confirmed_without_release(client, roles):
@@ -156,11 +150,8 @@ def test_defective_pill_drops_but_is_not_progress(client, roles):
         json={'drop_confirmed': True},
         headers=roles['operator'],
     )
-    counters = client.get(f'/api/batches/{batch["id"]}', headers=roles['operator']).json()[
-        'counters'
-    ]
-    assert counters['confirmed_total'] == 1
-    assert counters['accepted_total'] == 0
+    events = client.get(f'/api/batches/{batch["id"]}/events', headers=roles['operator']).json()
+    assert [event['drop_confirmed'] for event in events] == [True]
 
     good = client.post(
         f'/api/batches/{batch["id"]}/events',
@@ -172,11 +163,8 @@ def test_defective_pill_drops_but_is_not_progress(client, roles):
         json={'drop_confirmed': True},
         headers=roles['operator'],
     )
-    counters = client.get(f'/api/batches/{batch["id"]}', headers=roles['operator']).json()[
-        'counters'
-    ]
-    assert counters['confirmed_total'] == 2
-    assert counters['accepted_total'] == 1
+    events = client.get(f'/api/batches/{batch["id"]}/events', headers=roles['operator']).json()
+    assert sorted(event['route'] for event in events if event['drop_confirmed']) == ['ACCEPTED', 'DEFECTIVE']
 
 
 def test_batch_without_requested_count_is_an_open_count(client, roles):
@@ -186,7 +174,21 @@ def test_batch_without_requested_count_is_an_open_count(client, roles):
 
     detail = client.get(f'/api/batches/{batch["id"]}', headers=roles['operator']).json()
     assert detail['requested_count'] is None
-    assert detail['counters']['accepted_total'] == 0
+    assert detail['totals'] == {'correct': 0, 'wrong': 0, 'broken': 0, 'total': 0}
+
+
+def test_batch_detail_totals_come_from_the_stored_tray_verdicts(client, roles):
+    batch = create_batch(client, roles)
+    target = client.get(f'/api/batches/{batch["id"]}', headers=roles['operator']).json()['target_id']
+    label = next(t for t in client.get('/api/targets', headers=roles['operator']).json() if t['id'] == target)
+    right = label.get('recognition_label') or label['code']
+    for tray, counts in ((1, [{'label': right, 'count': 2}, {'label': 'khac', 'count': 1}]),
+                         (2, [{'label': 'broken', 'count': 1}])):
+        client.put(f'/api/batches/{batch["id"]}/tray-results/{tray}', json={'counts': counts}, headers=roles['operator'])
+
+    detail = client.get(f'/api/batches/{batch["id"]}', headers=roles['operator']).json()
+
+    assert detail['totals'] == {'correct': 2, 'wrong': 1, 'broken': 1, 'total': 4}
 
 
 def test_paused_batch_can_be_finished_without_resuming(client, roles):

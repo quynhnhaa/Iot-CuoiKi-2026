@@ -9,7 +9,7 @@ from app.schemas.batch import BatchCreate, BatchDetail, BatchRead, BatchStatusUp
 from app.services import thingsboard
 from app.services.batch_state import InvalidTransition, apply_status
 from app.services.machine import MachineError
-from app.services.counters import load_events, summarize
+from app.services.tray_verdict import batch_totals
 from app.services.notifications import notify
 
 router = APIRouter(prefix='/batches', tags=['batches'])
@@ -22,8 +22,8 @@ def queue_batch_telemetry(background_tasks, batch, session) -> None:
     """
     if not thingsboard.is_enabled():
         return
-    counters = summarize(load_events(session, batch.id))
-    background_tasks.add_task(thingsboard.publish, thingsboard.build_batch_telemetry(batch, counters))
+    totals = batch_totals(session, batch.id)
+    background_tasks.add_task(thingsboard.publish, thingsboard.build_batch_telemetry(batch, totals))
 
 
 def get_batch_or_404(batch_id: int, session: Session) -> Batch:
@@ -57,7 +57,7 @@ def get_batch(batch_id: int, session: Session = Depends(get_session)) -> dict:
     batch = get_batch_or_404(batch_id, session)
     return {
         **BatchRead.model_validate(batch).model_dump(),
-        'counters': summarize(load_events(session, batch.id)),
+        'totals': batch_totals(session, batch.id),
     }
 
 

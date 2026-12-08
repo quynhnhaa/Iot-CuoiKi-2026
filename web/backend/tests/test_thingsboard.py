@@ -100,26 +100,19 @@ def test_status_change_publishes_telemetry(client, roles, recorder):
     assert payload['requested_count'] == 10
 
 
-def test_counters_are_named_apart_in_telemetry(client, roles, recorder):
-    """Dashboard phải không thể lẫn 'camera thấy' với 'đã xác nhận'."""
+def test_tray_result_publishes_the_stored_verdict_totals(client, roles, recorder):
+    """Dashboard nhan cung con so voi trang me / thong ke: dung, sai, be tu ket qua khay."""
     batch = make_running_batch(client, roles)
-    event = client.post(
-        f'/api/batches/{batch["id"]}/events', json=NORMAL_PILL, headers=roles['operator']
-    ).json()
-
-    _, after_event = recorder.sent[-1]
-    assert after_event['observed_accepted'] == 1
-    assert after_event['confirmed_accepted'] == 0
-    assert after_event['confirmed_total'] == 0
-
-    client.patch(
-        f'/api/batches/{batch["id"]}/events/{event["id"]}/drop',
-        json={'drop_confirmed': True},
+    client.put(
+        f'/api/batches/{batch["id"]}/tray-results/1',
+        json={'counts': [{'label': 'KEO-TRANG', 'count': 2}, {'label': 'khac', 'count': 1},
+                         {'label': 'broken', 'count': 1}]},
         headers=roles['operator'],
     )
-    _, after_drop = recorder.sent[-1]
-    assert after_drop['confirmed_accepted'] == 1
-    assert after_drop['confirmed_total'] == 1
+
+    _, payload = recorder.sent[-1]
+    assert (payload['correct_total'], payload['wrong_total'], payload['broken_total'], payload['total']) == (2, 1, 1, 4)
+    assert not any(key.startswith(('observed_', 'confirmed_')) for key in payload)
 
 
 def test_thingsboard_failure_does_not_break_the_batch(client, roles, recorder):
