@@ -214,7 +214,8 @@ class ModelUpdater:
                 on_switched()
                 ok, msg = True, f"Đã chuyển sang model v{self.version()} và nạp lại"
             else:
-                ok, msg = True, f"Không có bản mới (đang dùng v{self.version() or 'chép tay'})"
+                current = self.version()
+                ok, msg = True, f"Không có bản mới (đang dùng {'v' + current if current else 'bundle chép tay'})"
         except subprocess.TimeoutExpired:
             # Giữ updating=True tới khi OTA dừng hẳn: không cho chạy mẻ trong lúc nó còn có thể đổi model.
             stopped = self._wait_unit_stopped()
