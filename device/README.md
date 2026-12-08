@@ -255,12 +255,15 @@ Hai nhánh **AI + OTA** và **Phần cứng** tách biệt hoàn toàn — bên 
 
 1. **Đường dẫn đọc model cố định:** chương trình máy đếm nạp model từ `/opt/pill-counter/models/current/` (`hardware-pi4/model_update.py`). Web gọi `POST <pi>:5000/api/update_model` khi xuất bản; Pi chạy OTA rồi tự nạp lại model, không restart service nào (`OTA_AI_SERVICE=` để trống).
 2. **Tệp khóa chống ngắt ngang mẻ đếm:** `model_update.BatchLock` ghi `/run/pill-counter/batch.running` (JSON `pid`, `started_at`, `starttime`) khi bắt đầu chu trình và xoá khi chu trình kết thúc. Tiến trình máy đếm chết giữa mẻ (PID chết hoặc PID bị tái sử dụng) thì `ota_updater.py` tự dọn tệp mồ côi để không chặn OTA vĩnh viễn.
-3. **Bảng hành động theo 5 nhãn AI & báo cáo về Web (`X-API-Key`):**
+3. **Báo kết quả về Web (`X-API-Key` của tài khoản máy) — máy 2 khay `hardware-pi4/stepper1_servo2_cam.py`:**
+   chụp cả khay sau khi khay đứng yên, đếm một lần rồi gửi theo khay (chi tiết: [`hardware-pi4/API.md`](../hardware-pi4/API.md)).
 
-| Nhãn AI trả về | `release_allowed` | Hành động của Phần cứng (GPIO) | Gọi Web API |
-|---|:--:|---|---|
-| `ACCEPTED` | `true` | Gạt/mở cửa sang **ô thuốc Đạt** | `POST /api/batches/{id}/events` → khi cảm biến rơi kích hoạt, gọi `PATCH /api/batches/{id}/events/{event_id}/drop` (`{"drop_confirmed": true}`) |
-| `DEFECTIVE` | `true` | Gạt sang **ô Loại (sứt/vỡ)** | Như trên (xác nhận đã rơi vào ô loại, không cộng vào số viên đạt) |
-| `WRONG_DRUG` | `false` | **Không thả**, dừng động cơ + báo lỗi | `POST /api/batches/{id}/events` *(không gọi `/drop`)* |
-| `MULTIPLE_PILLS` | `false` | **Không thả**, dừng động cơ + báo lỗi | `POST /api/batches/{id}/events` *(không gọi `/drop`)* |
-| `EMPTY_FRAME` | `false` | Bỏ qua, chạy tiếp | Có thể bỏ qua hoặc gửi `POST /api/batches/{id}/events` |
+| Bước | Gọi Web API |
+|---|---|
+| Web bấm Bắt đầu / Kết thúc / Huỷ mẻ | Web gọi Pi: `POST <pi>:5000/api/start` / `POST <pi>:5000/api/stop` (`{"batch_id": id}`) |
+| Chốt khay 1, khay 2 | `PUT /api/batches/{id}/tray-results/{khay}` với `counts` (nhãn + số viên, viên lỗi gộp vào `broken`) và `objects` (từng viên: nhãn, độ tin cậy, lỗi, `bbox` tỉ lệ 0-1). Backend đối chiếu với mẫu của mẻ và **lưu** đúng thuốc / sai thuốc / viên bể. |
+| Ngay sau mỗi khay | `PUT /api/batches/{id}/tray-results/{khay}/image` — ảnh gốc của khay (JPEG); web tự vẽ khung từ `objects` |
+| Gửi xong cả 2 khay, không khay nào lỗi | `POST /api/batches/{id}/finish` -> mẻ "Xong" |
+
+API sự kiện từng viên (`POST /api/batches/{id}/events`, `PATCH …/drop`) là của thiết kế máy gạt từng viên vào ba ô
+ban đầu; máy 2 khay không dùng và số viên của mẻ không còn tính từ đó.

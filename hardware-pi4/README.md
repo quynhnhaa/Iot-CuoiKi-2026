@@ -69,4 +69,6 @@ Có thể chỉnh các thông số (thời gian và góc) trên web. Giá trị 
 
 Mọi thông số nằm trong 3 file ở thư mục `config/`: `hardware.json` (chân GPIO, động cơ, servo), `camera.json` (khung hình, chỉnh ảnh, stream) và `process.json` (chu trình tự động, model). Khi chỉnh camera hoặc thông số chu trình trên web, giá trị được ghi lại vào file tương ứng. Ý nghĩa từng khoá xem [config/README.md](config/README.md).
 
-Web chính ra lệnh chạy mẻ qua `POST /api/start` (kèm `batch_id`); Pi gửi kết quả từng khay lên web (xem [API.md](API.md)). Bấm "Bắt đầu" ngay trên web của Pi là chạy thử: không gửi web. Mọi kết quả đều có bản dự phòng trong `results/` (JSON và ảnh).
+Web chính ra lệnh chạy mẻ qua `POST /api/start` (kèm `batch_id`); Pi gửi kết quả từng khay lên web (xem [API.md](API.md)), gửi xong cả 2 khay không lỗi thì báo `POST /api/batches/{id}/finish` (web chuyển mẻ sang "Xong"). Bấm "Bắt đầu" ngay trên web của Pi là chạy thử: không gửi web. Mọi kết quả đều có bản dự phòng trong `results/`: `trayN_<giờ>.json` và ảnh đã vẽ khung `trayN_<giờ>.jpg`.
+
+Bản `stepper1_servo2_cam.py` gửi thêm **danh sách từng viên** (nhãn, độ tin cậy, lỗi, khung tỉ lệ 0-1) và gửi web **ảnh gốc sạch** của khay (web tự vẽ khung, cắt ảnh từng viên); ảnh gốc này cũng lưu ở `results/trayN_<giờ>_raw.jpg` để nút "Gửi lại ảnh" trên web gửi lại đúng ảnh đó. Đúng thuốc / sai thuốc / viên bể do **web** đối chiếu với mẫu của mẻ, Pi chỉ gửi nhãn.

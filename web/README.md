@@ -1,6 +1,6 @@
 # Web quản lý — máy đếm và loại viên thuốc lỗi
 
-Giao diện và API quản lý **dữ liệu nghiệp vụ và lịch sử** của đồ án: tài khoản, mẫu chuẩn, mẻ đếm, kết quả từng viên và bộ đếm từng ô. Nhánh AI nằm ở [`../model`](../model/README.md).
+Giao diện và API quản lý **dữ liệu nghiệp vụ và lịch sử** của đồ án: tài khoản, mẫu chuẩn, mẻ đếm, kết quả theo khay (đúng thuốc / sai thuốc / viên bể, từng viên kèm ảnh) và thống kê. Nhánh AI nằm ở [`../model`](../model/README.md).
 
 > Nguyên mẫu kỹ thuật. Không dùng để nhận dạng, đếm hoặc cấp phát thuốc thật cho bệnh nhân.
 
@@ -12,8 +12,8 @@ Hệ thống dùng **cả hai**. ThingsBoard lo telemetry thời gian thực và
 |---|---|---|
 | Telemetry thời gian thực, trạng thái máy, lỗi phần cứng | ✅ | ❌ |
 | Nút start/pause/stop trên màn hình vận hành | ✅ | ✅ |
-| Tài khoản, mẫu chuẩn, mẻ đếm, kết quả từng viên, lịch sử | ❌ | ✅ |
-| Bộ đếm **chính thức** của một mẻ | ❌ | ✅ (chỉ tính viên đã được cảm biến xác nhận) |
+| Tài khoản, mẫu chuẩn, mẻ đếm, kết quả theo khay, lịch sử | ❌ | ✅ |
+| Số viên **chính thức** của một mẻ | ❌ | ✅ (đúng / sai / bể backend tính từ kết quả khay và lưu lại) |
 
 ### Dữ liệu chảy thế nào
 
@@ -44,7 +44,7 @@ WEB_THINGSBOARD_DEVICE_TOKEN=<access token của device>
 WEB_THINGSBOARD_COMMAND_SECRET=<python -c "import secrets; print(secrets.token_urlsafe(32))">
 ```
 
-3. Trên dashboard, dựng widget đọc các khoá `confirmed_total`, `batch_status`, `confirmed_accepted`… và nút gọi `POST /api/thingsboard/commands` kèm header bí mật.
+3. Trên dashboard, dựng widget đọc các khoá `batch_status`, `correct_total`, `wrong_total`, `broken_total`, `total` (và `requested_count` nếu mẻ có số đích) và nút gọi `POST /api/thingsboard/commands` kèm header bí mật.
 
 Mặc định `WEB_THINGSBOARD_ENABLED=false`, nên không có ThingsBoard backend vẫn chạy bình thường và không gửi gì.
 
@@ -251,12 +251,13 @@ web/
 │   │   ├── core/       security.py: bcrypt, JWT, TOTP, API key
 │   │   ├── models/     ORM: User, RecoveryCode, Target, TargetImage, Batch, PillEvent, TrayResult, ModelRelease, DeviceOtaStatus, TrainingJob
 │   │   ├── schemas/    pydantic request/response
-│   │   ├── services/   auth, decision (nạp từ nhánh AI), counters, stats, ai_runs, quality_gate
+│   │   ├── services/   auth, decision (nạp từ nhánh AI), tray_verdict (đúng/sai/bể), stats, ai_runs, quality_gate
+│   │   ├── schema_upgrade.py  thêm cột mới cho DB cũ lúc khởi động (+ tính bù kết luận khay)
 │   │   ├── config.py
 │   │   ├── db.py
 │   │   └── main.py
 │   ├── scripts/        create_admin.py, seed_demo.py
-│   ├── migrations/     001..006 (khởi tạo bảng & chỉ mục bổ sung OTA/Training); thêm Alembic khi schema ổn định
+│   ├── migrations/     001..008 (khởi tạo bảng, OTA/Training, cột từng viên của khay); thêm Alembic khi schema ổn định
 │   └── tests/
 └── frontend/           Vite + React + TypeScript
     └── src/
@@ -344,6 +345,8 @@ cd web/backend && .venv/Scripts/python scripts/seed_demo.py --reset
 
 Nhãn của từng viên **không bịa**: mọi quan sát đều chạy qua đúng `decision_simulator.decide()` của nhánh AI, nên nhãn và lý do hiện ra giống hệt lúc máy chạy thật. Chỉ tên mẫu chuẩn, tên người vận hành và mốc thời gian là dựng sẵn.
 
+> **Lưu ý:** `seed_demo.py` vẫn dựng dữ liệu theo **sự kiện từng viên** (`pill_events`, thiết kế máy gạt từng viên ban đầu). Trang mẻ và thống kê giờ đọc **kết quả khay** (`tray_results`), nên mẻ mẫu hiện trạng thái và lịch sử nhưng không có số viên. Muốn thấy số liệu thì chạy một mẻ với máy Pi (hoặc gửi `PUT /api/batches/{id}/tray-results/{khay}`).
+
 `--reset` xoá mẻ, sự kiện và mẫu chuẩn đang có; tài khoản thì không đụng tới. Thêm `--with-demo-account` nếu cần một tài khoản vận hành để đăng nhập xem — mật khẩu sinh ngẫu nhiên và in ra một lần. **Đừng dùng cờ đó trên máy chạy thật**: đó là một tài khoản có quyền ghi kết quả đếm.
 
 ## Chạy frontend
@@ -394,10 +397,13 @@ Các kiểm thử bám vào những ràng buộc dễ bị phá khi sửa về s
 | GET POST | `/api/batches` | xem / operator | danh sách / tạo mẻ |
 | GET | `/api/batches/{id}` | đã đăng nhập | chi tiết mẻ kèm `totals` (đúng / sai / bể từ kết quả khay) |
 | PATCH | `/api/batches/{id}/status` | operator | start / pause / done / abort |
-| GET | `/api/batches/{id}/events` | đã đăng nhập | kết quả từng viên |
-| POST | `/api/batches/{id}/events` | machine / operator | ghi quan sát; chạy `decide` |
-| PATCH | `/api/batches/{id}/events/{event_id}/drop` | machine / operator | cảm biến xác nhận viên đã rơi |
-| GET PUT | `/api/batches/{id}/tray-results` | xem / recorder | xem / cập nhật snapshot AI theo khay |
+| POST | `/api/batches/{id}/finish` | machine | máy báo đã chạy xong và gửi đủ kết quả khay -> mẻ "Xong" |
+| GET | `/api/batches/{id}/events` | đã đăng nhập | sự kiện từng viên (thiết kế máy gạt từng viên; máy Pi 2 khay không dùng) |
+| POST | `/api/batches/{id}/events` | machine / operator | ghi quan sát; chạy `decide` (như trên) |
+| PATCH | `/api/batches/{id}/events/{event_id}/drop` | machine / operator | cảm biến xác nhận viên đã rơi (như trên) |
+| GET | `/api/batches/{id}/tray-results` | đã đăng nhập | kết quả các khay, kèm `correct` / `wrong` / `broken` và từng viên |
+| PUT | `/api/batches/{id}/tray-results/{khay}` | machine / operator | gửi kết quả khay 1–2 (+ `objects` từng viên); backend tính và lưu đúng/sai/bể |
+| GET PUT | `/api/batches/{id}/tray-results/{khay}/image` | xem / machine | xem / gửi ảnh chốt khay (ảnh gốc, web tự vẽ khung) |
 | POST | `/api/thingsboard/commands` | bí mật chia sẻ | lệnh start/pause/stop từ dashboard |
 | GET | `/api/notifications` | đã đăng nhập | thông báo của mình, kèm số chưa đọc |
 | POST | `/api/notifications/{id}/read`, `/read-all` | đã đăng nhập | đánh dấu đã đọc |
@@ -452,7 +458,7 @@ thiếu dấu còn hơn bịa ra một câu sai nghĩa.
 - **Giới hạn số lần thử tính theo tài khoản**, chưa tính theo IP, nên chưa chặn được việc rải mật khẩu qua nhiều tài khoản.
 - **Chưa có nhật ký kiểm toán** (ai đăng nhập lúc nào, ai đổi gì) ngoài `last_login_at`.
 - **Tích hợp ThingsBoard chưa chạy thử với một ThingsBoard thật.** Kiểm thử dùng transport giả, nên hình dạng payload và luồng lệnh đã được khoá lại, nhưng việc dashboard hiển thị đúng thì phải dựng instance mới biết.
-- Telemetry đẩy theo từng sự kiện, chưa có hàng đợi hay gửi lại khi hỏng — mất mạng lúc nào thì dashboard thiếu nhịp đó cho tới sự kiện kế tiếp.
-- **Giao diện không hiện ảnh soi từng viên.** Thiết bị vẫn ghi `image_path` và backend vẫn lưu, nhưng web chưa có đường nhận ảnh từ camera nên trang chi tiết mẻ không có cột ảnh. Khi nào có endpoint nhận ảnh thì dựng lại cột đó.
-- Chưa nhận ảnh trực tiếp từ camera, chưa có Alembic.
+- Telemetry đẩy khi đổi trạng thái mẻ và khi nhận kết quả khay, chưa có hàng đợi hay gửi lại khi hỏng — mất mạng lúc nào thì dashboard thiếu nhịp đó cho tới lần kế tiếp.
+- Ảnh từng viên là ảnh cắt từ ảnh chốt khay ngay trên trình duyệt (theo `bbox` máy gửi), không lưu riêng từng ảnh.
+- Chưa có Alembic (cột mới do `app/schema_upgrade.py` thêm lúc khởi động).
 - Giao diện chưa có kiểm thử tự động; các màn hình được xem bằng tay ở cả chế độ sáng, tối và bề rộng điện thoại.
