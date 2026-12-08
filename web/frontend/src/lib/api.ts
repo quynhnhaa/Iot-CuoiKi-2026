@@ -215,6 +215,8 @@ export type TrayObject = {
   defect: string | null
   p_defect: number | null
   bbox: number[] | null
+  /** Kết luận so với mẫu của mẻ, backend tính khi nhận kết quả. */
+  verdict?: 'correct' | 'wrong' | 'broken' | null
 }
 
 export type TrayResult = {
@@ -223,6 +225,10 @@ export type TrayResult = {
   image_path: string | null
   /** null = máy không gửi từng viên (bản cũ). */
   objects?: TrayObject[] | null
+  /** Số viên đúng thuốc / sai thuốc / viên bể — backend tính và lưu khi nhận kết quả. */
+  correct: number
+  wrong: number
+  broken: number
   created_at: string
   updated_at: string
 }
@@ -480,16 +486,13 @@ export type TrainingJob = {
 
 export type StatsPeriod = 'day' | 'week' | 'month'
 
+/** Số viên lấy từ kết quả khay (backend đã tính đúng/sai/bể); mẻ đã huỷ không tính. */
 export type StatsTotals = {
   batches: number
-  observed: Record<Route, number>
-  confirmed: Record<Route, number>
-  /** Tổng số lần camera soi, kể cả lần bị loại ngay từ ảnh. */
-  observed_total: number
-  /** Viên đã rơi có cảm biến xác nhận, kể cả viên loại. */
-  confirmed_total: number
-  /** Chỉ viên đạt; đây mới là số viên lấy được. */
-  accepted_total: number
+  correct: number
+  wrong: number
+  broken: number
+  total: number
 }
 
 /** Một kỳ: một ngày, một tuần hoặc một tháng. */

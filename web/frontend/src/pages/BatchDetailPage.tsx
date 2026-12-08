@@ -34,35 +34,17 @@ const POLL_PENDING = 8000
 
 type TraySummary = { correct: number; wrong: number; broken: number; total: number }
 
-function normalized(value: string) {
-  return value.trim().normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLocaleLowerCase('vi-VN')
+/** Số đúng/sai/bể backend đã tính và lưu khi nhận kết quả khay (web không tự tính lại). */
+function summaryOf(result: TrayResult | undefined): TraySummary {
+  const correct = result?.correct ?? 0
+  const wrong = result?.wrong ?? 0
+  const broken = result?.broken ?? 0
+  return { correct, wrong, broken, total: correct + wrong + broken }
 }
 
-function isBroken(label: string) {
-  return ['broken', 'defective', 'cracked', 'vien be', 'sut vo', 'be vo'].includes(normalized(label))
-}
-
-function acceptedLabelsOf(target: Target | null) {
-  return target
-    ? [target.recognition_label, target.code, target.name].filter((label): label is string => Boolean(label)).map(normalized)
-    : []
-}
-
-/** Kết luận một viên giống cách tính theo khay: viên lỗi = bể (Pi gộp vào nhãn "broken"), còn lại so nhãn với mẫu. */
-function pillVerdict(pill: TrayObject, acceptedLabels: string[]): PillVerdict {
-  if (pill.defect === 'DEFECTIVE' || (pill.label && isBroken(pill.label))) return 'broken'
-  return pill.label && acceptedLabels.includes(normalized(pill.label)) ? 'correct' : 'wrong'
-}
-
-function summarizeTray(counts: TrayCount[], target: Target | null): TraySummary {
-  const acceptedLabels = acceptedLabelsOf(target)
-  return counts.reduce<TraySummary>((summary, item) => {
-    summary.total += item.count
-    if (isBroken(item.label)) summary.broken += item.count
-    else if (acceptedLabels.includes(normalized(item.label))) summary.correct += item.count
-    else summary.wrong += item.count
-    return summary
-  }, { correct: 0, wrong: 0, broken: 0, total: 0 })
+/** Kết luận từng viên do backend tính; thiếu (dữ liệu rất cũ) thì coi như chưa khớp mẫu. */
+function pillVerdict(pill: TrayObject): PillVerdict {
+  return pill.verdict ?? 'wrong'
 }
 
 function countLabel(counts: TrayCount[]) {
@@ -127,15 +109,12 @@ export function BatchDetailPage() {
     ? visibleEvents
     : visibleEvents.filter((event) => event.tray_number === selectedTray)
   // "Từng viên": danh sách máy gửi kèm kết quả khay. Bản máy cũ (sự kiện từng viên) vẫn hiện bảng cũ.
-  const acceptedLabels = acceptedLabelsOf(target)
   const pillTrays = TRAYS.map((tray) => trayResults.find((result) => result.tray_number === tray))
     .filter((result): result is TrayResult => Boolean(result?.objects?.length))
   const pillTotal = pillTrays.reduce((total, result) => total + (result.objects?.length ?? 0), 0)
   const shownPillTrays = selectedTray === 'all' ? pillTrays : pillTrays.filter((result) => result.tray_number === selectedTray)
   const shownPills = shownPillTrays.reduce((total, result) => total + (result.objects?.length ?? 0), 0)
-  const summaries = TRAYS.map((tray) => summarizeTray(
-    trayResults.find((result) => result.tray_number === tray)?.counts ?? [], target,
-  ))
+  const summaries = TRAYS.map((tray) => summaryOf(trayResults.find((result) => result.tray_number === tray)))
   const overall = summaries.reduce<TraySummary>((total, summary) => ({
     correct: total.correct + summary.correct,
     wrong: total.wrong + summary.wrong,
@@ -160,7 +139,7 @@ export function BatchDetailPage() {
         <div><dt>Kết thúc</dt><dd>{batch.finished_at ? new Date(batch.finished_at).toLocaleString('vi-VN') : '—'}</dd></div>
       </dl>{batch.note && <p className="hint">{batch.note}</p>}</Card>
 
-      <Card title="Tổng hợp kết quả AI" description="Web đối chiếu nhãn AI với mẫu thuốc đã chọn của mẻ; không dùng kết luận đúng/sai từ AI.">
+      <Card title="Tổng hợp kết quả AI" description="Web đối chiếu nhãn AI với mẫu thuốc đã chọn của mẻ khi nhận kết quả khay, lưu lại để trang mẻ và thống kê dùng chung.">
         <p className="headline-count"><strong>{overall.total}</strong> viên đã nhận diện <span className="hint">· {TRAYS.length} khay</span></p>
         <div className="tiles">
           <Tile label="Đúng thuốc" value={overall.correct} status="good" sub="viên" dim={overall.correct === 0} />
@@ -203,7 +182,7 @@ export function BatchDetailPage() {
             {trayResult?.image_path || trayEvent?.image_path ? <div className="tray-image-frame">
               <AuthImage src={trayResult?.image_path ?? trayEvent?.image_path ?? ''} version={trayResult?.updated_at} alt={`Ảnh chốt kết quả khay ${tray}`} shared />
               {showBoxes && trayResult?.image_path && trayResult.objects?.length
-                ? <PillBoxes objects={trayResult.objects} verdict={(pill) => pillVerdict(pill, acceptedLabels)} /> : null}
+                ? <PillBoxes objects={trayResult.objects} verdict={pillVerdict} /> : null}
             </div> : <div className="tray-image-empty">Chưa có ảnh cho khay này</div>}
           </article>
         })}</div>
@@ -221,7 +200,7 @@ export function BatchDetailPage() {
         ? <EmptyState icon="inbox" title="Khay này chưa có viên nào">Chọn khay khác hoặc xem tất cả khay.</EmptyState>
         : <div className="table-wrap"><table className="pill-table"><thead><tr><th>Ảnh</th><th className="num">#</th><th>Khay</th><th>Nhãn AI</th><th className="num">Độ tin cậy</th><th>Kết luận</th><th className="num">Khả năng lỗi</th></tr></thead><tbody>
           {shownPillTrays.map((result) => <TrayPillRows key={result.tray_number} tray={result.tray_number} objects={result.objects ?? []}
-            imagePath={result.image_path} version={result.updated_at} verdict={(pill) => pillVerdict(pill, acceptedLabels)} />)}
+            imagePath={result.image_path} version={result.updated_at} verdict={pillVerdict} />)}
         </tbody></table></div>)
       : visibleEvents.length === 0 ? <EmptyState icon="pill" title="Chưa có viên nào được ghi nhận">Máy gửi danh sách từng viên kèm kết quả mỗi khay khi chốt khay.</EmptyState>
         : filteredEvents.length === 0 ? <EmptyState icon="inbox" title="Khay này chưa có lần soi nào">Chọn khay khác hoặc xem tất cả khay.</EmptyState>
