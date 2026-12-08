@@ -2170,3 +2170,99 @@ tfoot td {
 .pill-label {
   word-break: break-word;
 }
+
+/* Bấm ảnh viên -> popup xem lớn */
+.pill-thumb-button {
+  display: block;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius);
+  background: none;
+  cursor: zoom-in;
+}
+
+.pill-thumb-button:hover .pill-thumb {
+  border-color: var(--accent, #2f6fde);
+  box-shadow: 0 0 0 2px rgba(47, 111, 222, 0.18);
+}
+
+.pill-thumb-button:focus-visible {
+  outline: 2px solid var(--accent, #2f6fde);
+  outline-offset: 2px;
+}
+
+.pill-thumb.large {
+  width: 100%;
+  max-width: 320px;
+  height: auto;
+  aspect-ratio: 1;
+}
+
+.pill-dialog-row,
+.pill-dialog-row td {
+  padding: 0;
+  border: 0;
+}
+
+.pill-dialog-body {
+  display: grid;
+  grid-template-columns: minmax(0, 320px) minmax(0, 1fr);
+  gap: var(--space-5);
+  padding: var(--space-5);
+  overflow: auto;
+}
+
+.pill-dialog-meta {
+  display: grid;
+  gap: var(--space-2);
+  margin: var(--space-4) 0 0;
+}
+
+.pill-dialog-meta div {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.pill-dialog-meta dt {
+  color: var(--ink-muted);
+}
+
+.pill-dialog-meta dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  word-break: break-word;
+}
+
+.pill-dialog-tray {
+  display: grid;
+  gap: var(--space-2);
+  align-content: start;
+}
+
+.pill-dialog-frame {
+  position: relative;
+  overflow: hidden;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius);
+}
+
+.pill-dialog-frame img {
+  display: block;
+  width: 100%;
+}
+
+.pill-dialog-mark {
+  position: absolute;
+  border: 3px solid #f2c94c;
+  border-radius: 4px;
+  box-shadow: 0 0 0 9999px rgba(16, 23, 50, 0.35);
+  pointer-events: none;
+}
+
+@media (max-width: 720px) {
+  .pill-dialog-body {
+    grid-template-columns: 1fr;
+  }
+}

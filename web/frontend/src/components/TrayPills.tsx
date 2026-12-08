@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 import { api, type TrayObject } from '../lib/api'
 import { Badge } from './ui'
@@ -40,8 +40,9 @@ function useTrayImage(src: string | null, version?: string): TrayImage | null {
 }
 
 /** Ô vuông cắt đúng viên từ ảnh khay (nới 20% quanh khung), không cần tải ảnh riêng từng viên. */
-function PillThumb({ image, bbox, alt }: { image: TrayImage | null; bbox: number[] | null; alt: string }) {
-  if (!image || !bbox) return <span className="pill-thumb empty" aria-label={alt} />
+function PillThumb({ image, bbox, alt, large = false }: { image: TrayImage | null; bbox: number[] | null; alt: string; large?: boolean }) {
+  const className = large ? 'pill-thumb large' : 'pill-thumb'
+  if (!image || !bbox) return <span className={`${className} empty`} aria-label={alt} />
   const [x, y, w, h] = bbox
   const { width: iw, height: ih } = image
   // Cạnh ô vuông (pixel ảnh): cạnh dài của khung + 20% lề, không lớn hơn ảnh.
@@ -57,7 +58,52 @@ function PillThumb({ image, bbox, alt }: { image: TrayImage | null; bbox: number
     backgroundSize: `${100 / sw}% ${100 / sh}%`,
     backgroundPosition: `${sw >= 1 ? 0 : (left / iw / (1 - sw)) * 100}% ${sh >= 1 ? 0 : (top / ih / (1 - sh)) * 100}%`,
   }
-  return <span className="pill-thumb" role="img" aria-label={alt} style={style} />
+  return <span className={className} role="img" aria-label={alt} style={style} />
+}
+
+/** Popup xem viên: ảnh viên phóng to + cả khay có khung đánh dấu viên + thông tin. Esc / bấm nền / Đóng để tắt. */
+function PillDialog({ tray, pill, image, look, onClose }: {
+  tray: number
+  pill: TrayObject
+  image: TrayImage | null
+  look: { status: 'good' | 'critical' | 'warning'; label: string }
+  onClose: () => void
+}) {
+  const ref = useRef<HTMLDialogElement | null>(null)
+  useEffect(() => { ref.current?.showModal() }, [])
+  const box = pill.bbox
+  return (
+    <dialog ref={ref} className="log-dialog pill-dialog" onClose={onClose}
+      onClick={(event) => { if (event.target === ref.current) ref.current?.close() }}>
+      <div className="log-dialog-head">
+        <div>
+          <div className="log-dialog-title">Viên #{pill.id} · Khay {tray}</div>
+          <div className="hint">Ảnh cắt từ ảnh chốt khay (khung và chữ là do model vẽ)</div>
+        </div>
+        <button type="button" className="btn secondary sm" onClick={() => ref.current?.close()}>Đóng</button>
+      </div>
+      <div className="pill-dialog-body">
+        <div className="pill-dialog-zoom">
+          <PillThumb image={image} bbox={box} alt={`Viên #${pill.id} khay ${tray} phóng to`} large />
+          <dl className="pill-dialog-meta">
+            <div><dt>Nhãn AI</dt><dd>{pill.label ?? 'không rõ'}</dd></div>
+            <div><dt>Độ tin cậy</dt><dd>{percent(pill.confidence)}</dd></div>
+            <div><dt>Kết luận</dt><dd><Badge status={look.status}>{look.label}</Badge></dd></div>
+            <div><dt>Khả năng lỗi</dt><dd>{percent(pill.p_defect)}{pill.defect ? ` · ${pill.defect}` : ''}</dd></div>
+          </dl>
+        </div>
+        <div className="pill-dialog-tray">
+          <div className="hint">Vị trí trong khay {tray}</div>
+          {image ? <div className="pill-dialog-frame">
+            <img src={image.url} alt={`Ảnh chốt khay ${tray}`} />
+            {box && <span className="pill-dialog-mark" style={{
+              left: `${box[0] * 100}%`, top: `${box[1] * 100}%`, width: `${box[2] * 100}%`, height: `${box[3] * 100}%`,
+            }} />}
+          </div> : <div className="tray-image-empty">Chưa có ảnh cho khay này</div>}
+        </div>
+      </div>
+    </dialog>
+  )
 }
 
 function percent(value: number | null | undefined) {
@@ -79,10 +125,14 @@ export function TrayPillRows({
   verdict: (pill: TrayObject) => PillVerdict
 }) {
   const image = useTrayImage(imagePath, version)
+  const [opened, setOpened] = useState<TrayObject | null>(null)
   return <>{objects.map((pill) => {
     const look = VERDICT_LOOK[verdict(pill)]
     return <tr key={`${tray}-${pill.id}`}>
-      <td><PillThumb image={image} bbox={pill.bbox} alt={`Viên #${pill.id} khay ${tray}`} /></td>
+      <td><button type="button" className="pill-thumb-button" title="Bấm để xem lớn" aria-label={`Xem lớn viên #${pill.id} khay ${tray}`}
+        onClick={() => setOpened(pill)}>
+        <PillThumb image={image} bbox={pill.bbox} alt={`Viên #${pill.id} khay ${tray}`} />
+      </button></td>
       <td className="num">{pill.id}</td>
       <td>Khay {tray}</td>
       <td className="pill-label">{pill.label ?? 'không rõ'}</td>
@@ -90,5 +140,8 @@ export function TrayPillRows({
       <td><Badge status={look.status}>{look.label}</Badge></td>
       <td className="num hint">{percent(pill.p_defect)}</td>
     </tr>
-  })}</>
+  })}
+  {opened && <tr className="pill-dialog-row"><td colSpan={7}>
+    <PillDialog tray={tray} pill={opened} image={image} look={VERDICT_LOOK[verdict(opened)]} onClose={() => setOpened(null)} />
+  </td></tr>}</>
 }
