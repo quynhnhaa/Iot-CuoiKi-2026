@@ -311,38 +311,41 @@ export function ModelReleasesPage() {
                           <div className="hint gate-subnote">Cho phép rollback</div>
                         )}
                       </td>
-                      <td className="nums">
+                      <td>
                         {hasMetrics ? (
-                          <>
-                            <div>
-                              Acc: <strong>{formatPercent(m.accuracy)}</strong>
-                              {gate.delta && (
-                                <span className="hint"> ({formatDelta(gate.delta.accuracy)})</span>
-                              )}
-                            </div>
-                            <div>
-                              Macro F1: <strong>{formatPercent(m.macro_f1)}</strong>
-                              {gate.delta && (
-                                <span className="hint">
-                                  {' '}
-                                  ({formatDelta(gate.delta.macro_f1)} so với v{gate.delta.baseline_version})
+                          <div className="job-result">
+                            <dl className="job-metrics">
+                              <div>
+                                <dt>Accuracy</dt>
+                                <dd>{formatPercent(m.accuracy)}</dd>
+                                {gate.delta && <DeltaChip value={gate.delta.accuracy} />}
+                              </div>
+                              <div>
+                                <dt>Macro F1</dt>
+                                <dd>{formatPercent(m.macro_f1)}</dd>
+                                {gate.delta && <DeltaChip value={gate.delta.macro_f1} />}
+                              </div>
+                            </dl>
+                            {gate.delta && (
+                              <div className="job-result-foot">So với v{gate.delta.baseline_version}</div>
+                            )}
+                            <div className="job-result-foot">
+                              <span>
+                                Lớp yếu nhất{' '}
+                                <strong>{m.min_per_class_label ?? '—'}</strong> {formatPercent(m.min_per_class_f1)}
+                              </span>
+                              <span>{VERIFIER_LABEL[m.verifier_status] ?? `Verifier: ${m.verifier_status}`}</span>
+                              {m.fixed_components_compatible !== null && (
+                                <span className={m.fixed_components_compatible ? undefined : 'is-bad'}>
+                                  Detector/Defect: {m.fixed_components_compatible ? 'Khớp' : 'Lỗi'}
                                 </span>
                               )}
-                            </div>
-                            <div className="muted">
-                              Min F1 lớp: {formatPercent(m.min_per_class_f1)}
-                              {m.min_per_class_label ? ` (${m.min_per_class_label})` : ''}
-                            </div>
-                            <div className="muted">
-                              {VERIFIER_LABEL[m.verifier_status] ?? `Verifier: ${m.verifier_status}`}
-                              {m.fixed_components_compatible !== null &&
-                                ` · Detector/Defect: ${m.fixed_components_compatible ? 'Khớp' : 'Lỗi'}`}
                             </div>
                             <MetricDetails metrics={m} defaultOpen={rel.id === focusId} />
                             {gate.comparison_comparable === false && (
                               <div className="hint">Khác tập kiểm thử — không tính delta</div>
                             )}
-                          </>
+                          </div>
                         ) : (
                           <span className="muted">Chưa có báo cáo đánh giá</span>
                         )}
@@ -362,22 +365,32 @@ export function ModelReleasesPage() {
                           </div>
                         )}
                       </td>
-                      <td className="cell-reason">
-                        <div>{rel.changelog ?? '—'}</div>
-                        {gate.reasons.length > 0 && (
-                          <ul className="gate-reasons">
-                            {gate.reasons.map((reason) => (
-                              <li key={reason}>{reason}</li>
-                            ))}
-                          </ul>
-                        )}
-                        {extraWarnings.length > 0 && (
-                          <ul className="gate-warnings">
-                            {extraWarnings.map((item) => (
-                              <li key={item}>{item}</li>
-                            ))}
-                          </ul>
-                        )}
+                      <td>
+                        <div className="job-log-cell">
+                          <div className={rel.changelog ? 'job-note' : 'job-note is-empty'}>
+                            {rel.changelog || 'Không có ghi chú'}
+                          </div>
+                          {gate.reasons.length > 0 && (
+                            <div className="gate-callout is-blocking">
+                              <div className="gate-callout-title">Chưa xuất bản được ({gate.reasons.length})</div>
+                              <ul>
+                                {gate.reasons.map((reason) => (
+                                  <li key={reason}>{reason}</li>
+                                ))}
+                              </ul>
+                            </div>
+                          )}
+                          {extraWarnings.length > 0 && (
+                            <div className="gate-callout is-warning">
+                              <div className="gate-callout-title">Lưu ý ({extraWarnings.length})</div>
+                              <ul>
+                                {extraWarnings.map((item) => (
+                                  <li key={item}>{item}</li>
+                                ))}
+                              </ul>
+                            </div>
+                          )}
+                        </div>
                       </td>
                       <td className="release-actions">
                         {rel.status !== 'published' && (
@@ -535,6 +548,13 @@ export function ModelReleasesPage() {
 
 // Muc khuyen nghi cua Quality Gate (web/backend/app/config.py: quality_gate_recommended_per_class_f1).
 const RECOMMENDED_PER_CLASS_F1 = 0.75
+
+/** Chênh lệch so với bản đang phát hành: xanh khi tăng, đỏ khi giảm (kèm dấu +/−, không chỉ dựa vào màu). */
+function DeltaChip({ value }: { value: number | null | undefined }) {
+  if (value === null || value === undefined) return null
+  const tone = value > 0 ? 'is-up' : value < 0 ? 'is-down' : ''
+  return <span className={`delta-chip ${tone}`}>{formatDelta(value)}</span>
+}
 
 function MetricDetails({ metrics, defaultOpen }: { metrics: QualityGateMetrics; defaultOpen: boolean }) {
   const rows = Object.entries(metrics.per_class_f1).sort((a, b) => a[1] - b[1])
