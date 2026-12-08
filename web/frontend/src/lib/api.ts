@@ -172,16 +172,10 @@ export type Batch = {
 
 export type Route = 'EMPTY_FRAME' | 'MULTIPLE_PILLS' | 'WRONG_DRUG' | 'DEFECTIVE' | 'ACCEPTED'
 
-export type BatchCounters = {
-  observed: Record<Route, number>
-  confirmed: Record<Route, number>
-  /** Mọi viên đã rơi có xác nhận, kể cả viên loại. */
-  confirmed_total: number
-  /** Chỉ viên đạt; đây mới là tiến độ so với số viên cần lấy. */
-  accepted_total: number
-}
+/** Tổng cả mẻ từ kết quả khay: đúng thuốc / sai thuốc / viên bể (backend đã tính và lưu). */
+export type BatchTotals = { correct: number; wrong: number; broken: number; total: number }
 
-export type BatchDetail = Batch & { counters: BatchCounters }
+export type BatchDetail = Batch & { totals: BatchTotals }
 
 export type PillEvent = {
   id: number

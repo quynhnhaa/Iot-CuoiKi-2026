@@ -24,7 +24,7 @@ Web  ─────────────────────────
                  lệnh start / pause / stop
 ```
 
-**Chiều ra** — sau mỗi lần đổi trạng thái mẻ, ghi kết quả soi viên hoặc xác nhận cảm biến rơi, web đẩy telemetry lên ThingsBoard. Payload tách tên rõ hai nhóm: `confirmed_*` (bộ đếm chính thức) và `observed_*` (camera thấy), để không ai đọc nhầm trên dashboard.
+**Chiều ra** — sau mỗi lần đổi trạng thái mẻ hoặc nhận kết quả khay, web đẩy telemetry lên ThingsBoard: `correct_total` (đúng thuốc), `wrong_total` (sai thuốc), `broken_total` (viên bể), `total` — cùng con số đã lưu mà trang mẻ và thống kê đang hiện.
 
 Việc đẩy chạy **ở nền sau khi request đã trả lời**, và mọi lỗi mạng đều bị nuốt rồi ghi log. ThingsBoard sập thì dashboard trễ số, còn mẻ đang chạy vẫn chạy — có kiểm thử riêng cho điều này.
 
@@ -141,25 +141,16 @@ nhắc cho tới khi việc đó được làm. Web chưa tự khởi động l�
 
 Admin **không** mặc định đi qua mọi cổng: admin quản trị tài khoản, không phải người ghi kết quả soi viên. Giao diện có ẩn nút theo vai trò, nhưng đó chỉ để bớt rối mắt — quyết định thật nằm ở guard của từng route trong backend.
 
-## Hai bộ đếm, cố ý tách riêng
+## Số viên của một mẻ
 
-Mỗi mẻ có hai bộ số:
+Máy Pi 2 khay gửi **kết quả theo khay** (`PUT /api/batches/{id}/tray-results/{khay}`): danh sách
+nhãn và số viên, kèm danh sách từng viên. Khi nhận, backend đối chiếu từng nhãn với mẫu của mẻ
+(`app/services/tray_verdict.py`) và **lưu** ba cột `correct` (đúng thuốc), `wrong` (sai thuốc),
+`broken` (viên bể — Pi gộp viên model báo lỗi vào nhãn `broken`). Chi tiết mẻ trả `totals` là tổng
+các khay; trang mẻ, thống kê, CSV và ThingsBoard đều đọc lại đúng các con số này, không nơi nào tự tính.
 
-- **`observed`** — camera kết luận viên thuộc ô nào.
-- **`confirmed`** — cảm biến đường rơi đã báo viên vào ô. Đây mới là bộ đếm của mẻ, theo đúng quy tắc của nhánh AI: bộ đếm chỉ tăng sau khi cảm biến xác nhận.
-
-API từ chối xác nhận rơi cho một sự kiện mà `release_allowed=false`, nên không thể cộng bộ đếm cho viên mà hệ thống chưa cho phép thả.
-
-Hệ quả cần nhớ khi hiển thị: `WRONG_DRUG`, `MULTIPLE_PILLS` và `EMPTY_FRAME` **luôn** có `release_allowed=false`, nên `confirmed` của ba nhãn này vĩnh viễn bằng 0 — không có gì để cảm biến xác nhận cả. Giao diện vì vậy hiện `observed` làm con số chính cho ba ô đó; hiện số 0 ở chỗ to nhất sẽ thành "mẻ này không có viên sai thuốc nào" trong khi camera vừa bắt được một viên. Chỉ `ACCEPTED` và `DEFECTIVE` mới có hai con số thật sự khác nhau.
-
-Trong `confirmed` lại có hai tổng, cũng không được lẫn:
-
-| Khoá | Nghĩa |
-| --- | --- |
-| `confirmed_total` | Mọi viên đã rơi có xác nhận, **kể cả viên loại đã rơi vào ô loại**. |
-| `accepted_total` | Chỉ viên đạt. Đây là con số chính của mẻ. |
-
-`decision_simulator` trả `accepted_count_increment = 0` cho viên sứt vỡ: nó vẫn rơi và cảm biến vẫn xác nhận, nhưng rơi vào ô loại nên không phải một viên đã lấy được. Con số "đã đếm được" trên web và widget tương ứng trên dashboard đều phải đọc `accepted_total`.
+API sự kiện từng viên (`/api/batches/{id}/events`, xác nhận rơi `/drop`) là của thiết kế máy gạt
+từng viên ban đầu; máy Pi 2 khay không gọi nó và nó không còn được cộng vào số viên của mẻ.
 
 ## Năm trạng thái của một mẻ
 
@@ -376,7 +367,7 @@ Các kiểm thử bám vào những ràng buộc dễ bị phá khi sửa về s
 
 - **Xác thực** (`test_auth.py`): mật khẩu một mình không mở được gì, `mfa_token` không gọi được API nghiệp vụ, mã TOTP không phát lại được nhưng mã kế tiếp vẫn dùng được, mã dự phòng chỉ một lần, khoá tài khoản sau 5 lần sai, đổi mật khẩu thu hồi token cũ.
 - **Phân quyền** (`test_authorization.py`): mọi endpoint từ chối gọi vô danh, viewer không ghi được, operator không quản trị tài khoản, admin không ghi kết quả soi viên, tài khoản máy chỉ ghi được kết quả, key cũ hết hiệu lực sau khi phát key mới, admin không tự khoá mình ra ngoài.
-- **ThingsBoard** (`test_thingsboard.py`): tắt mặc định thì không gửi gì, telemetry tách tên `confirmed_*`/`observed_*`, ThingsBoard sập không làm hỏng mẻ đang chạy, thiếu bí mật thì kênh lệnh đóng chứ không mở, lệnh từ dashboard theo đúng bảng chuyển trạng thái của web.
+- **ThingsBoard** (`test_thingsboard.py`): tắt mặc định thì không gửi gì, nhận kết quả khay thì gửi `correct_total`/`wrong_total`/`broken_total`/`total` đã lưu, ThingsBoard sập không làm hỏng mẻ đang chạy, thiếu bí mật thì kênh lệnh đóng chứ không mở, lệnh từ dashboard theo đúng bảng chuyển trạng thái của web.
 - **Luồng mẻ đếm** (`test_batch_flow.py`): danh tính chưa xác minh ra `WRONG_DRUG`, bộ đếm chỉ tăng sau xác nhận rơi, không xác nhận rơi khi chưa được phép thả, không ghi sự kiện khi mẻ không `running`, không nhảy trạng thái tuỳ ý, viên loại có rơi nhưng không tính vào tiến độ.
 - **Thống kê** (`test_stats.py`): mẻ tạo lúc 23:30 UTC thuộc về ngày hôm sau theo giờ Việt Nam, kỳ rỗng vẫn có mặt, tuần bắt đầu thứ Hai, chia đúng thuốc / sai thuốc / viên bể theo mẫu của mẻ, mẻ huỷ không tính, dòng tổng bằng tổng các dòng, khoảng ngược hoặc quá rộng bị từ chối, file CSV có BOM và cùng cột với màn hình.
 - **Lỗi kiểm tra trường** (`test_validation.py`): `detail` luôn là chuỗi chứ không phải mảng, tên trường hiện bằng nhãn người đọc hiểu, JSON hỏng không bịa ra tên trường.
@@ -401,7 +392,7 @@ Các kiểm thử bám vào những ràng buộc dễ bị phá khi sửa về s
 | POST | `/api/targets` | admin | thêm mẫu chuẩn |
 | POST | `/api/targets/with-images` | admin | thêm mẫu chuẩn kèm ảnh mẫu để train |
 | GET POST | `/api/batches` | xem / operator | danh sách / tạo mẻ |
-| GET | `/api/batches/{id}` | đã đăng nhập | chi tiết mẻ kèm hai bộ đếm |
+| GET | `/api/batches/{id}` | đã đăng nhập | chi tiết mẻ kèm `totals` (đúng / sai / bể từ kết quả khay) |
 | PATCH | `/api/batches/{id}/status` | operator | start / pause / done / abort |
 | GET | `/api/batches/{id}/events` | đã đăng nhập | kết quả từng viên |
 | POST | `/api/batches/{id}/events` | machine / operator | ghi quan sát; chạy `decide` |
