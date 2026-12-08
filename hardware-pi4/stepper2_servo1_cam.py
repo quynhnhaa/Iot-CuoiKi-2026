@@ -1585,8 +1585,12 @@ class AutoCycle:
         # Đánh dấu đang chạy dưới cùng khoá với /api/update_model: mẻ và cập nhật model không thể cùng bắt đầu.
         if not model_updater.begin_batch(lambda: setattr(self, "running", True)):
             return False, "Máy đang cập nhật model AI, thử lại sau ít phút"
-        if cfg:
-            self.set_cfg(cfg)
+        try:
+            if cfg:
+                self.set_cfg(cfg)
+        except Exception as e:                  # vd không ghi được config/process.json: không để kẹt running=True
+            self.running = False
+            return False, f"Không lưu được thông số: {type(e).__name__}: {e}"
         self.abort.clear()
         self.error = None
         self.batch_id = batch_id

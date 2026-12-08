@@ -267,3 +267,48 @@ def test_batch_lock_reports_failure_when_directory_is_missing(tmp_path):
     lock = model_update.BatchLock(str(tmp_path / 'khong-co' / 'batch.running'))
     assert lock.acquire() is False
     lock.release()
+
+
+def _load_autocycle_start(filename):
+    """Lấy riêng AutoCycle._start từ file chương trình (file đầy đủ cần flask, picamera2, GPIO)."""
+    import ast
+    import textwrap
+    src = (Path(__file__).resolve().parent.parent / filename).read_text(encoding="utf-8")
+    tree = ast.parse(src)
+    cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "AutoCycle")
+    fn = next(n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == "_start")
+    return textwrap.dedent(ast.get_source_segment(src, fn))
+
+
+def _check_start_resets_running_when_cfg_save_fails(filename):
+    updater = model_update.ModelUpdater(command="true")
+    released = []
+
+    class FakeLock:
+        def acquire(self):
+            released.append("acquire")
+            return True
+
+    scope = {"model_updater": updater, "batch_lock": FakeLock()}
+    exec(_load_autocycle_start(filename), scope)
+
+    class Auto:
+        running = False
+
+        def set_cfg(self, cfg):
+            raise OSError(28, "No space left on device")
+
+    auto = Auto()
+    ok, msg = scope["_start"](auto, {"swing": 30}, None)
+    assert ok is False
+    assert "Không lưu được thông số" in msg
+    assert auto.running is False        # không kẹt: mẻ sau và cập nhật model vẫn chạy được
+    assert released == []               # chưa ghi tệp khoá mẻ
+
+
+def test_start_resets_running_when_cfg_save_fails_stepper1():
+    _check_start_resets_running_when_cfg_save_fails("stepper1_servo2_cam.py")
+
+
+def test_start_resets_running_when_cfg_save_fails_stepper2():
+    _check_start_resets_running_when_cfg_save_fails("stepper2_servo1_cam.py")
