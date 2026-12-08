@@ -1319,34 +1319,60 @@ def tray_counts(res):
     return [{"label": k, "count": v} for k, v in sorted(counts.items(), key=lambda kv: -kv[1])]
 
 
-def tray_objects(res):
+def tray_objects(res, limit=500):
     """Kết quả predict -> danh sách từng viên gửi web (mục "Từng viên").
 
     bbox = [x, y, rộng, cao] theo tỉ lệ 0-1 của ảnh, để web cắt viên từ ảnh chốt khay (ảnh đã thu nhỏ).
-    Thiếu kích thước ảnh thì không gửi khung (bbox=None), web vẫn hiện nhãn.
+    Thiếu kích thước ảnh / khung lỗi thì bbox=None (web vẫn hiện nhãn). Số không hợp lệ (NaN...) -> None,
+    vì một giá trị hỏng làm web từ chối cả kết quả khay (mất luôn số lượng).
     """
+    def num(v):
+        try:
+            v = float(v)
+        except (TypeError, ValueError):
+            return None
+        return v if math.isfinite(v) else None
+
+    def unit(v):
+        v = num(v)
+        return None if v is None else min(max(v, 0.0), 1.0)
+
+    def text(v, n):
+        return None if v is None else str(v)[:n]
+
     size = res.get("image_size") or (None, None)
-    iw, ih = size[0], size[1]
+    iw, ih = num(size[0]), num(size[1])
     out = []
-    for o in res.get("objects") or []:
+    for o in (res.get("objects") or [])[:limit]:
         bbox = None
         b = o.get("bbox")
-        if iw and ih and b and len(b) == 4:
-            x, y, w, h = (float(v) for v in b)
-            x0, y0 = min(max(x / iw, 0.0), 1.0), min(max(y / ih, 0.0), 1.0)
-            bbox = [round(x0, 5), round(y0, 5),
-                    round(min(max(w / iw, 0.0), 1.0 - x0), 5), round(min(max(h / ih, 0.0), 1.0 - y0), 5)]
+        if iw and ih and iw > 0 and ih > 0 and b and len(b) == 4:
+            x, y, w, h = (num(v) for v in b)
+            if None not in (x, y, w, h):
+                x0, y0 = min(max(x / iw, 0.0), 1.0), min(max(y / ih, 0.0), 1.0)
+                bw = round(min(max(w / iw, 0.0), 1.0 - x0), 5)
+                bh = round(min(max(h / ih, 0.0), 1.0 - y0), 5)
+                if bw > 0 and bh > 0:
+                    bbox = [round(x0, 5), round(y0, 5), bw, bh]
         rec = o.get("recognition") or {}
         dfx = o.get("defect") or {}
-        conf = rec.get("confidence")
-        p_def = dfx.get("p_defect")
-        out.append({"id": int(o.get("object_id") or len(out) + 1),
-                    "label": rec.get("label"),
-                    "confidence": None if conf is None else min(max(float(conf), 0.0), 1.0),
-                    "defect": dfx.get("status"),
-                    "p_defect": None if p_def is None else min(max(float(p_def), 0.0), 1.0),
+        oid = num(o.get("object_id"))
+        out.append({"id": int(oid) if oid and oid >= 1 else len(out) + 1,
+                    "label": text(rec.get("label"), 128),
+                    "confidence": unit(rec.get("confidence")),
+                    "defect": text(dfx.get("status"), 32),
+                    "p_defect": unit(dfx.get("p_defect")),
                     "bbox": bbox})
     return out
+
+
+def _safe_tray_objects(res):
+    """tray_objects nhưng không bao giờ làm hỏng chu trình: lỗi -> không gửi từng viên (số lượng vẫn gửi)."""
+    try:
+        return tray_objects(res)
+    except Exception as e:
+        print(f"[Web] Bỏ danh sách từng viên (lỗi dựng dữ liệu: {e})")
+        return None
 
 
 def send_result(tray, res, jpg=None, batch_id=None):
@@ -1811,7 +1837,7 @@ class AutoCycle:
                         image="skip", image_msg="")
         else:
             item["web_msg"] = f"đang gửi lên mẻ {batch_id}..."
-            t = threading.Thread(target=self._upload, args=(item, batch_id, tray, counts, jpg, tray_objects(res)),
+            t = threading.Thread(target=self._upload, args=(item, batch_id, tray, counts, jpg, _safe_tray_objects(res)),
                                  daemon=True)
             self._uploads.append(t)
             t.start()

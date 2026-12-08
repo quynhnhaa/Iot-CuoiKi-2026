@@ -199,6 +199,14 @@ X-API-Key: <machine_api_key>
   `0.pracetam800`, `1.haxium40`, `2.betahistin24at`, `3.neuropyl800`, `modom's`.
 - Viên model đánh giá là lỗi được gộp vào nhãn **`broken`** (không tính vào nhãn thuốc).
 - Chỉ gửi nhãn có số lượng > 0. Khay không có viên nào vẫn gửi, với `"counts": []` (web hiện khay 0 viên).
+- Kèm theo `objects`: **danh sách từng viên** (mục "Từng viên" trên trang mẻ), chỉ `stepper1_servo2_cam.py` gửi:
+  ```json
+  "objects": [ {"id": 1, "label": "0.pracetam800", "confidence": 0.99, "defect": "NORMAL",
+                "p_defect": 0.01, "bbox": [0.34, 0.33, 0.34, 0.45]} ]
+  ```
+  `bbox` = `[x, y, rộng, cao]` theo **tỉ lệ 0-1** của ảnh, để web cắt từng viên từ ảnh chốt khay (ảnh đã thu nhỏ).
+  Thiếu thì `null`. Viên / khung không hợp lệ thì web bỏ viên / bỏ khung, **không** từ chối cả khay (số lượng vẫn lưu).
+  Bản Pi cũ không gửi `objects` vẫn chạy bình thường.
 - Gửi số lượng thành công thì gửi tiếp **ảnh chốt khay** (ảnh model đã đếm, có khung từng viên):
   `PUT /api/batches/{batch_id}/tray-results/{tray}/image`, body là file JPEG thô, `Content-Type: image/jpeg`,
   cùng `X-API-Key`. Web lưu ảnh và đặt `image_path` của khay. Ảnh lỗi không ảnh hưởng số lượng đã gửi.
