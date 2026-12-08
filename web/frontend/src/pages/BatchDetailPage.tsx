@@ -8,7 +8,7 @@ import { api, type BatchDetail, type BatchStatus, type MachineStatus, type PillE
 import { RoleGate } from '../lib/auth'
 import { useToast } from '../lib/toast'
 
-const TRAYS = [1, 2, 3] as const
+const TRAYS = [1, 2] as const
 /** Câu báo sau khi đổi trạng thái thành công. */
 const STATUS_DONE: Record<BatchStatus, string> = {
   pending: 'Mẻ đã về trạng thái chờ chạy.',
@@ -142,7 +142,7 @@ export function BatchDetailPage() {
       </dl>{batch.note && <p className="hint">{batch.note}</p>}</Card>
 
       <Card title="Tổng hợp kết quả AI" description="Web đối chiếu nhãn AI với mẫu thuốc đã chọn của mẻ; không dùng kết luận đúng/sai từ AI.">
-        <p className="headline-count"><strong>{overall.total}</strong> viên đã nhận diện <span className="hint">· 3 khay</span></p>
+        <p className="headline-count"><strong>{overall.total}</strong> viên đã nhận diện <span className="hint">· {TRAYS.length} khay</span></p>
         <div className="tiles">
           <Tile label="Đúng thuốc" value={overall.correct} status="good" sub="viên" dim={overall.correct === 0} />
           <Tile label="Sai thuốc" value={overall.wrong} status="critical" sub="viên" dim={overall.wrong === 0} />

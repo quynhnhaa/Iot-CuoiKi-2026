@@ -47,13 +47,13 @@ def replace_tray_result(
     payload: TrayResultIn,
     session: Session = Depends(get_session),
 ) -> dict:
-    """Luu toan bo ket qua moi nhat cua mot khay (1--3).
+    """Luu toan bo ket qua moi nhat cua mot khay (1--2).
 
     PUT giup AI retry an toan: cung mot khay khong tao them dong va ket qua cu
     khong bi cong don vao giao dien.
     """
-    if not 1 <= tray_number <= 3:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, 'So khay phai tu 1 den 3')
+    if not 1 <= tray_number <= 2:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, 'So khay phai tu 1 den 2')
     batch = get_batch_or_404(batch_id, session)
     if BatchStatus(batch.status) is not BatchStatus.RUNNING:
         raise HTTPException(status.HTTP_409_CONFLICT, 'Me dem khong o trang thai running')
@@ -136,8 +136,8 @@ async def upload_tray_image(
     me tu ket thuc. Anh chi la bang chung cho so luong da ghi, khong doi ket qua.
     Me da huy thi khong nhan.
     """
-    if not 1 <= tray_number <= 3:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, 'So khay phai tu 1 den 3')
+    if not 1 <= tray_number <= 2:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, 'So khay phai tu 1 den 2')
     content_type = (request.headers.get('content-type') or '').split(';')[0].strip().lower()
     specification = TRAY_IMAGE_TYPES.get(content_type)
     if specification is None:
