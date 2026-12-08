@@ -263,6 +263,8 @@ export type MachineConfigField = {
   /** choice = chọn một trong `options` (vd khung hình camera 16:9 / 4:3 / 1:1). */
   kind: 'int' | 'float' | 'bool' | 'pins' | 'choice'
   options?: { value: string | number; label: string }[] | null
+  /** Chỉ cho kind "pins": các động cơ cần nhập chân (vd ["1"] ở bản servo 2). */
+  motors?: string[]
   min: number | null
   max: number | null
   step: number | null

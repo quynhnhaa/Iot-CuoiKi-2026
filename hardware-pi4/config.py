@@ -189,11 +189,17 @@ GPIO_MIN, GPIO_MAX = 2, 27          # chân BCM dùng được trên header 40 c
 
 
 def field(key, label, kind, lo=None, hi=None, step=None, unit="", group="", nullable=False, hint="",
-          options=None):
+          options=None, motors=None):
     """kind: "int" | "float" | "bool" | "pins" (4 chân GPIO cho mỗi động cơ bước)
-    | "choice" (chọn một trong options: [{"value": ..., "label": ...}])."""
-    return {"key": key, "label": label, "kind": kind, "min": lo, "max": hi, "step": step,
+    | "choice" (chọn một trong options: [{"value": ..., "label": ...}]).
+
+    motors (chỉ cho "pins"): các động cơ cần nhập chân, mặc định ("1", "2").
+    """
+    spec = {"key": key, "label": label, "kind": kind, "min": lo, "max": hi, "step": step,
             "unit": unit, "group": group, "nullable": nullable, "hint": hint, "options": options}
+    if kind == "pins":
+        spec["motors"] = list(motors or ("1", "2"))
+    return spec
 
 
 HARDWARE_FIELDS = [
@@ -244,10 +250,11 @@ def _number(spec, raw):
 
 
 def _pins(spec, raw):
-    if not isinstance(raw, dict) or set(raw) != {"1", "2"}:
-        return None, 'cần đủ 4 chân cho động cơ "1" và động cơ "2"'
+    motors = spec.get("motors") or ["1", "2"]
+    if not isinstance(raw, dict) or set(raw) != set(motors):
+        return None, "cần đủ 4 chân cho " + " và ".join(f'động cơ "{m}"' for m in motors)
     out = {}
-    for motor in ("1", "2"):
+    for motor in motors:
         pins = raw[motor]
         if not isinstance(pins, (list, tuple)) or len(pins) != 4:
             return None, f"động cơ {motor} cần đúng 4 chân (IN1–IN4)"
@@ -258,9 +265,9 @@ def _pins(spec, raw):
                 return None, f"động cơ {motor}: mỗi chân {error}"
             clean.append(value)
         out[motor] = clean
-    used = out["1"] + out["2"]
+    used = [pin for motor in motors for pin in out[motor]]
     if len(set(used)) != len(used):
-        return None, "8 chân phải khác nhau"
+        return None, f"{len(used)} chân phải khác nhau"
     return out, None
 
 
@@ -318,6 +325,73 @@ def validate_hardware(current, values):
     stepper = [pin for pins in merged["stepper_pins"].values() for pin in pins]
     if merged["servo_pin"] in stepper:
         errors["servo_pin"] = "trùng với một chân của động cơ bước"
+    return clean, errors
+
+
+# ---------- bản servo 2 (stepper1_servo2_cam.py): động cơ bước 1 + servo 1 + servo 2 ----------
+# Bản này không có động cơ bước 2 (bỏ "stepper_pins"), động cơ 1 lấy chân ở "servo2_stepper1_pins"
+# (danh sách 4 chân trong file). Trên web khoá này hiện như ô "pins" của một động cơ: {"1": [4 chân]}.
+SERVO2_HARDWARE_FIELDS = [
+    field("servo2_stepper1_pins", "Chân GPIO động cơ bước 1", "pins", GPIO_MIN, GPIO_MAX, group="Động cơ bước",
+          motors=("1",),
+          hint="Số BCM nối IN1–IN4 của ULN2003. IN4 dùng GPIO16 để nhường GPIO19 cho servo 2. "
+               "Không trùng chân servo."),
+    *[spec for spec in HARDWARE_FIELDS if spec["key"] not in ("stepper_pins", "servo_pin", "port",
+                                                               "loop_dt", "watchdog_timeout")],
+    field("servo_pin", "Chân GPIO servo 1 (đổ thuốc)", "int", GPIO_MIN, GPIO_MAX, 1, "", "Servo",
+          hint="GPIO18 = PWM phần cứng kênh 0 (servo không rung). Chân khác ngoài 18 / 19 thì PWM phần mềm (có thể rung)."),
+    field("servo2_pin", "Chân GPIO servo 2 (đổi khay)", "int", GPIO_MIN, GPIO_MAX, 1, "", "Servo 2",
+          hint="GPIO19 = PWM phần cứng kênh 1 (cần dtoverlay=pwm-2chan). Xung và thời gian nhả dùng chung với servo 1."),
+    field("servo2_min_angle", "Góc khay 1 (góc nhỏ nhất)", "float", 0, 180, 1, "°", "Servo 2",
+          hint="Không để 0°: sát chốt chặn servo gồng, rung và lệch góc."),
+    field("servo2_max_angle", "Góc lớn nhất", "float", 0, 180, 1, "°", "Servo 2"),
+    field("servo2_tray2_angle", "Góc khay 2", "float", 0, 180, 1, "°", "Servo 2",
+          hint="Phải nằm trong khoảng góc nhỏ nhất – lớn nhất."),
+    field("servo2_speed", "Tốc độ servo 2", "float", 1, 720, 1, "°/s", "Servo 2"),
+    *[spec for spec in HARDWARE_FIELDS if spec["key"] in ("loop_dt", "watchdog_timeout", "port")],
+]
+
+
+def servo2_hardware_form(hw):
+    """hardware.json -> giá trị cho web: chân động cơ 1 thành {"1": [4 chân]} (ô "pins")."""
+    return {spec["key"]: ({"1": list(hw["servo2_stepper1_pins"])} if spec["key"] == "servo2_stepper1_pins"
+                          else hw[spec["key"]])
+            for spec in SERVO2_HARDWARE_FIELDS}
+
+
+def validate_hardware_servo2(current, values):
+    """Như validate_hardware nhưng cho bản servo 2. current: nội dung hardware.json.
+
+    Trả về (giá trị sạch ĐÚNG DẠNG FILE — chân động cơ 1 là danh sách 4 chân, lỗi theo khoá).
+    """
+    clean, errors = validate(SERVO2_HARDWARE_FIELDS, values)
+    if errors:
+        return clean, errors
+    if "servo2_stepper1_pins" in clean:
+        clean["servo2_stepper1_pins"] = clean["servo2_stepper1_pins"]["1"]
+    merged = {**current, **clean}
+    if merged["default_rpm"] > merged["max_rpm"]:
+        errors["default_rpm"] = "không được lớn hơn tốc độ tối đa"
+    if merged["servo_min_pulse"] >= merged["servo_max_pulse"]:
+        errors["servo_min_pulse"] = "phải nhỏ hơn xung ứng với 180°"
+    stepper = list(merged["servo2_stepper1_pins"])
+    if merged["servo_pin"] in stepper:
+        errors["servo_pin"] = "trùng với một chân của động cơ bước"
+    if merged["servo2_pin"] in stepper:
+        errors["servo2_pin"] = "trùng với một chân của động cơ bước"
+    elif merged["servo2_pin"] == merged["servo_pin"]:
+        errors["servo2_pin"] = "trùng với chân servo 1"
+    # stepper1_servo2_cam.py: servo 1 luôn mở kênh PWM 0, servo 2 kênh PWM 1 khi chân là 18 / 19.
+    # GPIO18 = kênh 0, GPIO19 = kênh 1 -> đổi chéo thì servo xuất xung ra nhầm chân.
+    if merged["servo_pin"] == 19 and "servo_pin" not in errors:
+        errors["servo_pin"] = "GPIO19 là kênh PWM 1, dành cho servo 2 (servo 1 dùng GPIO18 hoặc chân khác)"
+    if merged["servo2_pin"] == 18 and "servo2_pin" not in errors:
+        errors["servo2_pin"] = "GPIO18 là kênh PWM 0, dành cho servo 1 (servo 2 dùng GPIO19 hoặc chân khác)"
+    if merged["servo2_min_angle"] >= merged["servo2_max_angle"]:
+        errors["servo2_min_angle"] = "phải nhỏ hơn góc lớn nhất"
+    elif not merged["servo2_min_angle"] <= merged["servo2_tray2_angle"] <= merged["servo2_max_angle"]:
+        errors["servo2_tray2_angle"] = (f"phải từ {merged['servo2_min_angle']:g} "
+                                        f"đến {merged['servo2_max_angle']:g}")
     return clean, errors
 
 
