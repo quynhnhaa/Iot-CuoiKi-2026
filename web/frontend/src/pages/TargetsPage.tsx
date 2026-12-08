@@ -457,20 +457,43 @@ function gateLook(release: TrainingJobRelease): { status: Status; label: string 
   return { status: 'good', label: 'Đạt' }
 }
 
-/** Ô nhật ký: ghi chú + dòng tóm tắt cuối; nhật ký đầy đủ mở trong popup. */
+/** Thời gian chạy job (bắt đầu -> xong), dạng "33 giây" / "4 phút 10 giây". */
+function jobDuration(job: TrainingJob): string | null {
+  if (!job.started_at || !job.finished_at) return null
+  const start = parseUtcDate(job.started_at)
+  const end = parseUtcDate(job.finished_at)
+  if (!start || !end) return null
+  const seconds = Math.max(0, Math.round((end.getTime() - start.getTime()) / 1000))
+  if (seconds < 60) return `${seconds} giây`
+  const minutes = Math.floor(seconds / 60)
+  return seconds % 60 ? `${minutes} phút ${seconds % 60} giây` : `${minutes} phút`
+}
+
+/** Ô nhật ký: ghi chú làm tiêu đề, dòng trạng thái ngắn, lỗi nổi bật; nhật ký đầy đủ mở popup. */
 function JobLog({ job, onOpen }: { job: TrainingJob; onOpen: () => void }) {
   const lines = (job.log ?? '').split('\n').map((line) => line.trim()).filter(Boolean)
-  const summary = lines.length > 0 ? lines[lines.length - 1] : null
-  if (!job.note && !summary) return <>—</>
+  const last = lines.length > 0 ? lines[lines.length - 1] : null
+  const duration = jobDuration(job)
+  if (!job.note && !last) return <span className="muted">—</span>
   return (
     <div className="job-log-cell">
-      {job.note && <div className="job-note">{job.note}</div>}
-      {summary && (
-        <div className={job.status === 'failed' ? 'job-summary is-error' : 'job-summary'}>{summary}</div>
+      <div className={job.note ? 'job-note' : 'job-note is-empty'}>{job.note || 'Không có ghi chú'}</div>
+      {job.status === 'failed' && last ? (
+        <div className="job-error" role="note">
+          {last}
+        </div>
+      ) : (
+        <div className="job-meta">
+          {job.status === 'done' && <span>Train xong{duration ? ` sau ${duration}` : ''}</span>}
+          {job.status === 'running' && <span>Đang train…</span>}
+          {job.status === 'pending' && <span>Đang chờ máy GPU</span>}
+          {lines.length > 0 && <span>{lines.length} dòng nhật ký</span>}
+        </div>
       )}
-      {lines.length > 1 && (
-        <button type="button" className="btn secondary sm job-log-open" onClick={onOpen}>
-          Xem đầy đủ
+      {lines.length > 0 && (
+        <button type="button" className="job-log-open" onClick={onOpen}>
+          Xem nhật ký
+          <span aria-hidden="true">→</span>
         </button>
       )}
     </div>
@@ -519,20 +542,33 @@ function JobResult({ job }: { job: TrainingJob }) {
   if (!release) return <span className="muted">{job.status === 'done' ? 'Gói đã xoá' : '—'}</span>
   const look = gateLook(release)
   return (
-    <>
-      <Badge status={look.status}>{look.label}</Badge>
+    <div className="job-result">
+      <div className="job-result-head">
+        <Badge status={look.status}>{look.label}</Badge>
+        {release.status === 'published' && <span className="job-chip is-live">Đang chạy trên Pi</span>}
+      </div>
       {release.accuracy !== null && (
-        <div>
-          Acc <strong>{formatPercent(release.accuracy)}</strong> · F1 <strong>{formatPercent(release.macro_f1)}</strong>
+        <dl className="job-metrics">
+          <div>
+            <dt>Accuracy</dt>
+            <dd>{formatPercent(release.accuracy)}</dd>
+          </div>
+          <div>
+            <dt>Macro F1</dt>
+            <dd>{formatPercent(release.macro_f1)}</dd>
+          </div>
+        </dl>
+      )}
+      {(release.min_per_class_f1 !== null || release.sample_count !== null) && (
+        <div className="job-result-foot">
+          {release.min_per_class_f1 !== null && (
+            <span>
+              Lớp yếu nhất <strong>{release.min_per_class_label}</strong> {formatPercent(release.min_per_class_f1)}
+            </span>
+          )}
+          {release.sample_count !== null && <span>{release.sample_count} mẫu đánh giá</span>}
         </div>
       )}
-      {release.min_per_class_f1 !== null && (
-        <div className="muted">
-          Lớp yếu nhất: {release.min_per_class_label} ({formatPercent(release.min_per_class_f1)})
-        </div>
-      )}
-      {release.sample_count !== null && <div className="muted">{release.sample_count} mẫu đánh giá</div>}
-      {release.status === 'published' && <div className="hint">Đang chạy trên Pi</div>}
-    </>
+    </div>
   )
 }
