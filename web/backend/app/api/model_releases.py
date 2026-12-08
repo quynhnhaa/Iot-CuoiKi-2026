@@ -42,6 +42,7 @@ from app.schemas.model_release import (
     ModelReleaseRead,
 )
 from app.services import model_sync
+from app.services.model_versions import version_reuse_reason
 from app.services.notifications import notify
 from app.services.quality_gate import evaluate_quality_gate, validate_manifest_evaluation
 
@@ -408,6 +409,10 @@ async def upload_release(
         settings.model_releases_dir,
         settings.max_model_bundle_bytes,
     )
+    reuse_reason = version_reuse_reason(session, version)
+    if reuse_reason is not None:
+        Path(tmp_path).unlink(missing_ok=True)
+        raise HTTPException(status.HTTP_409_CONFLICT, reuse_reason)
     stored_name = f'model-v{version}-{uuid4().hex[:12]}.tar.gz'
     destination = settings.model_releases_dir / stored_name
     os.replace(tmp_path, destination)

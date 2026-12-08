@@ -1510,8 +1510,9 @@ def test_device_ota_truncates_long_last_error_and_re_reports_applied_state(clien
     assert len(huge_error) > 3000
     ota_client.report(
         state='failed',
-        current_version='1.0.0',
-        target_version='2.0.0',
+        # So khac 1.0.0 dung o buoc 2: server khong cho tai len so phien ban Pi da tung bao.
+        current_version='0.9.0',
+        target_version='0.9.1',
         last_error=huge_error,
     )
     devices = client.get('/api/model-releases/devices', headers=admin_hdrs).json()

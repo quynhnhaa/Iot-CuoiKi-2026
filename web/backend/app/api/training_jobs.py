@@ -26,6 +26,7 @@ from app.api.model_releases import (
     stream_and_verify_bundle,
 )
 from app.config import get_settings
+from app.services.model_versions import version_reuse_reason
 from app.db import get_session
 from app.models import (
     ModelRelease,
@@ -199,24 +200,10 @@ def create_training_job(
             'Phiên bản mục tiêu chỉ được chứa chữ, số, dấu chấm, gạch ngang, gạch dưới',
         )
 
-    existing_release = session.scalar(select(ModelRelease).where(ModelRelease.version == version))
-    if existing_release is not None:
-        raise HTTPException(
-            status.HTTP_409_CONFLICT,
-            f'Phiên bản model "{version}" đã tồn tại trong danh sách phát hành',
-        )
-
-    existing_active_job = session.scalar(
-        select(TrainingJob).where(
-            TrainingJob.target_version == version,
-            TrainingJob.status.in_((TrainingJobStatus.PENDING, TrainingJobStatus.RUNNING)),
-        )
-    )
-    if existing_active_job is not None:
-        raise HTTPException(
-            status.HTTP_409_CONFLICT,
-            f'Đang có yêu cầu train chưa hoàn tất cho phiên bản "{version}"',
-        )
+    # Khong dung lai so phien ban da tung co (ke ca goi da xoa): OTA chi so so phien ban.
+    reuse_reason = version_reuse_reason(session, version)
+    if reuse_reason is not None:
+        raise HTTPException(status.HTTP_409_CONFLICT, reuse_reason)
 
     minimum = get_settings().min_target_images
     image_count = session.scalar(select(func.count(TargetImage.id))) or 0

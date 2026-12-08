@@ -387,3 +387,82 @@ def test_migration_006_creates_and_upgrades_last_seen_at_without_lifespan_alter(
         raise AssertionError('Expected RuntimeError for non-SQLite dialect in migration 006')
     except RuntimeError as error:
         assert 'sqlite' in str(error).lower()
+
+
+def test_version_of_deleted_release_cannot_be_reused(client, tmp_path, monkeypatch):
+    """OTA chi so so phien ban: xoa goi v3.0.0 roi tao lai v3.0.0 se lam Pi dang chay ban cu bo qua ban moi."""
+    from app.config import get_settings
+
+    settings = get_settings()
+    monkeypatch.setattr(settings, 'target_images_dir', tmp_path / 'target-images')
+    monkeypatch.setattr(settings, 'model_releases_dir', tmp_path / 'releases')
+
+    admin_hdrs = auth_headers(client, 'reuse-admin', 'admin')
+    _, trainer_key = make_user(client, 'gpu-worker-reuse', 'trainer')
+    worker_hdrs = {'X-API-Key': trainer_key}
+    up = client.post(
+        '/api/targets/with-images',
+        headers=admin_hdrs,
+        data={'code': 'MC-REUSE', 'name': 'Viên test', 'recognition_label': 'new_1'},
+        files=[
+            ('images', ('a.png', FAKE_PNG, 'image/png')),
+            ('images', ('b.png', FAKE_PNG, 'image/png')),
+        ],
+    )
+    assert up.status_code == 201
+
+    job = client.post('/api/training-jobs', headers=admin_hdrs, json={'target_version': '3.0.0'})
+    assert job.status_code == 201
+    claimed = client.post('/api/training-jobs/claim', headers=worker_hdrs).json()
+    done = client.post(
+        claimed['complete_url'],
+        headers=worker_hdrs,
+        data={'log': 'xong'},
+        files={'file': ('pill-model-v3.0.0.tar.gz', _make_bundle('3.0.0'), 'application/gzip')},
+    )
+    assert done.status_code == 200
+    release_id = done.json()['release_id']
+
+    # Goi con: trung danh sach phat hanh
+    again = client.post('/api/training-jobs', headers=admin_hdrs, json={'target_version': '3.0.0'})
+    assert again.status_code == 409
+
+    # Xoa goi: so 3.0.0 van bi chan, ca khi tao yeu cau train lan tai goi len tay
+    assert client.delete(f'/api/model-releases/{release_id}', headers=admin_hdrs).status_code == 204
+    reuse = client.post('/api/training-jobs', headers=admin_hdrs, json={'target_version': '3.0.0'})
+    assert reuse.status_code == 409
+    assert 'đã từng được train' in reuse.json()['detail']
+    manual = client.post(
+        '/api/model-releases',
+        headers=admin_hdrs,
+        files={'file': ('model-v3.0.0.tar.gz', _make_bundle('3.0.0'), 'application/gzip')},
+    )
+    assert manual.status_code == 409
+    assert not list((tmp_path / 'releases').glob('*.tar.gz'))       # khong de lai tep tam
+
+    # So moi thi duoc
+    fresh = client.post('/api/training-jobs', headers=admin_hdrs, json={'target_version': '3.0.1'})
+    assert fresh.status_code == 201
+
+
+def test_failed_or_cancelled_job_version_can_be_reused(client, tmp_path, monkeypatch):
+    """Job loi / bi huy khong tao goi nao -> duoc dung lai so phien ban."""
+    from app.config import get_settings
+
+    settings = get_settings()
+    monkeypatch.setattr(settings, 'target_images_dir', tmp_path / 'target-images')
+    monkeypatch.setattr(settings, 'model_releases_dir', tmp_path / 'releases')
+    admin_hdrs = auth_headers(client, 'reuse-admin-2', 'admin')
+    client.post(
+        '/api/targets/with-images',
+        headers=admin_hdrs,
+        data={'code': 'MC-REUSE2', 'name': 'Viên test', 'recognition_label': 'new_1'},
+        files=[
+            ('images', ('a.png', FAKE_PNG, 'image/png')),
+            ('images', ('b.png', FAKE_PNG, 'image/png')),
+        ],
+    )
+    job = client.post('/api/training-jobs', headers=admin_hdrs, json={'target_version': '4.0.0'}).json()
+    assert client.post(f'/api/training-jobs/{job["id"]}/cancel', headers=admin_hdrs).status_code == 200
+    again = client.post('/api/training-jobs', headers=admin_hdrs, json={'target_version': '4.0.0'})
+    assert again.status_code == 201
