@@ -1864,7 +1864,11 @@ class AutoCycle:
                         image="skip", image_msg="")
         else:
             item["web_msg"] = f"đang gửi lên mẻ {batch_id}..."
-            t = threading.Thread(target=self._upload, args=(item, batch_id, tray, counts, raw_jpg or jpg, _safe_tray_objects(res)),
+            objects = _safe_tray_objects(res)
+            if not raw_jpg and objects:      # gửi ảnh đã vẽ (có dải chữ): khung theo ảnh gốc sẽ lệch -> bỏ khung
+                for o in objects:
+                    o["bbox"] = None
+            t = threading.Thread(target=self._upload, args=(item, batch_id, tray, counts, raw_jpg or jpg, objects),
                                  daemon=True)
             self._uploads.append(t)
             t.start()
