@@ -2007,11 +2007,20 @@ tfoot td {
 
 /* Cố định độ rộng 2 cột hay mở / gấp nội dung: bấm "Lưu ý" hay "Chi tiết" chỉ làm dòng cao lên,
    không làm các cột khác nhảy. */
-.release-table td.release-notes,
+/* Độ rộng cố định tính cho phần chữ: cộng thêm padding hai bên của ô, và ô trong (.job-log-cell)
+   không tự đặt độ rộng riêng — trước đây nó cũng 28ch nên tràn ra ngoài ô, chui xuống cột nút
+   ghim ở mép phải và bị che mất chữ (bảng không rộng hơn khung nên không cuộn ngang để thấy). */
+.release-table td.release-notes {
+  --notes-width: calc(28ch + 2 * var(--space-4));
+  width: var(--notes-width);
+  min-width: var(--notes-width);
+  max-width: var(--notes-width);
+}
+
 .release-table td.release-notes .job-log-cell {
-  width: 28ch;
-  min-width: 28ch;
-  max-width: 28ch;
+  width: auto;
+  min-width: 0;
+  max-width: none;
 }
 
 .release-table td.release-eval {
