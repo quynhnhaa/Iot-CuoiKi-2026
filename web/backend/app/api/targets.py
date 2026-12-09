@@ -124,7 +124,7 @@ def get_target(target_id: int, session: Session = Depends(get_session)) -> Targe
 def _get_target_or_404(session: Session, target_id: int) -> Target:
     target = session.get(Target, target_id)
     if target is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, 'Khong tim thay mau chuan')
+        raise HTTPException(status.HTTP_404_NOT_FOUND, 'Không tìm thấy mẫu chuẩn')
     return target
 
 
@@ -144,11 +144,11 @@ def get_target_image(target_id: int, image_id: int, session: Session = Depends(g
     """Tra file anh mau. Anh khong thuoc loai nay, file mat, hoac duong dan ra ngoai thu muc -> 404."""
     image = session.get(TargetImage, image_id)
     if image is None or image.target_id != target_id:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, 'Khong tim thay anh mau')
+        raise HTTPException(status.HTTP_404_NOT_FOUND, 'Không tìm thấy ảnh mẫu')
     root = (get_settings().target_images_dir / str(target_id)).resolve()
     path = (root / image.stored_name).resolve()
     if path.parent != root or not path.is_file():
-        raise HTTPException(status.HTTP_404_NOT_FOUND, 'Khong tim thay anh mau')
+        raise HTTPException(status.HTTP_404_NOT_FOUND, 'Không tìm thấy ảnh mẫu')
     # Chi tra kieu anh da kiem luc tai len; gia tri la (sua tay) khong duoc thanh text/html.
     media_type = image.content_type if image.content_type in IMAGE_TYPES else 'application/octet-stream'
     return FileResponse(path, media_type=media_type, headers={'X-Content-Type-Options': 'nosniff'})

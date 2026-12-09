@@ -23,17 +23,25 @@ def encode_target_ids(ids: list[int]) -> str:
     return json.dumps(sorted(set(ids)))
 
 
-def job_target_ids(job: TrainingJob) -> list[int] | None:
-    """None = moi loai co anh. Gia tri hong (sua tay) -> [] de khong train nham ca kho."""
+def parse_target_selection(job: TrainingJob) -> tuple[list[int] | None, bool]:
+    """(danh sach id, doc_hong). None = moi loai co anh.
+
+    Gia tri hong (sua tay): tra [] de khong train nham ca kho, va bao doc_hong=True de
+    giao dien noi dung su that thay vi "loai da bi xoa".
+    """
     if job.target_ids_json is None:
-        return None
+        return None, False
     try:
         raw = json.loads(job.target_ids_json)
     except ValueError:
-        return []
-    if not isinstance(raw, list):
-        return []
-    return sorted({item for item in raw if isinstance(item, int) and not isinstance(item, bool)})
+        return [], True
+    if not isinstance(raw, list) or any(not isinstance(i, int) or isinstance(i, bool) for i in raw):
+        return [], True
+    return sorted(set(raw)), False
+
+
+def job_target_ids(job: TrainingJob) -> list[int] | None:
+    return parse_target_selection(job)[0]
 
 
 def image_counts(session: Session, cutoff: datetime | None = None) -> dict[int, int]:

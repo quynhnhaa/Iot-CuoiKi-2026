@@ -52,6 +52,10 @@ class TrainingJobRead(BaseModel):
     recognizer: TrainingRecognizer
     # None = job lay moi loai co anh (job cu); loai da bi xoa sau do khong hien.
     targets: list[TrainingJobTarget] | None = None
+    # Loai da chon nhung khong con trong CSDL (khong hien trong targets).
+    missing_target_count: int = 0
+    # Danh sach luu trong job khong doc duoc: job khong lay loai nao.
+    targets_unreadable: bool = False
     release_id: int | None
     release: TrainingJobReleaseSummary | None = None
     log: str | None

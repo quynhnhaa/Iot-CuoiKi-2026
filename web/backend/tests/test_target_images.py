@@ -104,3 +104,12 @@ def test_viewer_can_see_target_images(client, admin, tmp_path, monkeypatch):
     target_id = _make(client, admin, 'ANH-XEM')
     viewer = auth_headers(client, 'nguoi-xem-anh', Role.VIEWER)
     assert client.get(f'/api/targets/{target_id}/images', headers=viewer).status_code == 200
+
+
+def test_target_image_errors_are_vietnamese(client, admin, tmp_path, monkeypatch):
+    from app.config import get_settings
+
+    monkeypatch.setattr(get_settings(), 'target_images_dir', tmp_path)
+    target_id = _make(client, admin, 'ANH-VI')
+    assert client.get('/api/targets/99999/images', headers=admin).json()['detail'] == 'Không tìm thấy mẫu chuẩn'
+    assert client.get(f'/api/targets/{target_id}/images/99999', headers=admin).json()['detail'] == 'Không tìm thấy ảnh mẫu'

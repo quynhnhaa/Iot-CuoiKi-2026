@@ -57,6 +57,7 @@ from app.services.training_targets import (
     image_counts,
     job_target_ids,
     job_targets,
+    parse_target_selection,
     target_label,
 )
 
@@ -112,6 +113,8 @@ def _to_job_read(
     truncate_log: bool = False,
     release: TrainingJobReleaseSummary | None = None,
     targets: list[TrainingJobTarget] | None = None,
+    missing_target_count: int = 0,
+    targets_unreadable: bool = False,
 ) -> TrainingJobRead:
     created = _as_utc(job.created_at)
     assert created is not None
@@ -127,6 +130,8 @@ def _to_job_read(
         note=job.note,
         recognizer=_job_recognizer(job),
         targets=targets,
+        missing_target_count=missing_target_count,
+        targets_unreadable=targets_unreadable,
         release_id=job.release_id,
         release=release,
         log=log_val,
@@ -138,25 +143,34 @@ def _to_job_read(
     )
 
 
-def _job_target_reads(session: Session, jobs: list[TrainingJob]) -> dict[int, list[TrainingJobTarget] | None]:
-    """Loai thuoc da chon cua tung job (None = moi loai). Mot truy van cho ca trang lich su."""
-    selections = {job.id: job_target_ids(job) for job in jobs}
-    wanted = {tid for ids in selections.values() if ids for tid in ids}
+def _job_target_reads(session: Session, jobs: list[TrainingJob]) -> dict[int, dict]:
+    """Loai thuoc da chon cua tung job, de dien vao TrainingJobRead. Mot truy van cho ca trang."""
+    selections = {job.id: parse_target_selection(job) for job in jobs}
+    wanted = {tid for ids, _bad in selections.values() if ids for tid in ids}
     found = (
         {t.id: t for t in session.scalars(select(Target).where(Target.id.in_(wanted))).all()}
         if wanted
         else {}
     )
-    return {
-        job_id: None
-        if ids is None
-        else [TrainingJobTarget(id=tid, code=found[tid].code, label=target_label(found[tid])) for tid in ids if tid in found]
-        for job_id, ids in selections.items()
-    }
+    reads: dict[int, dict] = {}
+    for job_id, (ids, unreadable) in selections.items():
+        if ids is None:
+            reads[job_id] = {'targets': None}
+            continue
+        reads[job_id] = {
+            'targets': [
+                TrainingJobTarget(id=tid, code=found[tid].code, label=target_label(found[tid]))
+                for tid in ids
+                if tid in found
+            ],
+            'missing_target_count': sum(1 for tid in ids if tid not in found),
+            'targets_unreadable': unreadable,
+        }
+    return reads
 
 
 def _read_job(session: Session, job: TrainingJob, **kwargs) -> TrainingJobRead:
-    return _to_job_read(job, targets=_job_target_reads(session, [job])[job.id], **kwargs)
+    return _to_job_read(job, **_job_target_reads(session, [job])[job.id], **kwargs)
 
 
 def _require_owned_running_job(session: Session, job_id: int, trainer: User) -> TrainingJob:
@@ -202,7 +216,7 @@ def list_training_jobs(
             row,
             truncate_log=True,
             release=summaries.get(row.release_id or 0),
-            targets=selections[row.id],
+            **selections[row.id],
         )
         for row in rows
     ]
@@ -361,6 +375,28 @@ def cancel_training_job(
     return _read_job(session, job)
 
 
+def _selection_problem(session: Session, job: TrainingJob) -> str | None:
+    """Ly do job co danh sach thuoc khong train duoc nua (duoi 2 nhan con anh), hoac None.
+
+    Job cu (moi loai) giu nguyen nhu truoc: worker tu bao loi neu thieu lop.
+    """
+    selected = job_target_ids(job)
+    if selected is None:
+        return None
+    usable = job_targets(session, job)
+    labels = {target_label(target) for target, _count in usable}
+    if len(labels) >= 2:
+        return None
+    usable_ids = {target.id for target, _count in usable}
+    lost_ids = [tid for tid in selected if tid not in usable_ids]
+    codes = {t.id: t.code for t in session.scalars(select(Target).where(Target.id.in_(lost_ids))).all()}
+    lost = ', '.join(codes.get(tid, f'#{tid} (đã xoá)') for tid in lost_ids) or 'không có'
+    return (
+        f'Cần ít nhất 2 loại thuốc có nhãn AI khác nhau còn ảnh mẫu, hiện còn {len(labels)}. '
+        f'Loại đã chọn nhưng không còn ảnh hoặc đã bị xoá: {lost}. Hãy tạo lại yêu cầu train.'
+    )
+
+
 @router.post('/claim', response_model=TrainingJobClaimRead)
 def claim_next_training_job(
     trainer: User = Depends(require_trainer),
@@ -393,6 +429,26 @@ def claim_next_training_job(
         if result.rowcount == 1:
             claimed_job = session.get(TrainingJob, candidate_id)
             assert claimed_job is not None
+            problem = _selection_problem(session, claimed_job)
+            if problem is not None:
+                # Danh sach thuoc khong con du de train (loai mat anh / bi xoa sau khi tao):
+                # bao loi ngay thay vi de may GPU tai dataset roi moi that bai.
+                claimed_job.status = TrainingJobStatus.FAILED
+                claimed_job.log = problem
+                claimed_job.finished_at = now
+                notify(
+                    session,
+                    kind='training.failed',
+                    level=NotificationLevel.ERROR,
+                    title='Train thất bại',
+                    message=f'Yêu cầu train #{claimed_job.id} (v{claimed_job.target_version}): {problem}',
+                    link='/targets',
+                    audience_role=Role.ADMIN,
+                    actor_id=trainer.id,
+                )
+                session.commit()
+                claimed_job = None
+                continue
             # Bao rieng cho nguoi da yeu cau: viec cua ho da co may nhan.
             if claimed_job.requested_by is not None:
                 notify(

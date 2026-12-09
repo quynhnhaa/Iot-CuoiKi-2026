@@ -139,9 +139,10 @@ def test_corrupt_stored_selection_selects_nothing(client, env):
     session.get(TrainingJob, job_id).target_ids_json = '{"hong": 1}'
     session.commit()
     session.close()
-    claimed = client.post('/api/training-jobs/claim', headers=env['worker']).json()
-    assert claimed['targets'] == []
-    assert dataset_codes(client, claimed, env['worker']) == []
+    # Không đọc được danh sách -> không train nhầm cả kho: job bị báo lỗi ngay, worker không nhận gì
+    assert client.post('/api/training-jobs/claim', headers=env['worker']).status_code == 204
+    job = client.get(f'/api/training-jobs/{job_id}', headers=env['admin']).json()
+    assert job['status'] == 'failed' and job['targets_unreadable'] is True
 
 
 def test_schema_upgrade_adds_column(tmp_path):
@@ -154,3 +155,50 @@ def test_schema_upgrade_adds_column(tmp_path):
         conn.execute(text('CREATE TABLE training_jobs (id INTEGER PRIMARY KEY)'))
     assert 'training_jobs.target_ids_json' in ensure_added_columns(engine)
     assert 'target_ids_json' in {c['name'] for c in inspect(engine).get_columns('training_jobs')}
+
+
+def test_claim_fails_job_early_when_selection_drops_below_two_labels(client, env):
+    """Loại mất ảnh trước khi worker nhận: báo lỗi ngay, không giao việc vô ích cho GPU."""
+    from app.models import TargetImage
+
+    a = add_target(client, env['admin'], 'A', 'lab_a')
+    b = add_target(client, env['admin'], 'B', 'lab_b')
+    add_target(client, env['admin'], 'C', 'lab_c')
+    bad = create_job(client, env['admin'], '3.6.0', [a, b]).json()['id']
+    good = create_job(client, env['admin'], '3.6.1').json()['id']   # job cũ (mọi loại) xếp sau
+    session = client.session_factory()
+    session.query(TargetImage).filter(TargetImage.target_id == b).delete()
+    session.commit()
+    session.close()
+
+    claimed = client.post('/api/training-jobs/claim', headers=env['worker'])
+    assert claimed.status_code == 200
+    assert claimed.json()['id'] == good                          # worker nhận job kế tiếp
+    failed = client.get(f'/api/training-jobs/{bad}', headers=env['admin']).json()
+    assert failed['status'] == 'failed'
+    assert 'ít nhất 2' in failed['log'] and 'B' in failed['log']
+    kinds = [n['kind'] for n in client.get('/api/notifications', headers=env['admin']).json()['items']]
+    assert 'training.failed' in kinds
+
+
+def test_history_reports_missing_and_unreadable_selection(client, env):
+    from app.models import Target, TargetImage, TrainingJob
+
+    a = add_target(client, env['admin'], 'A', 'lab_a')
+    b = add_target(client, env['admin'], 'B', 'lab_b')
+    c = add_target(client, env['admin'], 'C', 'lab_c')
+    partial = create_job(client, env['admin'], '3.7.0', [a, b, c]).json()['id']
+    broken = create_job(client, env['admin'], '3.7.1', [a, b]).json()['id']
+    legacy = create_job(client, env['admin'], '3.7.2').json()['id']
+    session = client.session_factory()
+    session.query(TargetImage).filter(TargetImage.target_id == c).delete()
+    session.delete(session.get(Target, c))
+    session.get(TrainingJob, broken).target_ids_json = 'không phải json'
+    session.commit()
+    session.close()
+
+    rows = {j['id']: j for j in client.get('/api/training-jobs', headers=env['admin']).json()}
+    assert [t['code'] for t in rows[partial]['targets']] == ['A', 'B']
+    assert rows[partial]['missing_target_count'] == 1 and rows[partial]['targets_unreadable'] is False
+    assert rows[broken]['targets'] == [] and rows[broken]['targets_unreadable'] is True
+    assert rows[legacy]['targets'] is None and rows[legacy]['missing_target_count'] == 0
