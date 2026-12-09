@@ -1,4 +1,5 @@
 """Chọn loại thuốc khi tạo yêu cầu train: job chỉ dùng các loại đã chọn."""
+from uuid import uuid4
 import io
 import json
 import zipfile
@@ -27,7 +28,7 @@ def add_target(client, admin, code, label=None, images=2):
     if images == 0:
         resp = client.post('/api/targets', headers=admin, json=data)
     else:
-        files = [('images', (f'{code}-{i}.png', FAKE_PNG, 'image/png')) for i in range(images)]
+        files = [('images', (f'{code}-{i}.png', FAKE_PNG + uuid4().bytes, 'image/png')) for i in range(images)]
         resp = client.post('/api/targets/with-images', headers=admin, data=data, files=files)
     assert resp.status_code == 201, resp.text
     return resp.json()['id']

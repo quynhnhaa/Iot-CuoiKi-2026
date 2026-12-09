@@ -1,4 +1,5 @@
 """Anh mau va yeu cau train lai cua mau chuan."""
+from uuid import uuid4
 import pytest
 
 from conftest import auth_headers
@@ -21,8 +22,8 @@ def test_target_with_multiple_images_is_created(client, admin, tmp_path, monkeyp
         '/api/targets/with-images',
         data={'code': 'THUOC-ANH', 'name': 'Thuoc co anh', 'recognition_label': 'drug_image'},
         files=[
-            ('images', ('goc-1.png', PNG, 'image/png')),
-            ('images', ('goc-2.png', PNG, 'image/png')),
+            ('images', ('goc-1.png', PNG + b'1', 'image/png')),
+            ('images', ('goc-2.png', PNG + b'2', 'image/png')),
         ],
         headers=admin,
     )
@@ -46,7 +47,7 @@ def _make(client, admin, code, names=('a.png', 'b.png')):
     response = client.post(
         '/api/targets/with-images',
         data={'code': code, 'name': code},
-        files=[('images', (n, PNG + n.encode(), 'image/png')) for n in names],
+        files=[('images', (n, PNG + code.encode() + n.encode(), 'image/png')) for n in names],
         headers=admin,
     )
     assert response.status_code == 201
@@ -66,7 +67,7 @@ def test_list_and_download_target_images(client, admin, tmp_path, monkeypatch):
 
     image = client.get(f'/api/targets/{target_id}/images/{items[1]["id"]}', headers=admin)
     assert image.status_code == 200
-    assert image.content == PNG + b'mat-sau.png'
+    assert image.content == PNG + b'XEM-ANHmat-sau.png'
     assert image.headers['content-type'] == 'image/png'
 
 
@@ -125,7 +126,7 @@ def test_target_requires_code_and_name(client, admin, tmp_path, monkeypatch, cod
     with_images = client.post(
         '/api/targets/with-images',
         data={'code': code, 'name': name},
-        files=[('images', (n, PNG, 'image/png')) for n in ('a.png', 'b.png')],
+        files=[('images', (n, PNG + uuid4().bytes, 'image/png')) for n in ('a.png', 'b.png')],
         headers=admin,
     )
     assert with_images.status_code == 422
@@ -145,7 +146,7 @@ def test_target_fields_are_trimmed(client, admin, tmp_path, monkeypatch):
     with_images = client.post(
         '/api/targets/with-images',
         data={'code': ' MA-2 ', 'name': ' Tên 2 ', 'recognition_label': ' lab2 '},
-        files=[('images', (n, PNG, 'image/png')) for n in ('a.png', 'b.png')],
+        files=[('images', (n, PNG + uuid4().bytes, 'image/png')) for n in ('a.png', 'b.png')],
         headers=admin,
     ).json()
     assert (with_images['code'], with_images['name'], with_images['recognition_label']) == ('MA-2', 'Tên 2', 'lab2')
@@ -185,7 +186,7 @@ def test_thumbnail_is_small_jpeg_and_cached(client, admin, tmp_path, monkeypatch
     created = client.post(
         '/api/targets/with-images',
         data={'code': 'THU-NHO', 'name': 'Thu nho'},
-        files=[('images', (n, big, 'image/jpeg')) for n in ('a.jpg', 'b.jpg')],
+        files=[('images', (n, big + n.encode(), 'image/jpeg')) for n in ('a.jpg', 'b.jpg')],
         headers=admin,
     ).json()
     image_id = client.get(f'/api/targets/{created["id"]}/images', headers=admin).json()[0]['id']

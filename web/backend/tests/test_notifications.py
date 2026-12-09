@@ -1,4 +1,5 @@
 """Thông báo trong ứng dụng: ai thấy gì, và sự kiện nào sinh ra thông báo."""
+from uuid import uuid4
 from datetime import datetime, timedelta, timezone
 
 import httpx
@@ -142,8 +143,8 @@ def training(client, tmp_path, monkeypatch):
         headers=admin,
         data={'code': 'MC-1', 'name': 'Viên thử', 'recognition_label': 'new_1'},
         files=[
-            ('images', ('a.png', FAKE_PNG, 'image/png')),
-            ('images', ('b.png', FAKE_PNG, 'image/png')),
+            ('images', ('a.png', FAKE_PNG + uuid4().bytes, 'image/png')),
+            ('images', ('b.png', FAKE_PNG + uuid4().bytes, 'image/png')),
         ],
     )
     assert created.status_code == 201

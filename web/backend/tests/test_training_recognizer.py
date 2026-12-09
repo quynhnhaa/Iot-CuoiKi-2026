@@ -6,6 +6,7 @@ import json
 import sys
 import zipfile
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
 
@@ -29,8 +30,8 @@ def _seed_target(client, admin_hdrs):
         headers=admin_hdrs,
         data={'code': 'MC-REC', 'name': 'Viên thử', 'recognition_label': 'rec_1'},
         files=[
-            ('images', ('a.png', FAKE_PNG, 'image/png')),
-            ('images', ('b.png', FAKE_PNG, 'image/png')),
+            ('images', ('a.png', FAKE_PNG + uuid4().bytes, 'image/png')),
+            ('images', ('b.png', FAKE_PNG + uuid4().bytes, 'image/png')),
         ],
     )
     assert up.status_code == 201

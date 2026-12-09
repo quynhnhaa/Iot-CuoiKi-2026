@@ -1,5 +1,7 @@
+import hashlib
 import os
 import shutil
+from dataclasses import dataclass
 from pathlib import Path
 from uuid import uuid4
 
@@ -34,6 +36,111 @@ def validate_image(upload: UploadFile, content: bytes) -> str:
     if not content.startswith(signature) or (content_type == 'image/webp' and content[8:12] != b'WEBP'):
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, 'Noi dung tep khong dung dinh dang anh da khai bao')
     return extension
+
+
+MAX_IMAGES_PER_UPLOAD = 50
+
+
+@dataclass
+class PreparedImage:
+    original_name: str
+    content_type: str
+    content: bytes
+    extension: str
+    sha256: str
+
+
+async def _read_uploads(images: list[UploadFile]) -> list[PreparedImage]:
+    """Doc va kiem tra anh tai len (kieu, chu ky file, kich thuoc). Chua ghi gi xuong dia."""
+    settings = get_settings()
+    if not images:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, 'Chưa chọn ảnh nào')
+    if len(images) > MAX_IMAGES_PER_UPLOAD:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT, f'Chỉ nhận tối đa {MAX_IMAGES_PER_UPLOAD} ảnh mỗi lần',
+        )
+    prepared: list[PreparedImage] = []
+    for image in images:
+        content = await image.read(settings.max_target_image_bytes + 1)
+        if len(content) > settings.max_target_image_bytes:
+            raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, 'Moi anh toi da 10 MB')
+        prepared.append(PreparedImage(
+            original_name=Path(image.filename or 'anh-mau').name[:255],
+            content_type=image.content_type or '',
+            content=content,
+            extension=validate_image(image, content),
+            sha256=hashlib.sha256(content).hexdigest(),
+        ))
+    return prepared
+
+
+# Bam cua file anh da luu, theo (duong dan, mtime, kich thuoc): khong doc lai file khong doi.
+_hash_cache: dict[Path, tuple[float, int, str]] = {}
+
+
+def _file_sha256(path: Path) -> str | None:
+    try:
+        stat = path.stat()
+    except OSError:
+        return None
+    cached = _hash_cache.get(path)
+    if cached and cached[0] == stat.st_mtime and cached[1] == stat.st_size:
+        return cached[2]
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    _hash_cache[path] = (stat.st_mtime, stat.st_size, digest)
+    return digest
+
+
+def _reject_duplicates(session: Session, prepared: list[PreparedImage]) -> None:
+    """409 neu co anh trung noi dung: trong cung lan tai, hoac voi anh da co o bat ky mau nao.
+
+    Mot anh nam o hai loai thuoc lam model hoc hai nhan cho cung mot anh (vd chon nham file).
+    """
+    seen: dict[str, str] = {}
+    for item in prepared:
+        if item.sha256 in seen:
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                f'Ảnh "{item.original_name}" trùng nội dung với "{seen[item.sha256]}" trong lần tải này',
+            )
+        seen[item.sha256] = item.original_name
+    root = get_settings().target_images_dir
+    rows = session.execute(
+        select(TargetImage.target_id, TargetImage.stored_name, TargetImage.original_name, Target.code)
+        .join(Target, Target.id == TargetImage.target_id)
+    ).all()
+    for target_id, stored_name, original_name, code in rows:
+        digest = _file_sha256(root / str(target_id) / stored_name)
+        if digest in seen:
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                f'Ảnh "{seen[digest]}" đã có trong mẫu "{code}" (file "{original_name}"). '
+                'Kiểm tra lại xem có chọn nhầm ảnh không.',
+            )
+
+
+def _write_images(session: Session, target: Target, prepared: list[PreparedImage]) -> list[Path]:
+    """Ghi file va them dong TargetImage (chua commit). Tra danh sach file da ghi de don neu loi."""
+    directory = get_settings().target_images_dir / str(target.id)
+    directory.mkdir(parents=True, exist_ok=True)
+    written: list[Path] = []
+    try:
+        for item in prepared:
+            stored_name = f'{uuid4().hex}{item.extension}'
+            path = directory / stored_name
+            path.write_bytes(item.content)
+            written.append(path)
+            session.add(TargetImage(
+                target_id=target.id,
+                stored_name=stored_name,
+                original_name=item.original_name,
+                content_type=item.content_type,
+            ))
+    except Exception:
+        for path in written:
+            path.unlink(missing_ok=True)
+        raise
+    return written
 
 
 @router.get('', response_model=list[TargetRead], dependencies=[Depends(require_reader)])
@@ -81,15 +188,8 @@ async def create_target_with_images(
             status.HTTP_422_UNPROCESSABLE_CONTENT,
             f'Can dinh kem it nhat {settings.min_target_images} anh mau de train lai',
         )
-    if len(images) > 50:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, 'Chi nhan toi da 50 anh moi lan')
-
-    prepared: list[tuple[UploadFile, bytes, str]] = []
-    for image in images:
-        content = await image.read(settings.max_target_image_bytes + 1)
-        if len(content) > settings.max_target_image_bytes:
-            raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, 'Moi anh toi da 10 MB')
-        prepared.append((image, content, validate_image(image, content)))
+    prepared = await _read_uploads(images)
+    _reject_duplicates(session, prepared)
 
     target = Target(**fields)
     session.add(target)
@@ -101,16 +201,7 @@ async def create_target_with_images(
 
     directory = settings.target_images_dir / str(target.id)
     try:
-        directory.mkdir(parents=True, exist_ok=False)
-        for image, content, extension in prepared:
-            stored_name = f'{uuid4().hex}{extension}'
-            (directory / stored_name).write_bytes(content)
-            session.add(TargetImage(
-                target_id=target.id,
-                stored_name=stored_name,
-                original_name=Path(image.filename or 'anh-mau').name[:255],
-                content_type=image.content_type or '',
-            ))
+        _write_images(session, target, prepared)
         session.commit()
     except Exception:
         session.rollback()
@@ -201,3 +292,55 @@ def get_target_image_thumb(target_id: int, image_id: int, session: Session = Dep
         media_type='image/jpeg',
         headers={'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'private, max-age=86400'},
     )
+
+
+@router.post(
+    '/{target_id}/images', response_model=TargetRead, status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(require_admin)],
+)
+async def add_target_images(
+    target_id: int,
+    images: list[UploadFile] = File(),
+    session: Session = Depends(get_session),
+) -> Target:
+    """Bo sung anh mau cho mau da co (vd thay anh chon nham). Anh trung noi dung bi tu choi."""
+    target = _get_target_or_404(session, target_id)
+    prepared = await _read_uploads(images)
+    _reject_duplicates(session, prepared)
+    written: list[Path] = []
+    try:
+        written = _write_images(session, target, prepared)
+        session.commit()
+    except Exception:
+        session.rollback()
+        for path in written:
+            path.unlink(missing_ok=True)
+        raise
+    session.refresh(target)
+    return target
+
+
+@router.delete('/{target_id}/images/{image_id}', response_model=TargetRead, dependencies=[Depends(require_admin)])
+def delete_target_image(target_id: int, image_id: int, session: Session = Depends(get_session)) -> Target:
+    """Xoa mot anh mau (dong CSDL, file goc, anh thu nho). Mau phai con it nhat min_target_images anh."""
+    target = _get_target_or_404(session, target_id)
+    image = session.get(TargetImage, image_id)
+    if image is None or image.target_id != target_id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, 'Không tìm thấy ảnh mẫu')
+    minimum = get_settings().min_target_images
+    if target.image_count <= minimum:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            f'Mẫu cần giữ ít nhất {minimum} ảnh. Thêm ảnh khác trước rồi mới xoá ảnh này.',
+        )
+    root = (get_settings().target_images_dir / str(target_id)).resolve()
+    path = (root / image.stored_name).resolve()
+    session.delete(image)
+    session.commit()
+    # Xoa file sau khi CSDL da commit: loi o day chi de lai file mo coi, khong lam lech CSDL.
+    if path.parent == root:
+        path.unlink(missing_ok=True)
+        (root / THUMB_DIR / f'{path.stem}-{THUMB_SIZE}.jpg').unlink(missing_ok=True)
+        _hash_cache.pop(path, None)
+    session.refresh(target)
+    return target

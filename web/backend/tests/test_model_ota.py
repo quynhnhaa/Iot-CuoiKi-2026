@@ -1603,7 +1603,7 @@ def test_ota_and_training_complete_reject_truncated_tar_gz_with_422_and_return_u
             '/api/targets/with-images',
             headers=admin_hdrs,
             data={'code': 'MC-064', 'name': 'Thuoc 64', 'recognition_label': 'MC-064'},
-            files=[('images', ('a.png', fake_png, 'image/png')), ('images', ('b.png', fake_png, 'image/png'))],
+            files=[('images', ('a.png', fake_png + b'a', 'image/png')), ('images', ('b.png', fake_png + b'b', 'image/png'))],
         ).status_code
         == 201
     )

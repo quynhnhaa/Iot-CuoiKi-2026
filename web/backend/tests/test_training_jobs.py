@@ -3,6 +3,7 @@ import io
 import json
 import tarfile
 import zipfile
+from uuid import uuid4
 
 from conftest import auth_headers, make_user
 
@@ -60,8 +61,8 @@ def test_training_job_end_to_end_with_trainer_role_and_ownership(client, tmp_pat
         headers=admin_hdrs,
         data={'code': 'MC-NEW', 'name': 'Viên mới', 'recognition_label': 'new_1'},
         files=[
-            ('images', ('mat-truoc.png', FAKE_PNG, 'image/png')),
-            ('images', ('mat-sau.png', FAKE_PNG, 'image/png')),
+            ('images', ('mat-truoc.png', FAKE_PNG + uuid4().bytes, 'image/png')),
+            ('images', ('mat-sau.png', FAKE_PNG + uuid4().bytes, 'image/png')),
         ],
     )
     assert up.status_code == 201
@@ -125,8 +126,8 @@ def test_training_job_end_to_end_with_trainer_role_and_ownership(client, tmp_pat
         headers=admin_hdrs,
         data={'code': 'MC-LATER', 'name': 'Viên thêm sau', 'recognition_label': 'later_2'},
         files=[
-            ('images', ('sau-1.png', FAKE_PNG, 'image/png')),
-            ('images', ('sau-2.png', FAKE_PNG, 'image/png')),
+            ('images', ('sau-1.png', FAKE_PNG + uuid4().bytes, 'image/png')),
+            ('images', ('sau-2.png', FAKE_PNG + uuid4().bytes, 'image/png')),
         ],
     )
     assert up_later.status_code == 201
@@ -175,8 +176,8 @@ def test_training_job_prevents_duplicate_active_version_and_supports_admin_cance
         headers=admin_hdrs,
         data={'code': 'MC-DUP', 'name': 'Viên test'},
         files=[
-            ('images', ('a.png', FAKE_PNG, 'image/png')),
-            ('images', ('b.png', FAKE_PNG, 'image/png')),
+            ('images', ('a.png', FAKE_PNG + uuid4().bytes, 'image/png')),
+            ('images', ('b.png', FAKE_PNG + uuid4().bytes, 'image/png')),
         ],
     )
     assert up.status_code == 201
@@ -269,8 +270,8 @@ def test_training_job_status_heartbeat_cursor_pagination_and_log_preview(client,
             headers=admin_hdrs,
             data={'code': 'MC-HB', 'name': 'Viên HB'},
             files=[
-                ('images', ('a.png', FAKE_PNG, 'image/png')),
-                ('images', ('b.png', FAKE_PNG, 'image/png')),
+                ('images', ('a.png', FAKE_PNG + uuid4().bytes, 'image/png')),
+                ('images', ('b.png', FAKE_PNG + uuid4().bytes, 'image/png')),
             ],
         ).status_code
         == 201
@@ -405,8 +406,8 @@ def test_version_of_deleted_release_cannot_be_reused(client, tmp_path, monkeypat
         headers=admin_hdrs,
         data={'code': 'MC-REUSE', 'name': 'Viên test', 'recognition_label': 'new_1'},
         files=[
-            ('images', ('a.png', FAKE_PNG, 'image/png')),
-            ('images', ('b.png', FAKE_PNG, 'image/png')),
+            ('images', ('a.png', FAKE_PNG + uuid4().bytes, 'image/png')),
+            ('images', ('b.png', FAKE_PNG + uuid4().bytes, 'image/png')),
         ],
     )
     assert up.status_code == 201
@@ -458,8 +459,8 @@ def test_failed_or_cancelled_job_version_can_be_reused(client, tmp_path, monkeyp
         headers=admin_hdrs,
         data={'code': 'MC-REUSE2', 'name': 'Viên test', 'recognition_label': 'new_1'},
         files=[
-            ('images', ('a.png', FAKE_PNG, 'image/png')),
-            ('images', ('b.png', FAKE_PNG, 'image/png')),
+            ('images', ('a.png', FAKE_PNG + uuid4().bytes, 'image/png')),
+            ('images', ('b.png', FAKE_PNG + uuid4().bytes, 'image/png')),
         ],
     )
     job = client.post('/api/training-jobs', headers=admin_hdrs, json={'target_version': '4.0.0'}).json()
