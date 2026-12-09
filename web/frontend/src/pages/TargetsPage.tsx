@@ -305,7 +305,7 @@ export function TargetsPage() {
               className="span-2"
               hint={images.length > 0
                 ? `Đã chọn ${images.length} ảnh. Cần từ 2 đến 50 ảnh.`
-                : 'Từ 2 đến 50 ảnh JPG/PNG/WebP, chụp nhiều góc/mặt của viên thuốc. Chưa bổ sung ảnh sau được, nên chọn đủ ngay.'}
+                : 'Từ 2 đến 50 ảnh JPG/PNG/WebP, chụp nhiều góc/mặt của viên thuốc. Sau khi thêm vẫn bổ sung hoặc xoá ảnh được bằng nút ảnh ở cuối mỗi hàng trong danh sách.'}
             >
               <input
                 ref={imageInputRef}
