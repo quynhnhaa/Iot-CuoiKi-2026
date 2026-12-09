@@ -500,6 +500,10 @@ export type TrainingJob = {
   recognizer: TrainingRecognizer
   /** Loại thuốc của job; null = mọi loại có ảnh (job tạo trước khi có chọn thuốc). */
   targets: { id: number; code: string; label: string }[] | null
+  /** Số loại đã chọn nhưng không còn trong CSDL (không có trong targets). */
+  missing_target_count: number
+  /** Danh sách lưu trong job không đọc được: job không lấy loại nào. */
+  targets_unreadable: boolean
   release_id: number | null
   release: TrainingJobRelease | null
   log: string | null

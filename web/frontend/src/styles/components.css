@@ -2349,6 +2349,11 @@ tfoot td {
 }
 
 /* Lịch sử train: các loại thuốc của job, dưới tên model */
+.job-targets .is-warning,
+.job-targets.is-warning {
+  color: var(--serious-ink);
+}
+
 .job-targets {
   margin-top: 2px;
   font-size: var(--text-xs);

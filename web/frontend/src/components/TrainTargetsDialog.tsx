@@ -32,6 +32,8 @@ export function TrainTargetsDialog({
   const [images, setImages] = useState<Record<number, ImagesState>>({})
   const [viewer, setViewer] = useState<{ target: Target; images: TargetImage[]; index: number } | null>(null)
   const [submitting, setSubmitting] = useState(false)
+  // Đọc trong sự kiện close của trình duyệt, nên cần giá trị mới nhất, không phải giá trị lúc render.
+  const submittingRef = useRef(false)
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => { ref.current?.showModal() }, [])
@@ -64,13 +66,15 @@ export function TrainTargetsDialog({
   })
 
   async function submit() {
-    if (blockReason || submitting) return
+    if (blockReason || submittingRef.current) return
+    submittingRef.current = true
     setSubmitting(true)
     setError(null)
     try {
       await onSubmit(chosen.map((t) => t.id))
     } catch (err) {
       setError((err as Error).message)
+      submittingRef.current = false
       setSubmitting(false)
     }
   }
@@ -83,7 +87,13 @@ export function TrainTargetsDialog({
       className="log-dialog train-dialog"
       aria-labelledby="train-dialog-title"
       // React chuyển close/cancel của dialog con (ảnh lớn) lên đây: chỉ xử lý của chính popup này.
-      onClose={(event) => { if (event.target === event.currentTarget) onClose() }}
+      onClose={(event) => {
+        if (event.target !== event.currentTarget) return
+        // Chrome có thể đóng dialog bằng Esc dù cancel đã bị chặn (Esc lần hai). Đang gửi thì
+        // mở lại, để kết quả (nhất là lỗi từ server) vẫn hiện cho người dùng.
+        if (submittingRef.current) { ref.current?.showModal(); return }
+        onClose()
+      }}
       onCancel={(event) => { if (event.target === event.currentTarget && submitting) event.preventDefault() }}
       onClick={(event) => { if (event.target === ref.current) close() }}
     >

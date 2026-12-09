@@ -448,9 +448,7 @@ export function TargetsPage() {
                         <td className="cell-strong">v{job.target_version}</td>
                         <td className="job-model">
                           {trainingRecognizerLabel(job.recognizer)}
-                          <div className="job-targets" title={job.targets?.map((t) => `${t.code} (${t.label})`).join(', ')}>
-                            {job.targets === null ? 'Mọi loại thuốc' : job.targets.length === 0 ? 'Loại đã chọn bị xoá' : job.targets.map((t) => t.code).join(', ')}
-                          </div>
+                          <JobTargets job={job} />
                         </td>
                         <td>
                           <Badge status={isStaleRunning(job) ? 'serious' : look.status}>
@@ -599,6 +597,24 @@ function JobLogDialog({
       </div>
       <pre className="log-dialog-body">{view.loading ? 'Đang tải nhật ký đầy đủ...' : view.log || '—'}</pre>
     </dialog>
+  )
+}
+
+/** Các loại thuốc của job, nói đúng cả khi danh sách hỏng hoặc có loại đã bị xoá. */
+function JobTargets({ job }: { job: TrainingJob }) {
+  if (job.targets === null) return <div className="job-targets">Mọi loại thuốc</div>
+  if (job.targets_unreadable) return <div className="job-targets is-warning">Không đọc được danh sách thuốc</div>
+  const missing = job.missing_target_count
+  return (
+    <div className="job-targets" title={job.targets.map((t) => `${t.code} (nhãn ${t.label})`).join(', ')}>
+      {job.targets.map((t) => t.code).join(', ')}
+      {missing > 0 && (
+        <span className="is-warning">
+          {job.targets.length > 0 ? ' · ' : ''}
+          {missing} loại đã bị xoá
+        </span>
+      )}
+    </div>
   )
 }
 
