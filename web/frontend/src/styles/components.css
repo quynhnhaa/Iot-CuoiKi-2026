@@ -2738,3 +2738,27 @@ td.row-actions-cell {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+.icon-action {
+  display: inline-grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--ink-muted);
+  cursor: pointer;
+  transition: color 120ms ease, border-color 120ms ease, background 120ms ease;
+}
+
+.icon-action:hover {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+.icon-action:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}

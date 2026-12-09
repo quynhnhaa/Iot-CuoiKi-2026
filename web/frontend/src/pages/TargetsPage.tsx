@@ -427,8 +427,14 @@ export function TargetsPage() {
                     <td className="cell-reason">{target.note ?? '—'}</td>
                     {can('admin') && (
                       <td className="row-actions-cell">
-                        <button type="button" className="btn secondary sm" onClick={() => setManageTarget(target)}>
-                          Quản lý ảnh
+                        <button
+                          type="button"
+                          className="icon-action"
+                          onClick={() => setManageTarget(target)}
+                          aria-label={`Quản lý ảnh mẫu ${target.code}`}
+                          title="Quản lý ảnh mẫu (thêm / xoá)"
+                        >
+                          <Icon name="images" size={18} />
                         </button>
                       </td>
                     )}

@@ -15,6 +15,7 @@ export type IconName =
   | 'ban'
   | 'blank'
   | 'layers'
+  | 'images'
   | 'pill'
   | 'key'
   | 'shield'
@@ -79,6 +80,13 @@ const PATHS: Record<IconName, JSX.Element> = {
   blank: (
     <>
       <rect x="4" y="4" width="16" height="16" rx="3" strokeDasharray="3 3" />
+    </>
+  ),
+  images: (
+    <>
+      <rect x="3.5" y="5" width="17" height="14" rx="2" />
+      <circle cx="9" cy="10" r="1.6" />
+      <path d="M20.5 15.5l-5-5-8 8.5" />
     </>
   ),
   layers: (
