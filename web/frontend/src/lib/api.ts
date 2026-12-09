@@ -630,6 +630,16 @@ export const api = {
     return requestForm<Target>('/targets/with-images', form)
   },
 
+  /** Bổ sung ảnh cho mẫu đã có (admin). Trả mẫu đã cập nhật (image_count, cover_image_id). */
+  addTargetImages: (targetId: number, images: File[]) => {
+    const form = new FormData()
+    for (const img of images) form.append('images', img)
+    return requestForm<Target>(`/targets/${targetId}/images`, form)
+  },
+  /** Xoá một ảnh mẫu (admin). Server từ chối nếu mẫu chỉ còn 2 ảnh. */
+  deleteTargetImage: (targetId: number, imageId: number) =>
+    request<Target>(`/targets/${targetId}/images/${imageId}`, { method: 'DELETE' }),
+
   listTrainingJobs: (params?: { limit?: number; before_id?: number }) => {
     const query = new URLSearchParams()
     if (params?.limit !== undefined) query.set('limit', String(params.limit))

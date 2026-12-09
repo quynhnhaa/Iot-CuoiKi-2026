@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { Icon } from '../components/Icon'
+import { ManageImagesDialog } from '../components/ManageImagesDialog'
 import { TargetThumb } from '../components/TargetThumb'
 import { TrainTargetsDialog } from '../components/TrainTargetsDialog'
 
@@ -68,6 +69,7 @@ export function TargetsPage() {
   const [trainNote, setTrainNote] = useState('')
   const [trainRecognizer, setTrainRecognizer] = useState<TrainingRecognizer>('dinov2_small')
   const [trainDialogOpen, setTrainDialogOpen] = useState(false)
+  const [manageTarget, setManageTarget] = useState<Target | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
@@ -226,6 +228,16 @@ export function TargetsPage() {
   return (
     <div className="stack">
       {logView && <JobLogDialog view={logView} onClose={() => setLogView(null)} />}
+      {manageTarget && (
+        <ManageImagesDialog
+          target={manageTarget}
+          onChanged={(updated) => {
+            setTargets((prev) => prev.map((t) => (t.id === updated.id ? updated : t)))
+            setManageTarget(updated)
+          }}
+          onClose={() => setManageTarget(null)}
+        />
+      )}
       {trainDialogOpen && (
         <TrainTargetsDialog
           targets={targets}
@@ -399,6 +411,7 @@ export function TargetsPage() {
                   <th>Tên</th>
                   <th>Nhãn AI</th>
                   <th>Ghi chú</th>
+                  {can('admin') && <th></th>}
                 </tr>
               </thead>
               <tbody>
@@ -412,6 +425,13 @@ export function TargetsPage() {
                       {!target.recognition_label?.trim() && <span className="muted"> (theo Mã)</span>}
                     </td>
                     <td className="cell-reason">{target.note ?? '—'}</td>
+                    {can('admin') && (
+                      <td className="row-actions-cell">
+                        <button type="button" className="btn secondary sm" onClick={() => setManageTarget(target)}>
+                          Quản lý ảnh
+                        </button>
+                      </td>
+                    )}
                   </tr>
                 ))}
               </tbody>
