@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { Icon } from '../components/Icon'
+import { TrainTargetsDialog } from '../components/TrainTargetsDialog'
 
 import { Alert, Badge, Card, EmptyState, Field, PageHeader, type Status } from '../components/ui'
 import {
@@ -64,6 +65,7 @@ export function TargetsPage() {
   const suggestedVersion = nextVersion(jobs.map((job) => job.target_version))
   const [trainNote, setTrainNote] = useState('')
   const [trainRecognizer, setTrainRecognizer] = useState<TrainingRecognizer>('dinov2_small')
+  const [trainDialogOpen, setTrainDialogOpen] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
@@ -172,28 +174,22 @@ export function TargetsPage() {
     }
   }
 
-  async function submitTrainJob() {
-    if (!trainVersion.trim()) return
-    setBusy(true)
-    setError(null)
-    try {
-      const created = await api.createTrainingJob({
-        target_version: trainVersion.trim(),
-        note: trainNote.trim() || null,
-        recognizer: trainRecognizer,
-      })
-      setTrainVersion('')
-      setTrainNote('')
-      notifications.refresh()
-      toast.success(
-        `Đã tạo yêu cầu train #${created.id} (v${created.target_version}). Máy GPU chạy train_worker.py sẽ tự động tải ảnh về, train và gửi gói .tar.gz trả về mục Phiên bản AI.`,
-      )
-      await reload()
-    } catch (err) {
-      toast.error((err as Error).message)
-    } finally {
-      setBusy(false)
-    }
+  /** Gọi từ popup chọn thuốc. Lỗi thì ném lại để popup hiện và giữ lựa chọn. */
+  async function submitTrainJob(targetIds: number[]) {
+    const created = await api.createTrainingJob({
+      target_version: trainVersion.trim(),
+      note: trainNote.trim() || null,
+      recognizer: trainRecognizer,
+      target_ids: targetIds,
+    })
+    setTrainDialogOpen(false)
+    setTrainVersion('')
+    setTrainNote('')
+    notifications.refresh()
+    toast.success(
+      `Đã tạo yêu cầu train #${created.id} (v${created.target_version}, ${targetIds.length} loại thuốc). Máy GPU chạy train_worker.py sẽ tự động tải ảnh về, train và gửi gói .tar.gz trở lại.`,
+    )
+    reload().catch((err: Error) => setError(err.message))
   }
 
   async function cancelTrainJob(job: TrainingJob) {
@@ -227,6 +223,15 @@ export function TargetsPage() {
   return (
     <div className="stack">
       {logView && <JobLogDialog view={logView} onClose={() => setLogView(null)} />}
+      {trainDialogOpen && (
+        <TrainTargetsDialog
+          targets={targets}
+          version={trainVersion.trim()}
+          recognizerLabel={trainingRecognizerLabel(trainRecognizer)}
+          onSubmit={submitTrainJob}
+          onClose={() => setTrainDialogOpen(false)}
+        />
+      )}
       <PageHeader
         title="Mẫu chuẩn"
         description="Loại viên mà một mẻ đếm đối chiếu từng viên với nó; có thể tải ảnh mẫu để máy GPU train lại."
@@ -340,10 +345,11 @@ export function TargetsPage() {
           <div className="actions">
             <button
               className="btn"
-              onClick={() => void submitTrainJob()}
+              onClick={() => setTrainDialogOpen(true)}
               disabled={!trainVersion.trim() || busy}
+              title={trainVersion.trim() ? undefined : 'Nhập phiên bản model mới trước'}
             >
-              Gửi lệnh Train
+              Chọn thuốc &amp; train…
             </button>
             <button className="btn secondary" onClick={() => void reload()} disabled={busy}>
               Làm mới trạng thái
@@ -415,7 +421,7 @@ export function TargetsPage() {
           )}
           {jobs.length === 0 ? (
             <EmptyState icon="layers" title="Chưa có yêu cầu train nào">
-              Sau khi tải ít nhất 2 ảnh mẫu, bấm "Gửi lệnh Train" để máy GPU tự động lấy ảnh về huấn luyện.
+              Sau khi có ảnh mẫu của ít nhất 2 loại thuốc, bấm "Chọn thuốc & train…" để máy GPU lấy ảnh về huấn luyện.
             </EmptyState>
           ) : (
             <div className="table-wrap">
@@ -440,7 +446,12 @@ export function TargetsPage() {
                       <tr key={job.id}>
                         <td className="nums">#{job.id}</td>
                         <td className="cell-strong">v{job.target_version}</td>
-                        <td className="job-model">{trainingRecognizerLabel(job.recognizer)}</td>
+                        <td className="job-model">
+                          {trainingRecognizerLabel(job.recognizer)}
+                          <div className="job-targets" title={job.targets?.map((t) => `${t.code} (${t.label})`).join(', ')}>
+                            {job.targets === null ? 'Mọi loại thuốc' : job.targets.length === 0 ? 'Loại đã chọn bị xoá' : job.targets.map((t) => t.code).join(', ')}
+                          </div>
+                        </td>
                         <td>
                           <Badge status={isStaleRunning(job) ? 'serious' : look.status}>
                             {isStaleRunning(job) ? 'Mất tín hiệu GPU' : look.label}

@@ -153,6 +153,19 @@ export type Target = {
   recognition_label: string | null
   note: string | null
   created_at: string
+  image_count: number
+}
+
+/** Ảnh mẫu của một loại thuốc (tải file qua api.targetImagePath). */
+export type TargetImage = {
+  id: number
+  original_name: string
+  created_at: string
+}
+
+/** Nhãn lớp model học cho loại thuốc: giống backend (recognition_label, trống thì mã). */
+export function targetLabel(target: Pick<Target, 'code' | 'recognition_label'>): string {
+  return target.recognition_label?.trim() || target.code.trim()
 }
 
 export type BatchStatus = 'pending' | 'running' | 'paused' | 'done' | 'aborted'
@@ -485,6 +498,8 @@ export type TrainingJob = {
   status: TrainingJobStatus
   note: string | null
   recognizer: TrainingRecognizer
+  /** Loại thuốc của job; null = mọi loại có ảnh (job tạo trước khi có chọn thuốc). */
+  targets: { id: number; code: string; label: string }[] | null
   release_id: number | null
   release: TrainingJobRelease | null
   log: string | null
@@ -586,6 +601,9 @@ export const api = {
     }),
 
   listTargets: () => request<Target[]>('/targets'),
+  listTargetImages: (targetId: number) => request<TargetImage[]>(`/targets/${targetId}/images`),
+  /** Đường dẫn cho AuthImage (ảnh cần đăng nhập). */
+  targetImagePath: (targetId: number, imageId: number) => `/api/targets/${targetId}/images/${imageId}`,
   createTarget: (payload: {
     code: string
     name: string
@@ -622,6 +640,7 @@ export const api = {
     target_version: string
     note?: string | null
     recognizer: TrainingRecognizer
+    target_ids: number[]
   }) =>
     request<TrainingJob>('/training-jobs', { method: 'POST', body: JSON.stringify(payload) }),
   cancelTrainingJob: (id: number) =>
