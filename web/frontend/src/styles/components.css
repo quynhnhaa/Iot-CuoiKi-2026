@@ -2591,3 +2591,63 @@ td.target-thumb-cell {
   font-size: var(--text-xl);
   line-height: 1;
 }
+
+/* Form thêm mẫu chuẩn: 3 cột, ô ảnh rộng gấp đôi ở hàng 2; nhãn mỗi ô một dòng nên các ô thẳng hàng */
+.target-form-grid {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  align-items: start;
+}
+
+.target-form-grid .span-2 {
+  grid-column: span 2;
+}
+
+@media (max-width: 900px) {
+  .target-form-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .target-form-grid .span-2 {
+    grid-column: auto;
+  }
+}
+
+/* Ô chọn file cùng chiều cao với ô nhập, nút chọn giống nút phụ của trang */
+input[type='file'] {
+  padding: 3px;
+  cursor: pointer;
+}
+
+input[type='file']::file-selector-button {
+  margin-right: var(--space-3);
+  padding: 4px var(--space-3);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  cursor: pointer;
+}
+
+input[type='file']::file-selector-button:hover {
+  background: var(--surface-hover);
+}
+
+.required-note {
+  align-self: center;
+  white-space: nowrap;
+}
+
+/* Hàng nút cuối form: nút và lý do chưa bấm được nằm trên cùng một đường giữa */
+.form-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+  margin-top: var(--space-5);
+}
+
+.form-problem {
+  font-size: var(--text-sm);
+  color: var(--ink-secondary);
+}

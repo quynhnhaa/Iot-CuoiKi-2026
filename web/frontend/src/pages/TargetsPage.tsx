@@ -250,8 +250,11 @@ export function TargetsPage() {
       )}
 
       <RoleGate roles={['admin']}>
-        <Card title="Thêm mẫu chuẩn (kèm ảnh để train)">
-          <div className="field-grid">
+        <Card
+          title="Thêm mẫu chuẩn (kèm ảnh để train)"
+          actions={<span className="hint required-note"><span className="field-required">*</span> là thông tin bắt buộc</span>}
+        >
+          <div className="field-grid target-form-grid">
             <Field label="Mã" required>
               <input
                 required
@@ -281,15 +284,18 @@ export function TargetsPage() {
                 onChange={(e) => setForm({ ...form, recognition_label: e.target.value })}
               />
             </Field>
-            <Field label="Ghi chú">
+            <Field label="Ghi chú" hint="Không bắt buộc.">
               <input
                 value={form.note}
                 onChange={(e) => setForm({ ...form, note: e.target.value })}
               />
             </Field>
             <Field
-              label="Ảnh mẫu (tùy chọn — nếu chọn thì từ 2 ảnh trở lên)"
-              hint="Chọn nhiều ảnh JPG/PNG/WebP ở các góc/mặt khác nhau của viên thuốc, tối đa 50 ảnh."
+              label="Ảnh mẫu"
+              className="span-2"
+              hint={images.length > 0
+                ? `Đã chọn ${images.length} ảnh. Cần từ 2 đến 50 ảnh.`
+                : 'Không bắt buộc. Nếu chọn thì từ 2 đến 50 ảnh JPG/PNG/WebP, chụp nhiều góc/mặt của viên thuốc.'}
             >
               <input
                 ref={imageInputRef}
@@ -300,7 +306,7 @@ export function TargetsPage() {
               />
             </Field>
           </div>
-          <div className="actions">
+          <div className="form-footer">
             <button
               className="btn"
               onClick={() => void submitTarget()}
@@ -308,9 +314,8 @@ export function TargetsPage() {
             >
               {images.length > 0 ? `Thêm mẫu kèm ${images.length} ảnh` : 'Thêm mẫu chuẩn'}
             </button>
-            {targetFormProblem && <span className="hint">{targetFormProblem}</span>}
+            {targetFormProblem && <span className="form-problem" role="status">{targetFormProblem}</span>}
           </div>
-          <p className="hint"><span className="field-required">*</span> là thông tin bắt buộc.</p>
         </Card>
 
         <Card title="Gửi yêu cầu Train cho máy GPU">
