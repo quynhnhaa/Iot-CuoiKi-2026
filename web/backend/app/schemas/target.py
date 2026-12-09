@@ -16,3 +16,13 @@ class TargetRead(TargetCreate):
     id: int
     created_at: datetime
     image_count: int
+
+
+class TargetImageRead(BaseModel):
+    """Anh mau cua mot loai thuoc. Khong tra ten luu tru tren dia."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    original_name: str
+    created_at: datetime

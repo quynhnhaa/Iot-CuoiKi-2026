@@ -3,6 +3,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
+from fastapi.responses import FileResponse
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -11,7 +12,7 @@ from app.api.deps import require_admin, require_reader
 from app.config import get_settings
 from app.db import get_session
 from app.models import Target, TargetImage
-from app.schemas.target import TargetCreate, TargetRead
+from app.schemas.target import TargetCreate, TargetImageRead, TargetRead
 
 router = APIRouter(prefix='/targets', tags=['targets'])
 
@@ -118,3 +119,36 @@ def get_target(target_id: int, session: Session = Depends(get_session)) -> Targe
     if target is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, 'Không tìm thấy mẫu chuẩn')
     return target
+
+
+def _get_target_or_404(session: Session, target_id: int) -> Target:
+    target = session.get(Target, target_id)
+    if target is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, 'Khong tim thay mau chuan')
+    return target
+
+
+@router.get(
+    '/{target_id}/images', response_model=list[TargetImageRead], dependencies=[Depends(require_reader)],
+)
+def list_target_images(target_id: int, session: Session = Depends(get_session)) -> list[TargetImage]:
+    """Danh sach anh mau cua mot loai thuoc (popup chon thuoc khi train)."""
+    _get_target_or_404(session, target_id)
+    return list(session.scalars(
+        select(TargetImage).where(TargetImage.target_id == target_id).order_by(TargetImage.id)
+    ).all())
+
+
+@router.get('/{target_id}/images/{image_id}', dependencies=[Depends(require_reader)])
+def get_target_image(target_id: int, image_id: int, session: Session = Depends(get_session)) -> FileResponse:
+    """Tra file anh mau. Anh khong thuoc loai nay, file mat, hoac duong dan ra ngoai thu muc -> 404."""
+    image = session.get(TargetImage, image_id)
+    if image is None or image.target_id != target_id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, 'Khong tim thay anh mau')
+    root = (get_settings().target_images_dir / str(target_id)).resolve()
+    path = (root / image.stored_name).resolve()
+    if path.parent != root or not path.is_file():
+        raise HTTPException(status.HTTP_404_NOT_FOUND, 'Khong tim thay anh mau')
+    # Chi tra kieu anh da kiem luc tai len; gia tri la (sua tay) khong duoc thanh text/html.
+    media_type = image.content_type if image.content_type in IMAGE_TYPES else 'application/octet-stream'
+    return FileResponse(path, media_type=media_type, headers={'X-Content-Type-Options': 'nosniff'})

@@ -40,3 +40,67 @@ def test_target_with_only_one_image_is_rejected(client, admin):
         headers=admin,
     )
     assert response.status_code == 422
+
+
+def _make(client, admin, code, names=('a.png', 'b.png')):
+    response = client.post(
+        '/api/targets/with-images',
+        data={'code': code, 'name': code},
+        files=[('images', (n, PNG + n.encode(), 'image/png')) for n in names],
+        headers=admin,
+    )
+    assert response.status_code == 201
+    return response.json()['id']
+
+
+def test_list_and_download_target_images(client, admin, tmp_path, monkeypatch):
+    from app.config import get_settings
+
+    monkeypatch.setattr(get_settings(), 'target_images_dir', tmp_path)
+    target_id = _make(client, admin, 'XEM-ANH', ('mat-truoc.png', 'mat-sau.png'))
+    listed = client.get(f'/api/targets/{target_id}/images', headers=admin)
+    assert listed.status_code == 200
+    items = listed.json()
+    assert [i['original_name'] for i in items] == ['mat-truoc.png', 'mat-sau.png']
+    assert set(items[0]) == {'id', 'original_name', 'created_at'}     # không lộ tên/đường dẫn lưu trữ
+
+    image = client.get(f'/api/targets/{target_id}/images/{items[1]["id"]}', headers=admin)
+    assert image.status_code == 200
+    assert image.content == PNG + b'mat-sau.png'
+    assert image.headers['content-type'] == 'image/png'
+
+
+def test_target_image_access_errors(client, admin, tmp_path, monkeypatch):
+    from app.config import get_settings
+    from app.models import TargetImage
+
+    monkeypatch.setattr(get_settings(), 'target_images_dir', tmp_path)
+    first = _make(client, admin, 'ANH-1')
+    second = _make(client, admin, 'ANH-2')
+    other_image = client.get(f'/api/targets/{second}/images', headers=admin).json()[0]['id']
+
+    assert client.get(f'/api/targets/{first}/images/{other_image}', headers=admin).status_code == 404
+    assert client.get('/api/targets/99999/images', headers=admin).status_code == 404
+    assert client.get(f'/api/targets/{first}/images').status_code == 401
+
+    # File mất trên đĩa, hoặc tên lưu trữ bị sửa trỏ ra ngoài thư mục -> 404
+    own = client.get(f'/api/targets/{first}/images', headers=admin).json()
+    session = client.session_factory()
+    row = session.get(TargetImage, own[0]['id'])
+    (tmp_path / str(first) / row.stored_name).unlink()
+    session.get(TargetImage, own[1]['id']).stored_name = '../../etc/passwd'
+    session.commit()
+    session.close()
+    for item in own:
+        response = client.get(f'/api/targets/{first}/images/{item["id"]}', headers=admin)
+        assert response.status_code == 404
+        assert 'passwd' not in response.text and str(tmp_path) not in response.text
+
+
+def test_viewer_can_see_target_images(client, admin, tmp_path, monkeypatch):
+    from app.config import get_settings
+
+    monkeypatch.setattr(get_settings(), 'target_images_dir', tmp_path)
+    target_id = _make(client, admin, 'ANH-XEM')
+    viewer = auth_headers(client, 'nguoi-xem-anh', Role.VIEWER)
+    assert client.get(f'/api/targets/{target_id}/images', headers=viewer).status_code == 200
