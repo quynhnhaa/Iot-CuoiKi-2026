@@ -243,10 +243,19 @@ export function ModelReleasesPage() {
   }
 
   async function publish(release: ModelRelease) {
+    const dropped = release.quality_gate.dropped_targets ?? []
+    if (
+      dropped.length > 0 &&
+      !window.confirm(
+        `Bản v${release.version} không có ${dropped.length} loại thuốc mà Raspberry Pi đang nhận diện: ${dropped.join(', ')}.\n\n` +
+          'Sau khi xuất bản, máy đếm sẽ KHÔNG còn nhận diện được các loại này. Vẫn xuất bản?',
+      )
+    )
+      return
     setBusy(true)
     setError(null)
     try {
-      const published = await api.publishModelRelease(release.id)
+      const published = await api.publishModelRelease(release.id, dropped.length > 0)
       notifications.refresh()
       showPiUpdate(`Đã xuất bản v${release.version}.`, published.pi_update)
       await reload()

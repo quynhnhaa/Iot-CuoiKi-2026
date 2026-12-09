@@ -414,6 +414,8 @@ export type QualityGateResult = {
   delta: QualityGateDelta | null
   reasons: string[]
   warnings: string[]
+  /** Lớp thuốc bản đang chạy có mà bản này không có; khác rỗng thì xuất bản phải xác nhận. */
+  dropped_targets: string[]
 }
 
 export type ModelRelease = {
@@ -742,8 +744,11 @@ export const api = {
     if (changelog?.trim()) form.append('changelog', changelog.trim())
     return requestForm<ModelRelease>('/model-releases', form)
   },
-  publishModelRelease: (id: number) =>
-    request<ModelRelease>(`/model-releases/${id}/publish`, { method: 'POST' }),
+  publishModelRelease: (id: number, confirmDroppedTargets = false) =>
+    request<ModelRelease>(
+      `/model-releases/${id}/publish${confirmDroppedTargets ? '?confirm_dropped_targets=true' : ''}`,
+      { method: 'POST' },
+    ),
   listDeviceOtaStatuses: () => request<DeviceOtaStatus[]>('/model-releases/devices'),
   requestPiModelUpdate: () => request<PiUpdateResult>('/machine/update-model', { method: 'POST' }),
   deleteModelRelease: (id: number) => request<void>(`/model-releases/${id}`, { method: 'DELETE' }),
