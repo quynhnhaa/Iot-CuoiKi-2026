@@ -612,12 +612,6 @@ export const api = {
   targetImagePath: (targetId: number, imageId: number) => `/api/targets/${targetId}/images/${imageId}`,
   /** Ảnh thu nhỏ (~320 px) cho ô đại diện; xem ảnh lớn thì dùng targetImagePath. */
   targetThumbPath: (targetId: number, imageId: number) => `/api/targets/${targetId}/images/${imageId}/thumb`,
-  createTarget: (payload: {
-    code: string
-    name: string
-    recognition_label?: string | null
-    note?: string | null
-  }) => request<Target>('/targets', { method: 'POST', body: JSON.stringify(payload) }),
   createTargetWithImages: (payload: {
     code: string
     name: string

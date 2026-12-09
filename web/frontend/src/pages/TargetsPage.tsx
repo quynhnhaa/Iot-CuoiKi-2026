@@ -147,9 +147,10 @@ export function TargetsPage() {
   const targetFormProblem =
     !form.code.trim() ? 'Chưa nhập Mã.'
       : !form.name.trim() ? 'Chưa nhập Tên.'
-        : images.length === 1 ? 'Ảnh mẫu cần từ 2 ảnh trở lên (đang chọn 1). Bỏ chọn ảnh nếu chưa muốn thêm.'
-          : images.length > 50 ? `Tối đa 50 ảnh mỗi lần (đang chọn ${images.length}).`
-            : null
+        : images.length === 0 ? 'Chưa chọn ảnh mẫu.'
+          : images.length < 2 ? `Cần ít nhất 2 ảnh mẫu (đang chọn ${images.length}).`
+            : images.length > 50 ? `Tối đa 50 ảnh mỗi lần (đang chọn ${images.length}).`
+              : null
 
   async function submitTarget() {
     if (targetFormProblem) return
@@ -162,13 +163,9 @@ export function TargetsPage() {
     setBusy(true)
     setError(null)
     try {
-      if (images.length > 0) {
-        await api.createTargetWithImages({ ...fields, images })
-        toast.success(`Đã thêm mẫu "${fields.code}" kèm ${images.length} ảnh mẫu để phục vụ train.`)
-      } else {
-        await api.createTarget(fields)
-        toast.success(`Đã thêm mẫu "${fields.code}".`)
-      }
+      // Web chưa có chỗ bổ sung ảnh sau, nên ảnh mẫu bắt buộc ngay lúc tạo mẫu.
+      await api.createTargetWithImages({ ...fields, images })
+      toast.success(`Đã thêm mẫu "${fields.code}" kèm ${images.length} ảnh mẫu để phục vụ train.`)
       setForm(EMPTY_FORM)
       setImages([])
       if (imageInputRef.current) imageInputRef.current.value = ''
@@ -251,7 +248,7 @@ export function TargetsPage() {
 
       <RoleGate roles={['admin']}>
         <Card
-          title="Thêm mẫu chuẩn (kèm ảnh để train)"
+          title="Thêm mẫu chuẩn"
           actions={<span className="hint required-note"><span className="field-required">*</span> là thông tin bắt buộc</span>}
         >
           <div className="field-grid target-form-grid">
@@ -292,14 +289,16 @@ export function TargetsPage() {
             </Field>
             <Field
               label="Ảnh mẫu"
+              required
               className="span-2"
               hint={images.length > 0
                 ? `Đã chọn ${images.length} ảnh. Cần từ 2 đến 50 ảnh.`
-                : 'Không bắt buộc. Nếu chọn thì từ 2 đến 50 ảnh JPG/PNG/WebP, chụp nhiều góc/mặt của viên thuốc.'}
+                : 'Từ 2 đến 50 ảnh JPG/PNG/WebP, chụp nhiều góc/mặt của viên thuốc. Chưa bổ sung ảnh sau được, nên chọn đủ ngay.'}
             >
               <input
                 ref={imageInputRef}
                 type="file"
+                required
                 accept="image/jpeg,image/png,image/webp"
                 multiple
                 onChange={(e) => setImages(Array.from(e.target.files ?? []))}
@@ -312,7 +311,7 @@ export function TargetsPage() {
               onClick={() => void submitTarget()}
               disabled={targetFormProblem !== null || busy}
             >
-              {images.length > 0 ? `Thêm mẫu kèm ${images.length} ảnh` : 'Thêm mẫu chuẩn'}
+              {images.length >= 2 ? `Thêm mẫu kèm ${images.length} ảnh` : 'Thêm mẫu chuẩn'}
             </button>
             {targetFormProblem && <span className="form-problem" role="status">{targetFormProblem}</span>}
           </div>
