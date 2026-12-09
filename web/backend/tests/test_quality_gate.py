@@ -1152,3 +1152,71 @@ def test_default_thresholds_accept_real_vaipe11_validation_results():
         assert acc >= s.quality_gate_recommended_accuracy, name
         assert macro >= s.quality_gate_recommended_macro_f1, name
         assert worst >= s.quality_gate_recommended_per_class_f1, name
+
+
+def _publish_old_then_upload_dropped(client, admin_hdrs, prefix: str):
+    """Xuat ban ban co 2 lop '64','91' roi tai len ban moi chi con lop '64'."""
+    old_tar, _ = _make_release_tar(f'{prefix}.0', supported_targets=['64', '91'], evaluation=_valid_eval())
+    old = _upload(client, admin_hdrs, f'{prefix}.0', old_tar).json()
+    assert client.post(f'/api/model-releases/{old["id"]}/publish', headers=admin_hdrs).status_code == 200
+    new_tar, _ = _make_release_tar(
+        f'{prefix}.1', supported_targets=['64'], evaluation=_valid_eval(per_class_f1={'64': 0.98})
+    )
+    return _upload(client, admin_hdrs, f'{prefix}.1', new_tar).json()
+
+
+def test_dropped_targets_allowed_by_default_but_publish_needs_confirmation(client, tmp_path, monkeypatch):
+    from app.config import get_settings
+
+    settings = get_settings()
+    monkeypatch.setattr(settings, 'model_releases_dir', tmp_path / 'releases')
+    assert settings.quality_gate_allow_dropped_targets is True
+    admin_hdrs = auth_headers(client, 'qg-admin-drop', 'admin')
+
+    new = _publish_old_then_upload_dropped(client, admin_hdrs, '3.0')
+    gate = new['quality_gate']
+    assert gate['publishable'] is True, gate['reasons']
+    assert gate['dropped_targets'] == ['91']
+    assert any('91' in w and 'không còn nhận diện' in w for w in gate['warnings'])
+
+    # Chua xac nhan -> 409, ban cu van dang xuat ban.
+    no_confirm = client.post(f'/api/model-releases/{new["id"]}/publish', headers=admin_hdrs)
+    assert no_confirm.status_code == 409 and '91' in no_confirm.json()['detail']
+    statuses = {r['version']: r['status'] for r in client.get('/api/model-releases', headers=admin_hdrs).json()}
+    assert statuses['3.0.0'] == 'published' and statuses['3.0.1'] == 'draft'
+
+    ok = client.post(
+        f'/api/model-releases/{new["id"]}/publish?confirm_dropped_targets=true', headers=admin_hdrs
+    )
+    assert ok.status_code == 200, ok.text
+    assert ok.json()['status'] == 'published'
+
+
+def test_dropped_targets_blocked_when_env_disabled(client, tmp_path, monkeypatch):
+    from app.config import get_settings
+
+    settings = get_settings()
+    monkeypatch.setattr(settings, 'model_releases_dir', tmp_path / 'releases')
+    monkeypatch.setattr(settings, 'quality_gate_allow_dropped_targets', False)
+    admin_hdrs = auth_headers(client, 'qg-admin-drop2', 'admin')
+
+    new = _publish_old_then_upload_dropped(client, admin_hdrs, '3.1')
+    gate = new['quality_gate']
+    assert gate['publishable'] is False
+    assert any('thiếu lớp thuốc cũ' in r and '91' in r for r in gate['reasons'])
+    blocked = client.post(
+        f'/api/model-releases/{new["id"]}/publish?confirm_dropped_targets=true', headers=admin_hdrs
+    )
+    assert blocked.status_code == 409
+
+
+def test_no_dropped_targets_publishes_without_confirmation(client, tmp_path, monkeypatch):
+    from app.config import get_settings
+
+    settings = get_settings()
+    monkeypatch.setattr(settings, 'model_releases_dir', tmp_path / 'releases')
+    admin_hdrs = auth_headers(client, 'qg-admin-drop3', 'admin')
+    old_tar, _ = _make_release_tar('3.2.0', supported_targets=['64', '91'], evaluation=_valid_eval())
+    old = _upload(client, admin_hdrs, '3.2.0', old_tar).json()
+    assert old['quality_gate']['dropped_targets'] == []
+    assert client.post(f'/api/model-releases/{old["id"]}/publish', headers=admin_hdrs).status_code == 200

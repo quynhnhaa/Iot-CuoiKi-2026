@@ -43,6 +43,8 @@ class QualityGateResult(BaseModel):
     delta: QualityGateDelta | None = None
     reasons: list[str] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
+    # Lop thuoc ban dang chay co ma ban nay khong co; khac rong thi xuat ban can xac nhan.
+    dropped_targets: list[str] = Field(default_factory=list)
 
 
 class ModelReleaseRead(BaseModel):

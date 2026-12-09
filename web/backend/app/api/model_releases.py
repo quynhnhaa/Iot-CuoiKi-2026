@@ -478,6 +478,7 @@ def _verify_stored_archive_integrity(release: ModelRelease) -> None:
 @router.post('/{release_id}/publish', response_model=ModelReleaseRead)
 def publish_release(
     release_id: int,
+    confirm_dropped_targets: bool = False,
     admin: User = Depends(require_admin),
     session: Session = Depends(get_session),
 ) -> ModelReleaseRead:
@@ -508,6 +509,12 @@ def publish_release(
     if not gate.publishable:
         detail = '; '.join(gate.reasons) or 'Phiên bản model chưa đạt cổng chất lượng để xuất bản'
         raise HTTPException(status.HTTP_409_CONFLICT, detail)
+    if gate.dropped_targets and not confirm_dropped_targets:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            f'Bản v{release.version} không có lớp thuốc {", ".join(gate.dropped_targets)} của bản đang chạy; '
+            'cần xác nhận trước khi xuất bản.',
+        )
 
     session.execute(
         update(ModelRelease)

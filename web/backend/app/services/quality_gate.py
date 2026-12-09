@@ -440,6 +440,7 @@ def evaluate_quality_gate(
                 f'Chưa có kết quả đánh giá cho các lớp thuốc đã khai báo: {", ".join(missing_targets[:6])}.'
             )
 
+    dropped_targets: list[str] = []
     if (
         not is_rollback
         and release_status is not ReleaseStatus.PUBLISHED
@@ -453,7 +454,12 @@ def evaluate_quality_gate(
         ]
         if prev_targets and supported_targets:
             dropped_targets = [t for t in prev_targets if t not in set(supported_targets)]
-            if dropped_targets:
+            if dropped_targets and settings.quality_gate_allow_dropped_targets:
+                warnings.append(
+                    f'Bản mới không có lớp thuốc của bản đang chạy: {", ".join(dropped_targets[:6])}. '
+                    'Xuất bản thì Raspberry Pi sẽ không còn nhận diện được các loại này (cần xác nhận khi xuất bản).'
+                )
+            elif dropped_targets:
                 reasons.append(
                     f'Bản mới bị thiếu lớp thuốc cũ so với bản đang chạy: {", ".join(dropped_targets[:6])}.'
                 )
@@ -647,4 +653,5 @@ def evaluate_quality_gate(
         delta=delta,
         reasons=reasons,
         warnings=warnings,
+        dropped_targets=dropped_targets if passed else [],
     )
