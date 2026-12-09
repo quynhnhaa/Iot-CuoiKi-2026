@@ -84,9 +84,10 @@ const PATHS: Record<IconName, JSX.Element> = {
   ),
   images: (
     <>
-      <rect x="3.5" y="5" width="17" height="14" rx="2" />
-      <circle cx="9" cy="10" r="1.6" />
-      <path d="M20.5 15.5l-5-5-8 8.5" />
+      <path d="M12 19H5.5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h11a2 2 0 0 1 2 2v4.5" />
+      <circle cx="8.5" cy="8.5" r="1.5" />
+      <path d="M3.5 15l4-4 4 4" />
+      <path d="M19.2 13.3l1.5 1.5-5.6 5.6-2.1.6.6-2.1 5.6-5.6z" />
     </>
   ),
   layers: (

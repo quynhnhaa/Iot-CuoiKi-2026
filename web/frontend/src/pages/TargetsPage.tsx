@@ -429,12 +429,13 @@ export function TargetsPage() {
                       <td className="row-actions-cell">
                         <button
                           type="button"
-                          className="icon-action"
+                          className="btn secondary sm"
                           onClick={() => setManageTarget(target)}
-                          aria-label={`Quản lý ảnh mẫu ${target.code}`}
-                          title="Quản lý ảnh mẫu (thêm / xoá)"
+                          aria-label={`Sửa ảnh mẫu ${target.code}`}
+                          title="Thêm hoặc xoá ảnh mẫu"
                         >
-                          <Icon name="images" size={18} />
+                          <Icon name="images" size={16} />
+                          Sửa ảnh
                         </button>
                       </td>
                     )}
