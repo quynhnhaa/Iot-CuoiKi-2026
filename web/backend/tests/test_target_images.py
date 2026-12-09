@@ -149,3 +149,67 @@ def test_target_fields_are_trimmed(client, admin, tmp_path, monkeypatch):
         headers=admin,
     ).json()
     assert (with_images['code'], with_images['name'], with_images['recognition_label']) == ('MA-2', 'Tên 2', 'lab2')
+
+
+def _jpeg(width=1200, height=900):
+    import io
+
+    from PIL import Image
+
+    buf = io.BytesIO()
+    Image.new('RGB', (width, height), (120, 80, 40)).save(buf, 'JPEG', quality=95)
+    return buf.getvalue()
+
+
+def test_list_targets_includes_cover_image(client, admin, tmp_path, monkeypatch):
+    from app.config import get_settings
+
+    monkeypatch.setattr(get_settings(), 'target_images_dir', tmp_path)
+    target_id = _make(client, admin, 'BIA')
+    client.post('/api/targets', json={'code': 'KHONG-ANH', 'name': 'x'}, headers=admin)
+    rows = {t['code']: t for t in client.get('/api/targets', headers=admin).json()}
+    first = client.get(f'/api/targets/{target_id}/images', headers=admin).json()[0]['id']
+    assert rows['BIA']['cover_image_id'] == first
+    assert rows['KHONG-ANH']['cover_image_id'] is None
+
+
+def test_thumbnail_is_small_jpeg_and_cached(client, admin, tmp_path, monkeypatch):
+    import io
+
+    from PIL import Image
+
+    from app.config import get_settings
+
+    monkeypatch.setattr(get_settings(), 'target_images_dir', tmp_path)
+    big = _jpeg()
+    created = client.post(
+        '/api/targets/with-images',
+        data={'code': 'THU-NHO', 'name': 'Thu nho'},
+        files=[('images', (n, big, 'image/jpeg')) for n in ('a.jpg', 'b.jpg')],
+        headers=admin,
+    ).json()
+    image_id = client.get(f'/api/targets/{created["id"]}/images', headers=admin).json()[0]['id']
+    url = f'/api/targets/{created["id"]}/images/{image_id}/thumb'
+
+    first = client.get(url, headers=admin)
+    assert first.status_code == 200 and first.headers['content-type'] == 'image/jpeg'
+    with Image.open(io.BytesIO(first.content)) as thumb:
+        assert max(thumb.size) == 320 and thumb.size == (320, 240)   # giữ tỉ lệ
+    assert len(first.content) < len(big) / 5
+    cached = list((tmp_path / str(created['id']) / '.thumbs').iterdir())
+    assert len(cached) == 1
+    assert client.get(url, headers=admin).content == first.content
+
+    # Không chen ảnh thu nhỏ vào dataset train
+    assert len(client.get(f'/api/targets/{created["id"]}/images', headers=admin).json()) == 2
+
+
+def test_thumbnail_of_undecodable_image_falls_back_to_original(client, admin, tmp_path, monkeypatch):
+    from app.config import get_settings
+
+    monkeypatch.setattr(get_settings(), 'target_images_dir', tmp_path)
+    target_id = _make(client, admin, 'ANH-HONG')          # PNG giả, Pillow không đọc được
+    image = client.get(f'/api/targets/{target_id}/images', headers=admin).json()[0]
+    response = client.get(f'/api/targets/{target_id}/images/{image["id"]}/thumb', headers=admin)
+    assert response.status_code == 200 and response.content.startswith(PNG)
+    assert client.get(f'/api/targets/{target_id}/images/99999/thumb', headers=admin).status_code == 404

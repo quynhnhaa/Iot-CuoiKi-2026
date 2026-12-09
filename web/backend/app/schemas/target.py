@@ -50,6 +50,7 @@ class TargetRead(TargetBase):
     id: int
     created_at: datetime
     image_count: int
+    cover_image_id: int | None = None
 
 
 class TargetImageRead(BaseModel):

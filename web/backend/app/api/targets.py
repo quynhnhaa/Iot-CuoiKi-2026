@@ -1,9 +1,11 @@
+import os
 import shutil
 from pathlib import Path
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
 from fastapi.responses import FileResponse
+from PIL import Image, ImageOps
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -144,9 +146,12 @@ def list_target_images(target_id: int, session: Session = Depends(get_session)) 
     ).all())
 
 
-@router.get('/{target_id}/images/{image_id}', dependencies=[Depends(require_reader)])
-def get_target_image(target_id: int, image_id: int, session: Session = Depends(get_session)) -> FileResponse:
-    """Tra file anh mau. Anh khong thuoc loai nay, file mat, hoac duong dan ra ngoai thu muc -> 404."""
+THUMB_SIZE = 320
+THUMB_DIR = '.thumbs'
+
+
+def _image_file(session: Session, target_id: int, image_id: int) -> tuple[TargetImage, Path]:
+    """Anh mau va duong dan file. Anh khong thuoc loai nay, file mat, hoac duong dan ra ngoai thu muc -> 404."""
     image = session.get(TargetImage, image_id)
     if image is None or image.target_id != target_id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, 'Không tìm thấy ảnh mẫu')
@@ -154,6 +159,45 @@ def get_target_image(target_id: int, image_id: int, session: Session = Depends(g
     path = (root / image.stored_name).resolve()
     if path.parent != root or not path.is_file():
         raise HTTPException(status.HTTP_404_NOT_FOUND, 'Không tìm thấy ảnh mẫu')
+    return image, path
+
+
+def _original_response(image: TargetImage, path: Path) -> FileResponse:
     # Chi tra kieu anh da kiem luc tai len; gia tri la (sua tay) khong duoc thanh text/html.
     media_type = image.content_type if image.content_type in IMAGE_TYPES else 'application/octet-stream'
     return FileResponse(path, media_type=media_type, headers={'X-Content-Type-Options': 'nosniff'})
+
+
+@router.get('/{target_id}/images/{image_id}', dependencies=[Depends(require_reader)])
+def get_target_image(target_id: int, image_id: int, session: Session = Depends(get_session)) -> FileResponse:
+    """Tra file anh mau goc (xem anh lon)."""
+    return _original_response(*_image_file(session, target_id, image_id))
+
+
+@router.get('/{target_id}/images/{image_id}/thumb', dependencies=[Depends(require_reader)])
+def get_target_image_thumb(target_id: int, image_id: int, session: Session = Depends(get_session)) -> FileResponse:
+    """Anh thu nho (canh dai THUMB_SIZE px, JPEG) cho popup chon thuoc.
+
+    Tao lan dau roi luu o <thu muc loai>/.thumbs/ (ngoai danh sach anh trong CSDL nen khong
+    lot vao dataset train). Anh khong doc duoc bang Pillow -> tra anh goc.
+    """
+    image, path = _image_file(session, target_id, image_id)
+    thumb = path.parent / THUMB_DIR / f'{path.stem}-{THUMB_SIZE}.jpg'
+    if not thumb.is_file():
+        # Ghi file tam roi doi ten: hai request cung luc khong doc phai file dang ghi do.
+        tmp = thumb.with_name(f'{thumb.stem}.{uuid4().hex}.tmp')
+        try:
+            with Image.open(path) as raw:
+                small = ImageOps.exif_transpose(raw).convert('RGB')
+                small.thumbnail((THUMB_SIZE, THUMB_SIZE))
+                thumb.parent.mkdir(exist_ok=True)
+                small.save(tmp, 'JPEG', quality=80, optimize=True)
+                os.replace(tmp, thumb)
+        except (OSError, Image.DecompressionBombError):
+            tmp.unlink(missing_ok=True)
+            return _original_response(image, path)
+    return FileResponse(
+        thumb,
+        media_type='image/jpeg',
+        headers={'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'private, max-age=86400'},
+    )

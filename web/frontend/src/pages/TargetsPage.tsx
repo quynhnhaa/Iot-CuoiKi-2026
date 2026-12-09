@@ -6,6 +6,7 @@ import { TrainTargetsDialog } from '../components/TrainTargetsDialog'
 import { Alert, Badge, Card, EmptyState, Field, PageHeader, type Status } from '../components/ui'
 import {
   api,
+  targetLabel,
   TRAINING_RECOGNIZERS,
   trainingRecognizerLabel,
   type Target,
@@ -399,7 +400,10 @@ export function TargetsPage() {
                   <tr key={target.id}>
                     <td className="cell-strong">{target.code}</td>
                     <td>{target.name}</td>
-                    <td className="nums">{target.recognition_label ?? '—'}</td>
+                    <td className="nums">
+                      {targetLabel(target)}
+                      {!target.recognition_label?.trim() && <span className="muted"> (theo Mã)</span>}
+                    </td>
                     <td className="cell-reason">{target.note ?? '—'}</td>
                   </tr>
                 ))}

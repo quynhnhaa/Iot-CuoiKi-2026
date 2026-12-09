@@ -154,6 +154,8 @@ export type Target = {
   note: string | null
   created_at: string
   image_count: number
+  /** Ảnh đại diện (ảnh đầu tiên); null = chưa có ảnh. */
+  cover_image_id: number | null
 }
 
 /** Ảnh mẫu của một loại thuốc (tải file qua api.targetImagePath). */
@@ -608,6 +610,8 @@ export const api = {
   listTargetImages: (targetId: number) => request<TargetImage[]>(`/targets/${targetId}/images`),
   /** Đường dẫn cho AuthImage (ảnh cần đăng nhập). */
   targetImagePath: (targetId: number, imageId: number) => `/api/targets/${targetId}/images/${imageId}`,
+  /** Ảnh thu nhỏ (~320 px) cho ô đại diện; xem ảnh lớn thì dùng targetImagePath. */
+  targetThumbPath: (targetId: number, imageId: number) => `/api/targets/${targetId}/images/${imageId}/thumb`,
   createTarget: (payload: {
     code: string
     name: string

@@ -26,3 +26,8 @@ class Target(Base):
     @property
     def image_count(self) -> int:
         return len(self.images)
+
+    @property
+    def cover_image_id(self) -> int | None:
+        """Anh dau tien (id nho nhat), lam anh dai dien cua loai thuoc."""
+        return self.images[0].id if self.images else None

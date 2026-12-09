@@ -6,6 +6,8 @@ pydantic-settings>=2.6,<3
 python-multipart>=0.0.12,<0.1
 # Goi ThingsBoard; cung duoc TestClient dung lai.
 httpx>=0.27,<0.29
+# Tao anh thu nho cho anh mau (popup chon thuoc khi train)
+Pillow>=10,<12
 
 # Xac thuc hai lop
 pyjwt>=2.9,<3
