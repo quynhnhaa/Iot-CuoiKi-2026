@@ -49,8 +49,16 @@ from app.schemas.training_job import (
     TrainingJobRead,
     TrainingJobReleaseSummary,
     TrainingJobStatusRead,
+    TrainingJobTarget,
 )
 from app.services.quality_gate import ACADEMIC_SCOPE_WARNING
+from app.services.training_targets import (
+    encode_target_ids,
+    image_counts,
+    job_target_ids,
+    job_targets,
+    target_label,
+)
 
 from app.services.notifications import notify
 
@@ -103,6 +111,7 @@ def _to_job_read(
     *,
     truncate_log: bool = False,
     release: TrainingJobReleaseSummary | None = None,
+    targets: list[TrainingJobTarget] | None = None,
 ) -> TrainingJobRead:
     created = _as_utc(job.created_at)
     assert created is not None
@@ -117,6 +126,7 @@ def _to_job_read(
         status=TrainingJobStatus(job.status),
         note=job.note,
         recognizer=_job_recognizer(job),
+        targets=targets,
         release_id=job.release_id,
         release=release,
         log=log_val,
@@ -126,6 +136,27 @@ def _to_job_read(
         last_seen_at=_as_utc(job.last_seen_at),
         finished_at=_as_utc(job.finished_at),
     )
+
+
+def _job_target_reads(session: Session, jobs: list[TrainingJob]) -> dict[int, list[TrainingJobTarget] | None]:
+    """Loai thuoc da chon cua tung job (None = moi loai). Mot truy van cho ca trang lich su."""
+    selections = {job.id: job_target_ids(job) for job in jobs}
+    wanted = {tid for ids in selections.values() if ids for tid in ids}
+    found = (
+        {t.id: t for t in session.scalars(select(Target).where(Target.id.in_(wanted))).all()}
+        if wanted
+        else {}
+    )
+    return {
+        job_id: None
+        if ids is None
+        else [TrainingJobTarget(id=tid, code=found[tid].code, label=target_label(found[tid])) for tid in ids if tid in found]
+        for job_id, ids in selections.items()
+    }
+
+
+def _read_job(session: Session, job: TrainingJob, **kwargs) -> TrainingJobRead:
+    return _to_job_read(job, targets=_job_target_reads(session, [job])[job.id], **kwargs)
 
 
 def _require_owned_running_job(session: Session, job_id: int, trainer: User) -> TrainingJob:
@@ -144,16 +175,10 @@ def _require_owned_running_job(session: Session, job_id: int, trainer: User) -> 
 
 
 def _required_job_target_labels(session: Session, job: TrainingJob) -> list[str]:
-    """Tra ve danh sach nhan (recognition_label hoac code) cua cac mau thuoc co anh trong job."""
-    image_target_ids = select(TargetImage.target_id)
-    if job.started_at is not None:
-        image_target_ids = image_target_ids.where(TargetImage.created_at <= job.started_at)
-    targets = session.scalars(
-        select(Target).where(Target.id.in_(image_target_ids)).order_by(Target.id)
-    ).all()
+    """Nhan lop (recognition_label hoac code) cua cac loai thuoc job dua vao dataset."""
     labels: list[str] = []
-    for target in targets:
-        label = (target.recognition_label or '').strip() or (target.code or '').strip()
+    for target, _count in job_targets(session, job):
+        label = target_label(target)
         if label and label not in labels:
             labels.append(label)
     return labels
@@ -171,7 +196,16 @@ def list_training_jobs(
         stmt = stmt.where(TrainingJob.id < before_id)
     rows = session.scalars(stmt.order_by(TrainingJob.id.desc()).limit(limit)).all()
     summaries = _release_summaries(session, list(rows))
-    return [_to_job_read(row, truncate_log=True, release=summaries.get(row.release_id or 0)) for row in rows]
+    selections = _job_target_reads(session, list(rows))
+    return [
+        _to_job_read(
+            row,
+            truncate_log=True,
+            release=summaries.get(row.release_id or 0),
+            targets=selections[row.id],
+        )
+        for row in rows
+    ]
 
 
 @router.get('/{job_id}', response_model=TrainingJobRead, dependencies=[Depends(require_admin)])
@@ -184,7 +218,39 @@ def get_training_job(
     if job is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, 'Không tìm thấy yêu cầu train')
     summaries = _release_summaries(session, [job])
-    return _to_job_read(job, truncate_log=False, release=summaries.get(job.release_id or 0))
+    return _read_job(session, job, truncate_log=False, release=summaries.get(job.release_id or 0))
+
+
+def _validate_selected_targets(session: Session, selected: list[int]) -> int:
+    """Kiem tra danh sach loai thuoc nguoi dung chon; tra ve tong so anh mau cua chung.
+
+    Code train dem lop theo nhan (recognition_label, trong thi ma), nen hai loai trung nhan
+    chi la mot lop: dieu kien "it nhat 2" tinh tren nhan khac nhau.
+    """
+    if not selected:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, 'Chưa chọn loại thuốc nào để train')
+    targets = {t.id: t for t in session.scalars(select(Target).where(Target.id.in_(selected))).all()}
+    missing = [str(tid) for tid in selected if tid not in targets]
+    if missing:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            f'Không tìm thấy loại thuốc có id: {", ".join(missing)}. Hãy tải lại trang.',
+        )
+    counts = image_counts(session)
+    no_images = [targets[tid].code for tid in selected if counts.get(tid, 0) == 0]
+    if no_images:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            f'Loại thuốc chưa có ảnh mẫu, không train được: {", ".join(no_images)}',
+        )
+    labels = {target_label(targets[tid]) for tid in selected}
+    if len(labels) < 2:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            'Cần chọn ít nhất 2 loại thuốc có nhãn AI khác nhau để train nhận diện '
+            f'(đang có {len(labels)} nhãn: {", ".join(sorted(labels))})',
+        )
+    return sum(counts[tid] for tid in selected)
 
 
 @router.post('', response_model=TrainingJobRead, status_code=status.HTTP_201_CREATED)
@@ -205,8 +271,15 @@ def create_training_job(
     if reuse_reason is not None:
         raise HTTPException(status.HTTP_409_CONFLICT, reuse_reason)
 
+    target_ids_json = None
+    if payload.target_ids is None:
+        image_count = session.scalar(select(func.count(TargetImage.id))) or 0
+    else:
+        selected = sorted(set(payload.target_ids))
+        image_count = _validate_selected_targets(session, selected)
+        target_ids_json = encode_target_ids(selected)
+
     minimum = get_settings().min_target_images
-    image_count = session.scalar(select(func.count(TargetImage.id))) or 0
     if image_count < minimum:
         raise HTTPException(
             status.HTTP_409_CONFLICT,
@@ -218,6 +291,7 @@ def create_training_job(
         status=TrainingJobStatus.PENDING,
         note=(payload.note or '').strip() or None,
         recognizer=payload.recognizer.value,
+        target_ids_json=target_ids_json,
         requested_by=admin.id,
     )
     session.add(job)
@@ -239,7 +313,7 @@ def create_training_job(
             f'Đang có yêu cầu train chưa hoàn tất cho phiên bản "{version}"',
         ) from None
     session.refresh(job)
-    return _to_job_read(job)
+    return _read_job(session, job)
 
 
 @router.post('/{job_id}/cancel', response_model=TrainingJobRead)
@@ -284,7 +358,7 @@ def cancel_training_job(
         actor_id=admin.id,
     )
     session.commit()
-    return _to_job_read(job)
+    return _read_job(session, job)
 
 
 @router.post('/claim', response_model=TrainingJobClaimRead)
@@ -340,21 +414,15 @@ def claim_next_training_job(
     if claimed_job is None:
         return Response(status_code=status.HTTP_204_NO_CONTENT)
 
-    targets = session.scalars(select(Target).order_by(Target.id)).all()
-    counts_stmt = select(TargetImage.target_id, func.count(TargetImage.id))
-    if claimed_job.started_at is not None:
-        counts_stmt = counts_stmt.where(TargetImage.created_at <= claimed_job.started_at)
-    counts = dict(session.execute(counts_stmt.group_by(TargetImage.target_id)).all())
     dataset_targets = [
         TrainingDatasetTarget(
             id=target.id,
             code=target.code,
             name=target.name,
             recognition_label=target.recognition_label,
-            image_count=int(counts.get(target.id, 0)),
+            image_count=count,
         )
-        for target in targets
-        if counts.get(target.id, 0) > 0
+        for target, count in job_targets(session, claimed_job)
     ]
 
     return TrainingJobClaimRead(
@@ -403,8 +471,12 @@ def download_training_dataset(
     session.commit()
 
     settings = get_settings()
-    targets = {target.id: target for target in session.scalars(select(Target)).all()}
-    images_stmt = select(TargetImage).order_by(TargetImage.target_id, TargetImage.id)
+    targets = {target.id: target for target, _count in job_targets(session, job)}
+    images_stmt = (
+        select(TargetImage)
+        .where(TargetImage.target_id.in_(list(targets)))
+        .order_by(TargetImage.target_id, TargetImage.id)
+    )
     if job.started_at is not None:
         images_stmt = images_stmt.where(TargetImage.created_at <= job.started_at)
     images = session.scalars(images_stmt).all()
@@ -565,7 +637,7 @@ async def complete_training_job(
     session.expire_all()
     updated_job = session.get(TrainingJob, job_id)
     assert updated_job is not None
-    return _to_job_read(updated_job)
+    return _read_job(session, updated_job)
 
 
 @router.post('/{job_id}/fail', response_model=TrainingJobRead)
@@ -606,4 +678,4 @@ def fail_training_job(
     session.expire_all()
     updated_job = session.get(TrainingJob, job_id)
     assert updated_job is not None
-    return _to_job_read(updated_job)
+    return _read_job(session, updated_job)

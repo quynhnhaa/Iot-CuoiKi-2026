@@ -12,6 +12,7 @@ ADDED_COLUMNS = [
     ('tray_results', 'correct', 'INTEGER NOT NULL DEFAULT 0'),
     ('tray_results', 'wrong', 'INTEGER NOT NULL DEFAULT 0'),
     ('tray_results', 'broken', 'INTEGER NOT NULL DEFAULT 0'),
+    ('training_jobs', 'target_ids_json', 'TEXT'),
 ]
 VERDICT_COLUMNS = {'tray_results.correct', 'tray_results.wrong', 'tray_results.broken'}
 

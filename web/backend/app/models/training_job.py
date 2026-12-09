@@ -52,6 +52,9 @@ class TrainingJob(Base):
     worker_user_id: Mapped[int | None] = mapped_column(ForeignKey('users.id'), default=None)
     release_id: Mapped[int | None] = mapped_column(ForeignKey('model_releases.id'), default=None)
     log: Mapped[str | None] = mapped_column(Text, default=None)
+    # JSON danh sach id loai thuoc duoc chon de train. NULL = moi loai co anh (job cu,
+    # hoac client khong gui target_ids). Doc qua app.services.training_targets.
+    target_ids_json: Mapped[str | None] = mapped_column(Text, default=None)
     created_at: Mapped[datetime] = mapped_column(default=utcnow)
     started_at: Mapped[datetime | None] = mapped_column(default=None)
     last_seen_at: Mapped[datetime | None] = mapped_column(default=None)

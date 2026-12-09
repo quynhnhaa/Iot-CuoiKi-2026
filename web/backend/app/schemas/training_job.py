@@ -4,11 +4,23 @@ from pydantic import BaseModel, Field
 
 from app.models.training_job import DEFAULT_TRAINING_RECOGNIZER, TrainingJobStatus, TrainingRecognizer
 
+MAX_TRAINING_TARGETS = 500
+
 
 class TrainingJobCreate(BaseModel):
     target_version: str = Field(..., min_length=1, max_length=64)
     note: str | None = Field(default=None, max_length=1000)
     recognizer: TrainingRecognizer = DEFAULT_TRAINING_RECOGNIZER
+    # Loai thuoc duoc train. Bo trong (None) = moi loai co anh mau, nhu truoc khi co popup chon.
+    target_ids: list[int] | None = Field(default=None, max_length=MAX_TRAINING_TARGETS)
+
+
+class TrainingJobTarget(BaseModel):
+    """Mot loai thuoc cua job: label la nhan lop model se hoc (recognition_label, trong thi ma)."""
+
+    id: int
+    code: str
+    label: str
 
 
 class TrainingJobFail(BaseModel):
@@ -38,6 +50,8 @@ class TrainingJobRead(BaseModel):
     status: TrainingJobStatus
     note: str | None
     recognizer: TrainingRecognizer
+    # None = job lay moi loai co anh (job cu); loai da bi xoa sau do khong hien.
+    targets: list[TrainingJobTarget] | None = None
     release_id: int | None
     release: TrainingJobReleaseSummary | None = None
     log: str | None
