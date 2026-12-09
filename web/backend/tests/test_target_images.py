@@ -113,3 +113,39 @@ def test_target_image_errors_are_vietnamese(client, admin, tmp_path, monkeypatch
     target_id = _make(client, admin, 'ANH-VI')
     assert client.get('/api/targets/99999/images', headers=admin).json()['detail'] == 'Không tìm thấy mẫu chuẩn'
     assert client.get(f'/api/targets/{target_id}/images/99999', headers=admin).json()['detail'] == 'Không tìm thấy ảnh mẫu'
+
+
+@pytest.mark.parametrize('code,name', [('', 'Tên'), ('   ', 'Tên'), ('MA', ''), ('MA', '  ')])
+def test_target_requires_code_and_name(client, admin, tmp_path, monkeypatch, code, name):
+    from app.config import get_settings
+
+    monkeypatch.setattr(get_settings(), 'target_images_dir', tmp_path)
+    plain = client.post('/api/targets', json={'code': code, 'name': name}, headers=admin)
+    assert plain.status_code == 422
+    with_images = client.post(
+        '/api/targets/with-images',
+        data={'code': code, 'name': name},
+        files=[('images', (n, PNG, 'image/png')) for n in ('a.png', 'b.png')],
+        headers=admin,
+    )
+    assert with_images.status_code == 422
+    assert isinstance(with_images.json()['detail'], str) or with_images.json()['detail']
+    assert client.get('/api/targets', headers=admin).json() == []
+
+
+def test_target_fields_are_trimmed(client, admin, tmp_path, monkeypatch):
+    from app.config import get_settings
+
+    monkeypatch.setattr(get_settings(), 'target_images_dir', tmp_path)
+    plain = client.post(
+        '/api/targets', json={'code': ' MA-1 ', 'name': ' Tên ', 'recognition_label': '  ', 'note': ' '},
+        headers=admin,
+    ).json()
+    assert (plain['code'], plain['name'], plain['recognition_label'], plain['note']) == ('MA-1', 'Tên', None, None)
+    with_images = client.post(
+        '/api/targets/with-images',
+        data={'code': ' MA-2 ', 'name': ' Tên 2 ', 'recognition_label': ' lab2 '},
+        files=[('images', (n, PNG, 'image/png')) for n in ('a.png', 'b.png')],
+        headers=admin,
+    ).json()
+    assert (with_images['code'], with_images['name'], with_images['recognition_label']) == ('MA-2', 'Tên 2', 'lab2')

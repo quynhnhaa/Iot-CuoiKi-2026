@@ -167,6 +167,11 @@ section + .card {
   margin-top: var(--space-4);
 }
 
+.field-required {
+  color: var(--critical-ink);
+  font-weight: 600;
+}
+
 .field-label {
   display: block;
   margin-bottom: var(--space-1);

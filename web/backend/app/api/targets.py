@@ -12,7 +12,7 @@ from app.api.deps import require_admin, require_reader
 from app.config import get_settings
 from app.db import get_session
 from app.models import Target, TargetImage
-from app.schemas.target import TargetCreate, TargetImageRead, TargetRead
+from app.schemas.target import TargetCreate, TargetImageRead, TargetRead, clean_target_fields
 
 router = APIRouter(prefix='/targets', tags=['targets'])
 
@@ -68,6 +68,11 @@ async def create_target_with_images(
     session: Session = Depends(get_session),
 ) -> Target:
     """Tao mau va luu nhieu anh mau trong mot request nguyen tu."""
+    try:
+        fields = clean_target_fields(code, name, recognition_label, note)
+    except ValueError as error:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(error)) from None
+    code = fields['code']
     settings = get_settings()
     if len(images) < settings.min_target_images:
         raise HTTPException(
@@ -84,7 +89,7 @@ async def create_target_with_images(
             raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, 'Moi anh toi da 10 MB')
         prepared.append((image, content, validate_image(image, content)))
 
-    target = Target(code=code, name=name, recognition_label=recognition_label, note=note)
+    target = Target(**fields)
     session.add(target)
     try:
         session.flush()

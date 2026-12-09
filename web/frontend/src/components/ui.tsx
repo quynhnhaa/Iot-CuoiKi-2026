@@ -139,15 +139,21 @@ export function Field({
   hint,
   children,
   className,
+  required = false,
 }: {
   label: string
   hint?: ReactNode
   children: ReactNode
   className?: string
+  /** Hiện dấu * đỏ sau nhãn; ô nhập bên trong vẫn phải tự đặt `required`. */
+  required?: boolean
 }) {
   return (
     <label className={['field', className].filter(Boolean).join(' ')}>
-      <span className="field-label">{label}</span>
+      <span className="field-label">
+        {label}
+        {required && <span className="field-required" aria-hidden="true"> *</span>}
+      </span>
       {children}
       {hint && <span className="field-hint">{hint}</span>}
     </label>

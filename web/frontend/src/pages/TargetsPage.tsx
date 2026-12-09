@@ -141,27 +141,31 @@ export function TargetsPage() {
     }
   }, [hasActiveJob])
 
+  // Lý do chưa cho bấm "Thêm mẫu" (null = đủ). Khớp kiểm tra của server (app/schemas/target.py).
+  const targetFormProblem =
+    !form.code.trim() ? 'Chưa nhập Mã.'
+      : !form.name.trim() ? 'Chưa nhập Tên.'
+        : images.length === 1 ? 'Ảnh mẫu cần từ 2 ảnh trở lên (đang chọn 1). Bỏ chọn ảnh nếu chưa muốn thêm.'
+          : images.length > 50 ? `Tối đa 50 ảnh mỗi lần (đang chọn ${images.length}).`
+            : null
+
   async function submitTarget() {
+    if (targetFormProblem) return
+    const fields = {
+      code: form.code.trim(),
+      name: form.name.trim(),
+      recognition_label: form.recognition_label.trim() || null,
+      note: form.note.trim() || null,
+    }
     setBusy(true)
     setError(null)
     try {
       if (images.length > 0) {
-        await api.createTargetWithImages({
-          code: form.code,
-          name: form.name,
-          recognition_label: form.recognition_label || null,
-          note: form.note || null,
-          images,
-        })
-        toast.success(`Đã thêm mẫu "${form.code}" kèm ${images.length} ảnh mẫu để phục vụ train.`)
+        await api.createTargetWithImages({ ...fields, images })
+        toast.success(`Đã thêm mẫu "${fields.code}" kèm ${images.length} ảnh mẫu để phục vụ train.`)
       } else {
-        await api.createTarget({
-          code: form.code,
-          name: form.name,
-          recognition_label: form.recognition_label || null,
-          note: form.note || null,
-        })
-        toast.success(`Đã thêm mẫu "${form.code}".`)
+        await api.createTarget(fields)
+        toast.success(`Đã thêm mẫu "${fields.code}".`)
       }
       setForm(EMPTY_FORM)
       setImages([])
@@ -246,15 +250,19 @@ export function TargetsPage() {
       <RoleGate roles={['admin']}>
         <Card title="Thêm mẫu chuẩn (kèm ảnh để train)">
           <div className="field-grid">
-            <Field label="Mã">
+            <Field label="Mã" required>
               <input
+                required
+                maxLength={64}
                 value={form.code}
                 placeholder="KEO-TRANG-TRON"
                 onChange={(e) => setForm({ ...form, code: e.target.value })}
               />
             </Field>
-            <Field label="Tên">
+            <Field label="Tên" required>
               <input
+                required
+                maxLength={255}
                 value={form.name}
                 placeholder="Viên mô phỏng trắng tròn"
                 onChange={(e) => setForm({ ...form, name: e.target.value })}
@@ -262,11 +270,12 @@ export function TargetsPage() {
             </Field>
             <Field
               label="Nhãn nhận diện của nhánh AI"
-              hint="ID ảnh của bộ dữ liệu, không xác nhận hoạt chất hay thuốc thật."
+              hint="Tên lớp model học cho loại thuốc này. Để trống thì dùng Mã."
             >
               <input
+                maxLength={64}
                 value={form.recognition_label}
-                placeholder="ví dụ 64"
+                placeholder={form.code.trim() || 'ví dụ haxium40'}
                 onChange={(e) => setForm({ ...form, recognition_label: e.target.value })}
               />
             </Field>
@@ -277,8 +286,8 @@ export function TargetsPage() {
               />
             </Field>
             <Field
-              label="Ảnh mẫu (tùy chọn — từ 2 ảnh trở lên để train)"
-              hint="Chọn nhiều ảnh JPG/PNG/WebP ở các góc/mặt khác nhau của viên thuốc."
+              label="Ảnh mẫu (tùy chọn — nếu chọn thì từ 2 ảnh trở lên)"
+              hint="Chọn nhiều ảnh JPG/PNG/WebP ở các góc/mặt khác nhau của viên thuốc, tối đa 50 ảnh."
             >
               <input
                 ref={imageInputRef}
@@ -293,17 +302,20 @@ export function TargetsPage() {
             <button
               className="btn"
               onClick={() => void submitTarget()}
-              disabled={!form.code || !form.name || busy}
+              disabled={targetFormProblem !== null || busy}
             >
               {images.length > 0 ? `Thêm mẫu kèm ${images.length} ảnh` : 'Thêm mẫu chuẩn'}
             </button>
+            {targetFormProblem && <span className="hint">{targetFormProblem}</span>}
           </div>
+          <p className="hint"><span className="field-required">*</span> là thông tin bắt buộc.</p>
         </Card>
 
         <Card title="Gửi yêu cầu Train cho máy GPU">
           <div className="field-grid">
             <Field
               label="Phiên bản model mới"
+              required
               hint={
                 <>
                   Không dùng lại số đã từng train, kể cả gói đã xoá (Raspberry Pi chỉ so số phiên bản).{' '}
@@ -314,6 +326,7 @@ export function TargetsPage() {
               }
             >
               <input
+                required
                 value={trainVersion}
                 placeholder={suggestedVersion}
                 onChange={(e) => setTrainVersion(e.target.value)}
