@@ -1,8 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 
-import { api, targetLabel, type Target, type TargetImage } from '../lib/api'
-import { AuthImage } from './AuthImage'
-import { ImageViewerDialog } from './ImageViewerDialog'
+import { targetLabel, type Target } from '../lib/api'
+import { TargetThumb } from './TargetThumb'
 import { Alert } from './ui'
 
 /**
@@ -26,29 +25,12 @@ export function TrainTargetsDialog({
   const ref = useRef<HTMLDialogElement | null>(null)
   const trainable = useMemo(() => targets.filter((t) => t.image_count > 0), [targets])
   const [selected, setSelected] = useState<Set<number>>(() => new Set(trainable.map((t) => t.id)))
-  const [openingViewer, setOpeningViewer] = useState<number | null>(null)
-  const [viewer, setViewer] = useState<{ target: Target; images: TargetImage[]; index: number } | null>(null)
   const [submitting, setSubmitting] = useState(false)
   // Đọc trong sự kiện close của trình duyệt, nên cần giá trị mới nhất, không phải giá trị lúc render.
   const submittingRef = useRef(false)
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => { ref.current?.showModal() }, [])
-
-  // Danh sách ảnh đầy đủ chỉ tải khi mở ảnh lớn; ô đại diện dùng ảnh thu nhỏ của ảnh đầu tiên.
-  async function openViewer(target: Target) {
-    if (openingViewer !== null) return
-    setOpeningViewer(target.id)
-    setError(null)
-    try {
-      const list = await api.listTargetImages(target.id)
-      if (list.length > 0) setViewer({ target, images: list, index: 0 })
-    } catch (err) {
-      setError(`Không tải được ảnh của ${target.code}: ${(err as Error).message}`)
-    } finally {
-      setOpeningViewer(null)
-    }
-  }
 
   const chosen = trainable.filter((t) => selected.has(t.id))
   const labels = new Set(chosen.map(targetLabel))
@@ -137,16 +119,7 @@ export function TrainTargetsDialog({
                   </span>
                 </label>
                 <div className="train-row-thumb">
-                  {enabled && target.cover_image_id !== null && (
-                    <button type="button" className="thumb-button"
-                      aria-label={`Xem ảnh lớn ${target.code} (${target.image_count} ảnh)`}
-                      aria-busy={openingViewer === target.id}
-                      onClick={() => void openViewer(target)}>
-                      <AuthImage src={api.targetThumbPath(target.id, target.cover_image_id)} alt={`Ảnh mẫu ${target.code}`} />
-                      {target.image_count > 1 && <span className="thumb-more">+{target.image_count - 1}</span>}
-                      {openingViewer === target.id && <span className="thumb-loading"><span className="spinner sm" /></span>}
-                    </button>
-                  )}
+                  <TargetThumb target={target} disabled={submitting} />
                 </div>
               </li>
             )
@@ -156,7 +129,7 @@ export function TrainTargetsDialog({
 
       <div className="train-dialog-foot">
         <Alert variant="caution">
-          <p>Model mới chỉ nhận ra các loại được chọn. Nếu xuất bản xuống Pi, loại bỏ chọn sẽ không còn nhận diện được.</p>
+          <p>Model mới chỉ nhận ra các loại được chọn. Nếu xuất bản xuống Pi, loại thuốc không được chọn sẽ không còn nhận diện được.</p>
         </Alert>
         {error && <Alert variant="critical"><p>{error}</p></Alert>}
         <div className="train-dialog-actions">
@@ -168,15 +141,6 @@ export function TrainTargetsDialog({
         </div>
       </div>
 
-      {viewer && (
-        <ImageViewerDialog
-          targetId={viewer.target.id}
-          title={`${viewer.target.code} · ${viewer.target.name}`}
-          images={viewer.images}
-          startIndex={viewer.index}
-          onClose={() => setViewer(null)}
-        />
-      )}
     </dialog>
   )
 }

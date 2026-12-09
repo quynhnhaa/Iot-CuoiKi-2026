@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { Icon } from '../components/Icon'
+import { TargetThumb } from '../components/TargetThumb'
 import { TrainTargetsDialog } from '../components/TrainTargetsDialog'
 
 import { Alert, Badge, Card, EmptyState, Field, PageHeader, type Status } from '../components/ui'
@@ -389,6 +390,7 @@ export function TargetsPage() {
             <table>
               <thead>
                 <tr>
+                  <th>Ảnh</th>
                   <th>Mã</th>
                   <th>Tên</th>
                   <th>Nhãn AI</th>
@@ -398,6 +400,7 @@ export function TargetsPage() {
               <tbody>
                 {targets.map((target) => (
                   <tr key={target.id}>
+                    <td className="target-thumb-cell"><TargetThumb target={target} /></td>
                     <td className="cell-strong">{target.code}</td>
                     <td>{target.name}</td>
                     <td className="nums">
