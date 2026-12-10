@@ -134,6 +134,8 @@ VIDEO_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "videos")
 # --- Luồng xử lý: chu trình tự động + model (config/process.json) ---
 PILL_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "hf-pill", "pill-ai-pi4-ncnn")
 PILL_USE_GATE = PROC["pill_use_gate"]
+# Predict tay: khay yên và không đổi thì cứ mỗi PILL_REFRESH_S giây predict lại một lần (mặc định MotionGate là 30 s).
+PILL_REFRESH_S = 10.0
 PILL_THREADS = PROC["pill_threads"]
 RESULT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "results")
 # Ô nhập trên web: (khoá, nhãn, đơn vị, mặc định, min, max, bước, nhóm). Mặc định lấy từ config.py,
@@ -1043,7 +1045,7 @@ class PillAnalyzer:
             self.on = False
             print(f"[Pill] {self.error}")
             return
-        gate = self.MotionGate() if PILL_USE_GATE else None
+        gate = self.MotionGate(refresh_seconds=PILL_REFRESH_S) if PILL_USE_GATE else None
         change_limit = tray_change.MIN_PIXELS
         if gate is not None:                    # quạt rung khay: chỉ phản ứng với vùng đổi cỡ viên thuốc
             tray_change.use_pill_sized_changes(gate, lambda: change_limit)
