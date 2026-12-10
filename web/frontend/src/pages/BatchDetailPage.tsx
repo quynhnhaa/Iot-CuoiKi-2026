@@ -5,7 +5,7 @@ import { MachinePanel } from '../components/MachinePanel'
 import { RetryImageButton } from '../components/RetryImageButton'
 import { PillBoxes, TrayPillRows, type PillVerdict } from '../components/TrayPills'
 import { Alert, Badge, BatchStatusBadge, Card, EmptyState, PageHeader, RouteBadge, Tile } from '../components/ui'
-import { api, type BatchDetail, type BatchStatus, type MachineStatus, type PillEvent, type Target, type TrayCount, type TrayObject, type TrayResult } from '../lib/api'
+import { api, type BatchDetail, type BatchStatus, type MachineStatus, type PillEvent, type Target, type TrayCount, type TrayObject, type TrayResult, modelVersionLabel } from '../lib/api'
 import { RoleGate } from '../lib/auth'
 import { useToast } from '../lib/toast'
 
@@ -160,7 +160,7 @@ export function BatchDetailPage() {
         <div><dt>Người vận hành</dt><dd>{batch.operator ?? '—'}</dd></div>
         <div><dt>Bắt đầu</dt><dd>{batch.started_at ? new Date(batch.started_at).toLocaleString('vi-VN') : 'chưa chạy'}</dd></div>
         <div><dt>Kết thúc</dt><dd>{batch.finished_at ? new Date(batch.finished_at).toLocaleString('vi-VN') : '—'}</dd></div>
-        <div><dt>Phiên bản model</dt><dd>{!batch.model_version ? '—' : batch.model_version === 'fallback' ? 'Bundle dự phòng (bản OTA không nạp được)' : `v${batch.model_version}`}</dd></div>
+        <div><dt>Phiên bản model</dt><dd>{modelVersionLabel(batch.model_version)}</dd></div>
       </dl>{batch.note && <p className="hint">{batch.note}</p>}</Card>
 
       <Card title="Tổng hợp kết quả AI" description="Web đối chiếu nhãn AI với mẫu thuốc đã chọn của mẻ khi nhận kết quả khay, lưu lại để trang mẻ và thống kê dùng chung.">

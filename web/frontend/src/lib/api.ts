@@ -187,6 +187,13 @@ export type Batch = {
   model_version?: string | null
 }
 
+/** Nhãn phiên bản model của mẻ: 'fallback' = Pi dùng bundle chép tay vì bản OTA không nạp được. */
+export function modelVersionLabel(version: string | null | undefined, short = false): string {
+  if (!version) return '—'
+  if (version === 'fallback') return short ? 'Dự phòng' : 'Bundle dự phòng (bản OTA không nạp được)'
+  return `v${version}`
+}
+
 export type Route = 'EMPTY_FRAME' | 'MULTIPLE_PILLS' | 'WRONG_DRUG' | 'DEFECTIVE' | 'ACCEPTED'
 
 /** Tổng cả mẻ từ kết quả khay: đúng thuốc / sai thuốc / viên hư (backend đã tính và lưu). */

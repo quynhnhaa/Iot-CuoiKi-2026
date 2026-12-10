@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 
 import { Alert, BatchStatusBadge, Card, EmptyState, Field, PageHeader } from '../components/ui'
-import { api, type Batch, type Target } from '../lib/api'
+import { api, modelVersionLabel, type Batch, type Target } from '../lib/api'
 import { RoleGate } from '../lib/auth'
 import { useToast } from '../lib/toast'
 
@@ -101,6 +101,7 @@ export function BatchesPage() {
                   <th>Mẻ</th>
                   <th>Mẫu chuẩn</th>
                   <th>Trạng thái</th>
+                  <th>Phiên bản model</th>
                   <th>Tạo lúc</th>
                 </tr>
               </thead>
@@ -113,6 +114,9 @@ export function BatchesPage() {
                     <td>{targetOf(batch)?.code ?? `#${batch.target_id}`}</td>
                     <td>
                       <BatchStatusBadge status={batch.status} />
+                    </td>
+                    <td title={batch.model_version === 'fallback' ? modelVersionLabel(batch.model_version) : undefined}>
+                      {modelVersionLabel(batch.model_version, true)}
                     </td>
                     <td className="hint">{new Date(batch.created_at).toLocaleString('vi-VN')}</td>
                   </tr>
