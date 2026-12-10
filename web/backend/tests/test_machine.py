@@ -29,8 +29,9 @@ class FakePi:
             return self.retry_reply
         return 200, {'ok': True, 'stopped': True}
 
-    def get(self, url, timeout):  # noqa: ARG002
+    def get(self, url, timeout):
         self.calls.append((url, None))
+        self.last_get_timeout = timeout
         if self.down:
             raise httpx.ConnectError('Pi tat')
         return 200, {'running': True, 'batch_id': 7, 'phase': 'tray1', 'step': 'Khay 1: lắc',
@@ -195,6 +196,12 @@ def test_status_passes_pi_fields_but_not_server_info(client, operator, pi):
     assert body['phase'] == 'tray1' and body['batch_id'] == 7
     assert body['progress']['tmin'] == 60
     assert 'server' not in body
+
+
+def test_status_waits_up_to_five_seconds_for_busy_pi(client, operator, pi):
+    # Pi dang predict (3 model chiem het CPU) co the tra loi cham hon 2 s; khong duoc coi la mat ket noi.
+    client.get('/api/machine', headers=operator)
+    assert pi.last_get_timeout == 5.0
 
 
 def test_status_when_pi_down(client, operator, pi):

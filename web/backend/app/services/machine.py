@@ -127,8 +127,9 @@ def stop(batch_id: int) -> None:
 
 # Trường lấy từ GET <pi>/api/status, đưa nguyên cho trình duyệt.
 STATUS_FIELDS = ('running', 'batch_id', 'phase', 'step', 'error', 'finish', 'finish_msg', 'progress', 'results', 'model')
-# Hỏi trạng thái phải nhanh: trang mẻ hỏi vài giây một lần, Pi chậm thì coi như mất kết nối.
-STATUS_TIMEOUT = 2.0
+# Lúc predict Pi chạy 3 model NCNN chiếm hết CPU nên có thể trả lời chậm 2-3 s; chờ tối đa 5 s
+# để không báo nhầm "mất kết nối". Pi trả lời nhanh thì vẫn nhận ngay (đây là mức chờ tối đa).
+STATUS_TIMEOUT = 5.0
 
 
 def status() -> dict[str, Any]:
