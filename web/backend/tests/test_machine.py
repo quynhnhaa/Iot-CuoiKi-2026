@@ -86,7 +86,9 @@ def test_start_sends_batch_id_to_pi(client, operator, pi):
     response = set_status(client, operator, batch['id'], 'running')
     assert response.status_code == 200
     assert response.json()['status'] == 'running'
-    assert pi.calls == [(f'{PI}/api/start', {'batch_id': batch['id']})]
+    # Lenh dau la start; sau do web hoi status 1 lan de ghi phien ban model cua me.
+    assert pi.calls[0] == (f'{PI}/api/start', {'batch_id': batch['id']})
+    assert [url for url, _ in pi.calls[1:]] == [f'{PI}/api/status']
 
 
 def test_pi_down_keeps_batch_pending(client, operator, pi):
@@ -139,7 +141,7 @@ def test_same_status_again_does_not_restart_pi(client, operator, pi):
     batch = new_batch(client, operator)
     set_status(client, operator, batch['id'], 'running')
     set_status(client, operator, batch['id'], 'running')
-    assert len(pi.calls) == 1
+    assert [url for url, _ in pi.calls].count(f'{PI}/api/start') == 1
 
 
 def test_pause_rejected_when_machine_connected(client, operator, pi):

@@ -146,6 +146,20 @@ def status() -> dict[str, Any]:
     return {'enabled': True, 'online': True, **{key: body.get(key) for key in STATUS_FIELDS}}
 
 
+def running_model_version() -> str | None:
+    """Phiên bản model Pi đang dùng (hoặc sẽ nạp cho mẻ). Không bao giờ raise; không biết thì None.
+
+    Pi khoá cập nhật model suốt mẻ, nên đọc lúc bắt đầu mẻ là đúng cho mọi khay của mẻ.
+    Model chưa nạp (Pi nạp lười lúc predict đầu) thì lấy bản `current` sẽ được nạp.
+    """
+    state = status()
+    if not state.get('online'):
+        return None
+    model = state.get('model') or {}
+    version = model.get('loaded_version') or model.get('version')
+    return str(version)[:32] if version else None
+
+
 # Gui lai anh: Pi doc anh trong results/ roi gui len web 1 lan (Pi cho toi 8 s), nen cho lau hon.
 RETRY_IMAGE_TIMEOUT = 15.0
 

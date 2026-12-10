@@ -183,6 +183,8 @@ export type Batch = {
   created_at: string
   started_at: string | null
   finished_at: string | null
+  /** Phiên bản model Pi dùng cho mẻ; null = không có máy hoặc mẻ cũ. */
+  model_version?: string | null
 }
 
 export type Route = 'EMPTY_FRAME' | 'MULTIPLE_PILLS' | 'WRONG_DRUG' | 'DEFECTIVE' | 'ACCEPTED'

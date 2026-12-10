@@ -35,6 +35,7 @@ class BatchRead(BaseModel):
     created_at: datetime
     started_at: datetime | None
     finished_at: datetime | None
+    model_version: str | None = None
 
 
 class BatchDetail(BatchRead):

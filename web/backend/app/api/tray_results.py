@@ -13,6 +13,7 @@ from app.config import get_settings
 from app.db import get_session
 from app.models import BatchStatus, Target, TrayResult
 from app.schemas.tray_result import TrayResultIn, TrayResultRead, clean_objects
+from app.services import machine
 from app.services.tray_verdict import summarize_counts, with_pill_verdicts
 
 router = APIRouter(prefix='/batches/{batch_id}/tray-results', tags=['tray-results'])
@@ -63,6 +64,10 @@ def replace_tray_result(
     batch = get_batch_or_404(batch_id, session)
     if BatchStatus(batch.status) is not BatchStatus.RUNNING:
         raise HTTPException(status.HTTP_409_CONFLICT, 'Me dem khong o trang thai running')
+
+    # Luc bat dau me khong hoi duoc phien ban model: hoi lai (model van bi khoa trong me).
+    if batch.model_version is None and machine.is_enabled():
+        batch.model_version = machine.running_model_version()
 
     result = session.scalar(
         select(TrayResult).where(

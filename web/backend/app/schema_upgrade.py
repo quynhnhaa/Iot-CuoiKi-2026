@@ -13,6 +13,7 @@ ADDED_COLUMNS = [
     ('tray_results', 'wrong', 'INTEGER NOT NULL DEFAULT 0'),
     ('tray_results', 'broken', 'INTEGER NOT NULL DEFAULT 0'),
     ('training_jobs', 'target_ids_json', 'TEXT'),
+    ('batches', 'model_version', 'VARCHAR(32)'),
 ]
 VERDICT_COLUMNS = {'tray_results.correct', 'tray_results.wrong', 'tray_results.broken'}
 

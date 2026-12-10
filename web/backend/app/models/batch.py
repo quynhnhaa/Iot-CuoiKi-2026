@@ -29,6 +29,8 @@ class Batch(Base):
     created_at: Mapped[datetime] = mapped_column(default=utcnow)
     started_at: Mapped[datetime | None] = mapped_column(default=None)
     finished_at: Mapped[datetime | None] = mapped_column(default=None)
+    # Phien ban model Pi dung cho me nay (Pi khoa model suot me). None = khong co may / chua biet.
+    model_version: Mapped[str | None] = mapped_column(String(32), default=None)
 
     target: Mapped['Target'] = relationship(back_populates='batches')  # noqa: F821
     events: Mapped[list['PillEvent']] = relationship(  # noqa: F821

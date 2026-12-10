@@ -50,6 +50,8 @@ def apply_status(batch: Batch, target: BatchStatus, session: Session) -> Batch:
     # (machine.start raise MachineError, chua ghi gi vao DB).
     if changed and target is BatchStatus.RUNNING:
         machine.start(batch.id)
+        # Pi da nhan lenh va khoa model cho me: ghi lai phien ban (loi thi khay dau tien bu sau).
+        batch.model_version = machine.running_model_version() or batch.model_version
 
     now = datetime.now(timezone.utc)
     if target is BatchStatus.RUNNING and batch.started_at is None:
