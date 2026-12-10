@@ -146,17 +146,27 @@ def status() -> dict[str, Any]:
     return {'enabled': True, 'online': True, **{key: body.get(key) for key in STATUS_FIELDS}}
 
 
-def running_model_version() -> str | None:
-    """Phiên bản model Pi đang dùng (hoặc sẽ nạp cho mẻ). Không bao giờ raise; không biết thì None.
+FALLBACK_MODEL = 'fallback'
 
-    Pi khoá cập nhật model suốt mẻ, nên đọc lúc bắt đầu mẻ là đúng cho mọi khay của mẻ.
-    Model chưa nạp (Pi nạp lười lúc predict đầu) thì lấy bản `current` sẽ được nạp.
+
+def running_model_version(*, loaded: bool) -> str | None:
+    """Phiên bản model của mẻ, đọc từ /api/status. Không bao giờ raise; không biết thì None.
+
+    loaded=False (ngay sau lệnh bắt đầu): Pi chưa kịp nạp lại model (nạp trong luồng chạy mẻ,
+    lấy bản `current`), nên `loaded_version` lúc này có thể còn là bản cũ -> dùng `version`
+    (bản current sắp nạp). Đây chỉ là giá trị tạm.
+    loaded=True (lúc nhận khay đầu): Pi đã nạp xong và khoá model suốt mẻ -> `loaded_version`
+    là bản thật đã predict. Nạp rồi mà không có phiên bản = Pi đang dùng bundle chép tay
+    (bản OTA hỏng) -> FALLBACK_MODEL.
     """
     state = status()
     if not state.get('online'):
         return None
     model = state.get('model') or {}
-    version = model.get('loaded_version') or model.get('version')
+    if loaded and model.get('loaded'):
+        version = model.get('loaded_version') or FALLBACK_MODEL
+    else:
+        version = model.get('version') or model.get('loaded_version')
     return str(version)[:32] if version else None
 
 

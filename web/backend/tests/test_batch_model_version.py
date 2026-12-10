@@ -70,14 +70,43 @@ def test_status_failure_does_not_block_start_and_first_tray_fills_it(client, ope
     assert detail(client, operator, batch['id'])['model_version'] == '2.1.5'
 
 
-def test_tray_does_not_ask_pi_again_once_known(client, operator, pi):  # noqa: F811
+def test_only_first_tray_asks_pi(client, operator, pi):  # noqa: F811
     batch = new_batch(client, operator)
     set_status(client, operator, batch['id'], 'running')
     calls = pi.status_calls
     headers = machine_headers(client)
     put_tray(client, batch['id'], 1, headers)
+    put_tray(client, batch['id'], 1, headers)  # Pi gui lai khay 1
     put_tray(client, batch['id'], 2, headers)
-    assert pi.status_calls == calls
+    assert pi.status_calls == calls + 1
+
+
+def test_stale_loaded_model_at_start_then_confirmed_on_first_tray(client, operator, pi):  # noqa: F811
+    # OTA ngoai chuong trinh vua doi current sang 2.1.5, Pi con giu 2.1.3 trong RAM: luc bat dau
+    # phai ghi ban current (Pi se nap lai truoc khi predict), khong phai ban cu trong RAM.
+    pi.model = {'version': '2.1.5', 'loaded_version': '2.1.3', 'loaded': True}
+    batch = new_batch(client, operator)
+    assert set_status(client, operator, batch['id'], 'running').json()['model_version'] == '2.1.5'
+    pi.model = {'version': '2.1.5', 'loaded_version': '2.1.5', 'loaded': True}
+    put_tray(client, batch['id'])
+    assert detail(client, operator, batch['id'])['model_version'] == '2.1.5'
+
+
+def test_broken_ota_model_falls_back_to_hand_copied_bundle(client, operator, pi):  # noqa: F811
+    batch = new_batch(client, operator)
+    set_status(client, operator, batch['id'], 'running')
+    # Ban OTA khong nap duoc -> Pi dung bundle chep tay (nap roi nhung khong co phien ban).
+    pi.model = {'version': '2.1.5', 'loaded_version': None, 'loaded': True}
+    put_tray(client, batch['id'])
+    assert detail(client, operator, batch['id'])['model_version'] == 'fallback'
+
+
+def test_first_tray_keeps_start_value_when_pi_unreachable(client, operator, pi):  # noqa: F811
+    batch = new_batch(client, operator)
+    set_status(client, operator, batch['id'], 'running')
+    pi.status_down = True
+    assert put_tray(client, batch['id']).status_code == 200
+    assert detail(client, operator, batch['id'])['model_version'] == '2.1.5'
 
 
 def test_tray_saved_even_if_version_unknown(client, operator, pi):  # noqa: F811

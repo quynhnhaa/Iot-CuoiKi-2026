@@ -65,15 +65,17 @@ def replace_tray_result(
     if BatchStatus(batch.status) is not BatchStatus.RUNNING:
         raise HTTPException(status.HTTP_409_CONFLICT, 'Me dem khong o trang thai running')
 
-    # Luc bat dau me khong hoi duoc phien ban model: hoi lai (model van bi khoa trong me).
-    if batch.model_version is None and machine.is_enabled():
-        batch.model_version = machine.running_model_version()
-
     result = session.scalar(
         select(TrayResult).where(
             TrayResult.batch_id == batch_id, TrayResult.tray_number == tray_number
         )
     )
+    # Khay dau tien cua me: Pi da nap xong model va khoa suot me -> xac nhan phien ban that
+    # (gia tri luc bat dau chi la tam). Cac khay sau / gui lai khong hoi Pi nua.
+    first_tray = result is None and session.scalar(
+        select(TrayResult.id).where(TrayResult.batch_id == batch_id).limit(1)) is None
+    if first_tray and machine.is_enabled():
+        batch.model_version = machine.running_model_version(loaded=True) or batch.model_version
     counts = [item.model_dump() for item in payload.counts]
     counts_json = json.dumps(counts, ensure_ascii=False)
     # Tinh ket luan mot lan o day roi luu: moi noi khac chi doc lai.
