@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { AuthImage } from '../components/AuthImage'
 import { MachinePanel } from '../components/MachinePanel'
@@ -31,6 +31,8 @@ const ALLOWED_TRANSITIONS: Record<BatchStatus, BatchStatus[]> = {
 /** Hỏi lại máy và mẻ bao lâu một lần (ms). Mẻ chạy cần nhanh; chờ chạy chỉ để biết máy sẵn sàng. */
 const POLL_RUNNING = 2500
 const POLL_PENDING = 8000
+// Pi đang predict có lúc trả lời chậm; một lần hỏi hụt chưa phải mất kết nối.
+const OFFLINE_AFTER_MISSES = 2
 
 type TraySummary = { correct: number; wrong: number; broken: number; total: number }
 
@@ -75,7 +77,28 @@ export function BatchDetailPage() {
 
   useEffect(() => { reload().catch((err: Error) => setError(err.message)) }, [reload])
 
-  const loadMachine = useCallback(() => api.getMachine().then(setMachine).catch(() => setMachine(null)), [])
+  // Lần hỏi trước chưa xong thì không hỏi chồng thêm (Pi đang bận lại phải trả lời 2 lần, câu trả lời
+  // cũ có thể về sau câu mới). Chỉ hiện "Mất kết nối" khi hụt OFFLINE_AFTER_MISSES lần liên tiếp.
+  const machineInFlight = useRef(false)
+  const machineMisses = useRef(0)
+  const loadMachine = useCallback(async () => {
+    if (machineInFlight.current) return
+    machineInFlight.current = true
+    try {
+      const next = await api.getMachine()
+      if (next.enabled && !next.online) {
+        machineMisses.current += 1
+        setMachine((prev) => (prev?.online && machineMisses.current < OFFLINE_AFTER_MISSES ? prev : next))
+      } else {
+        machineMisses.current = 0
+        setMachine(next)
+      }
+    } catch {
+      setMachine(null)
+    } finally {
+      machineInFlight.current = false
+    }
+  }, [])
   useEffect(() => { void loadMachine() }, [loadMachine])
 
   // Mẻ đang chạy: hỏi máy và tải lại mẻ (kết quả khay mới, máy tự kết thúc mẻ).
