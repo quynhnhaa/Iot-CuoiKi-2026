@@ -40,6 +40,7 @@ import cv2
 import numpy as np
 
 import color_track
+import detect_clahe
 import tray_change
 from flask import (Flask, Response, abort, jsonify, render_template, request,
                    send_from_directory)
@@ -1011,6 +1012,7 @@ class PillAnalyzer:
             import infer
             import infer_ncnn
             infer_ncnn.use_ncnn()
+            detect_clahe.install(infer)       # tăng tương phản ảnh vào YOLO (viên lẻ vùng tối trên khay)
             import camera as gate_module      # camera.py của gói hf-pill
             self.gate_module = gate_module
             self.MotionGate = gate_module.MotionGate

@@ -371,7 +371,8 @@ def _pill_analyzer_class(filename, tmp_path, predictor_cls):
         fallback_paths=model_update.fallback_paths,
         model_paths=lambda pd: model_update.model_paths(pd, models),
         loaded_is_stale=lambda a, b, ignore=None: model_update.loaded_is_stale(a, b, models, ignore=ignore))
-    scope = {"model_update": mu, "PILL_DIR": str(pill_dir), "PILL_THREADS": 2, "sys": sys, "os": os}
+    scope = {"model_update": mu, "PILL_DIR": str(pill_dir), "PILL_THREADS": 2, "sys": sys, "os": os,
+             "detect_clahe": types.SimpleNamespace(install=lambda infer: None)}
     exec("class PillAnalyzer:\n" + body, scope)
     obj = scope["PillAnalyzer"]()
     obj.predictor = obj.model_dir = obj.model_version = obj.bad_model_dir = obj.error = None
