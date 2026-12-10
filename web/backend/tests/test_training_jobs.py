@@ -10,9 +10,10 @@ from conftest import auth_headers, make_user
 FAKE_PNG = b'\x89PNG\r\n\x1a\n' + b'\x00' * 32
 
 
-def _make_bundle(version: str, *, supported_targets: list[str] | None = None) -> bytes:
+def _make_bundle(version: str, *, supported_targets: list[str] | None = None, notes: str | None = None) -> bytes:
     payload = f'trained-weights-{version}'.encode('utf-8')
     manifest = {
+        **({'notes': notes} if notes is not None else {}),
         'schema_version': 1,
         'version': version,
         'supported_targets': supported_targets if supported_targets is not None else ['new_1'],
@@ -467,3 +468,30 @@ def test_failed_or_cancelled_job_version_can_be_reused(client, tmp_path, monkeyp
     assert client.post(f'/api/training-jobs/{job["id"]}/cancel', headers=admin_hdrs).status_code == 200
     again = client.post('/api/training-jobs', headers=admin_hdrs, json={'target_version': '4.0.0'})
     assert again.status_code == 201
+
+
+def test_release_from_job_without_note_does_not_use_training_log_as_changelog(client, tmp_path, monkeypatch):
+    """Worker nhet ca nhat ky train vao manifest.notes khi job khong co ghi chu; ghi chu phien ban khong duoc la nhat ky."""
+    from app.config import get_settings
+
+    settings = get_settings()
+    monkeypatch.setattr(settings, 'target_images_dir', tmp_path / 'target-images')
+    monkeypatch.setattr(settings, 'model_releases_dir', tmp_path / 'releases')
+    admin_hdrs = auth_headers(client, 'note-admin', 'admin')
+    _, trainer_key = make_user(client, 'note-worker', 'trainer')
+    worker_hdrs = {'X-API-Key': trainer_key}
+    client.post(
+        '/api/targets/with-images', headers=admin_hdrs,
+        data={'code': 'MC-N', 'name': 'Viên', 'recognition_label': 'new_1'},
+        files=[('images', (f'{i}.png', FAKE_PNG + uuid4().bytes, 'image/png')) for i in range(2)],
+    )
+    job = client.post('/api/training-jobs', headers=admin_hdrs, json={'target_version': '4.0.0'}).json()
+    claimed = client.post('/api/training-jobs/claim', headers=worker_hdrs).json()
+    log = '[TRAIN] job=1 version=4.0.0 ...\n[TRAIN] epoch 1/6 loss=0.2'
+    done = client.post(
+        claimed['complete_url'], headers=worker_hdrs, data={'log': log},
+        files={'file': ('pill-model-v4.0.0.tar.gz', _make_bundle('4.0.0', notes=log), 'application/gzip')},
+    )
+    assert done.status_code == 200, done.text
+    release = client.get('/api/model-releases', headers=admin_hdrs).json()[0]
+    assert release['changelog'] == f'Tạo từ yêu cầu train #{job["id"]}'

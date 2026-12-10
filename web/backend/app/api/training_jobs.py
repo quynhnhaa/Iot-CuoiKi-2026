@@ -21,7 +21,6 @@ from app.api.deps import require_admin, require_trainer
 from app.api.model_releases import (
     VERSION_RE,
     _get_published_release,
-    _safe_manifest_notes,
     _to_release_read,
     stream_and_verify_bundle,
 )
@@ -635,7 +634,9 @@ async def complete_training_job(
             sha256=bundle_sha256,
             size_bytes=size_bytes,
             manifest_json=json.dumps(manifest, ensure_ascii=False),
-            changelog=job.note or _safe_manifest_notes(manifest) or f'Tạo từ yêu cầu train #{job.id}',
+            # Khong lay manifest.notes: job khong co ghi chu thi worker nhet ca nhat ky train vao do
+            # (nhat ky da xem duoc o nut "Xem nhat ky" cua job).
+            changelog=(job.note or '').strip() or f'Tạo từ yêu cầu train #{job.id}',
             uploaded_by=trainer.id,
         )
         session.add(release)
