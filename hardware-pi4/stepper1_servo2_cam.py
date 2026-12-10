@@ -40,6 +40,7 @@ import cv2
 import numpy as np
 
 import color_track
+import tray_change
 from flask import (Flask, Response, abort, jsonify, render_template, request,
                    send_from_directory)
 
@@ -1043,6 +1044,9 @@ class PillAnalyzer:
             print(f"[Pill] {self.error}")
             return
         gate = self.MotionGate() if PILL_USE_GATE else None
+        change_limit = tray_change.MIN_PIXELS
+        if gate is not None:                    # quạt rung khay: chỉ phản ứng với vùng đổi cỡ viên thuốc
+            tray_change.use_pill_sized_changes(gate, lambda: change_limit)
         last_bgr = None
         wb_seq = self.camera.wb_seq
         while self.on:
@@ -1075,7 +1079,8 @@ class PillAnalyzer:
                     gate.forget()
                 continue
             try:
-                self.run_predict(bgr, trigger)
+                res = self.run_predict(bgr, trigger)
+                change_limit = tray_change.pill_change_limit(res["objects"], bgr.shape, self.gate_module.SMALL)
             except Exception as e:
                 self.error = f"Lỗi predict: {e}"
                 print(f"[Pill] {self.error}")
@@ -1654,6 +1659,7 @@ class AutoCycle:
         self.still_s = 0.0
         self.need_still = 0.0
         self.temp_count = None
+        self.change_limit = tray_change.MIN_PIXELS
         self.results = []
         self.batch_id = None          # mẻ trên web (web gửi kèm lệnh start). None = chạy thử, không gửi web
         self.phase = "idle"
@@ -1707,6 +1713,7 @@ class AutoCycle:
         self.batch_id = batch_id
         self.results = []
         self.temp_count = None
+        self.change_limit = tray_change.MIN_PIXELS
         self.shake_s = self.still_s = self.need_still = 0.0
         self.phase = "prepare"
         self.finish, self.finish_msg = None, ""
@@ -1786,12 +1793,19 @@ class AutoCycle:
     def _servo2(self, angle):
         self._wait_servo(self.robot.servo2, self.robot.set_servo2, angle, "Servo 2")
 
+    def _new_gate(self, **kw):
+        """MotionGate chỉ phản ứng với thay đổi to cỡ viên thuốc (quạt làm khay rung nhẹ liên tục)."""
+        return tray_change.use_pill_sized_changes(self.pill.MotionGate(**kw), lambda: self.change_limit)
+
+    def _update_change_limit(self, objects, frame_shape):
+        self.change_limit = tray_change.pill_change_limit(objects, frame_shape, self.pill.gate_module.SMALL)
+
     def _watch(self, done, count_live=True):
         """Theo dõi khay từng khung cho tới khi done(gate, now) đúng.
 
         Khay thay đổi -> đồng hồ "yên" đặt lại. Thay đổi rồi yên lại -> đếm nhanh (chỉ YOLO) để hiện số tạm.
         """
-        gate = self.pill.MotionGate(refresh_seconds=0)
+        gate = self._new_gate(refresh_seconds=0)
         bgr = None
         while True:
             bgr = self._frame(bgr)
@@ -1801,6 +1815,7 @@ class AutoCycle:
             if trig and count_live:
                 res = self.pill.run_predict(bgr, f"đếm nhanh ({trig})", count_only=True)
                 self.temp_count = res["count"]
+                self._update_change_limit(res["objects"], bgr.shape)
                 continue                      # đếm mất ~1 s, đọc lại khung mới rồi mới xét điều kiện
             if done(gate, now):
                 return bgr
@@ -1825,9 +1840,12 @@ class AutoCycle:
                     self._sleep(0.05)
             color_changed = (self.camera.wb_busy or self.camera.wb_seq != wb_seq
                              or self.camera.wb_big_t > t_pred)
-            if attempt == c["max_repredict"] or (
-                    not color_changed
-                    and gate.changed_fraction(self._gray(now_bgr), ref) <= gate.change_fraction):
+            # Quạt làm khay rung nhẹ liên tục: chỉ predict lại khi có vùng đổi to cỡ viên thuốc.
+            changed = tray_change.largest_changed_blob(self._gray(now_bgr), ref, gate.pixel_threshold)
+            self._update_change_limit(res["objects"], bgr.shape)
+            limit = self.change_limit
+            print(f"[Auto] Khay {tray}: vùng đổi lớn nhất {changed} px (ngưỡng {limit:.0f})", flush=True)
+            if attempt == c["max_repredict"] or (not color_changed and changed < limit):
                 return res
             if color_changed:
                 self._set_step(f"Khay {tray}: ánh sáng đổi màu trong lúc predict -> bù màu xong rồi predict lại")
@@ -1945,6 +1963,7 @@ class AutoCycle:
 
             # ----- Khay 2 -----
             self.phase = "move"
+            self.change_limit = tray_change.MIN_PIXELS   # khay 2 trống: bỏ ngưỡng của viên ở khay 1
             self.pill.last_result = None      # đang đổi khay: khung của khay 1 không còn khớp hình
             self._set_step(f"Servo 2 quay tới {SERVO2_TRAY2_ANGLE}° sang khay 2")
             self._servo2(SERVO2_TRAY2_ANGLE)
