@@ -167,11 +167,11 @@ export function BatchDetailPage() {
         <div className="tiles">
           <Tile label="Đúng thuốc" value={overall.correct} status="good" sub="viên" dim={overall.correct === 0} />
           <Tile label="Sai thuốc" value={overall.wrong} status="critical" sub="viên" dim={overall.wrong === 0} />
-          <Tile label="Viên bể" value={overall.broken} status="warning" sub="viên" dim={overall.broken === 0} />
+          <Tile label="Viên hư" value={overall.broken} status="warning" sub="viên" dim={overall.broken === 0} />
         </div>
       </Card>
 
-      <Card title="Kết quả theo khay" description="Mỗi khay hiển thị số viên đúng thuốc, sai thuốc và viên bể từ snapshot AI mới nhất.">
+      <Card title="Kết quả theo khay" description="Mỗi khay hiển thị số viên đúng thuốc, sai thuốc và viên hư từ snapshot AI mới nhất.">
         <div className="tray-results">{TRAYS.map((tray, index) => {
           const result = trayResults.find((item) => item.tray_number === tray)
           const summary = summaries[index]
@@ -189,7 +189,7 @@ export function BatchDetailPage() {
         })}</div>
       </Card>
 
-      <Card title="Ảnh theo khay" description="Ảnh máy chụp lúc chốt kết quả từng khay. Khung do web vẽ từ vị trí từng viên máy gửi: xanh = đúng thuốc, đỏ = sai thuốc, vàng = viên bể."
+      <Card title="Ảnh theo khay" description="Ảnh máy chụp lúc chốt kết quả từng khay. Khung do web vẽ từ vị trí từng viên máy gửi: xanh = đúng thuốc, đỏ = sai thuốc, vàng = viên hư."
         actions={trayResults.some((result) => result.objects?.some((pill) => pill.bbox)) ? <label className="toggle-inline">
           <input type="checkbox" checked={showBoxes} onChange={(event) => setShowBoxes(event.target.checked)} /> Hiện khung từng viên
         </label> : undefined}>

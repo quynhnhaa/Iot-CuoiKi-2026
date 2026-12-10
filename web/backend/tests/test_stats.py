@@ -216,14 +216,14 @@ def export(client, headers, **params):
 
 
 def test_csv_starts_with_a_bom_so_excel_reads_vietnamese(client):
-    """Thieu BOM thi Excel tren Windows mo ra "Viên bể" thanh rac."""
+    """Thieu BOM thi Excel tren Windows mo ra "Viên hư" thanh rac."""
     headers = auth_headers(client, 'vh-csv', 'operator')
     seed(client, [datetime(2026, 10, 28, 5, 0)])
 
     response = export(client, headers, period='day', **{'from': '2026-10-28', 'to': '2026-10-28'})
 
     assert response.content.startswith(b'\xef\xbb\xbf')
-    assert 'Viên bể' in response.content.decode('utf-8-sig')
+    assert 'Viên hư' in response.content.decode('utf-8-sig')
 
 
 def test_csv_is_offered_as_a_download_with_the_range_in_its_name(client):
@@ -241,7 +241,7 @@ def test_csv_columns_match_the_screen(client):
 
     header = export(client, headers, period='day').content.decode('utf-8-sig').splitlines()[0]
 
-    assert header == 'Kỳ,Số mẻ,Tổng viên,Đúng thuốc,Sai thuốc,Viên bể'
+    assert header == 'Kỳ,Số mẻ,Tổng viên,Đúng thuốc,Sai thuốc,Viên hư'
 
 
 def test_csv_ends_with_a_total_row(client):

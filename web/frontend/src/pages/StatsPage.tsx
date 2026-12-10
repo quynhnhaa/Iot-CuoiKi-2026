@@ -9,7 +9,7 @@ import { useToast } from '../lib/toast'
 const VERDICTS = [
   { key: 'correct', label: 'Đúng thuốc' },
   { key: 'wrong', label: 'Sai thuốc' },
-  { key: 'broken', label: 'Viên bể' },
+  { key: 'broken', label: 'Viên hư' },
 ] as const
 const PERIODS: { value: StatsPeriod; label: string }[] = [
   { value: 'day', label: 'Ngày' },
@@ -79,7 +79,7 @@ export function StatsPage() {
         <Card title="Tổng cả khoảng"><div className="tiles">
           <Tile label="Đúng thuốc" value={data.totals.correct} status="good" sub="viên" dim={data.totals.correct === 0} />
           <Tile label="Sai thuốc" value={data.totals.wrong} status="critical" sub="viên" dim={data.totals.wrong === 0} />
-          <Tile label="Viên bể" value={data.totals.broken} status="warning" sub="viên" dim={data.totals.broken === 0} />
+          <Tile label="Viên hư" value={data.totals.broken} status="warning" sub="viên" dim={data.totals.broken === 0} />
           <Tile label="Tổng viên" value={data.totals.total} sub={`${data.totals.batches} mẻ`} />
         </div></Card>
 

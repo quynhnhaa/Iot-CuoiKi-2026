@@ -9,7 +9,7 @@ export type PillVerdict = 'correct' | 'wrong' | 'broken'
 const VERDICT_LOOK: Record<PillVerdict, { status: 'good' | 'critical' | 'warning'; label: string }> = {
   correct: { status: 'good', label: 'Đúng thuốc' },
   wrong: { status: 'critical', label: 'Sai thuốc' },
-  broken: { status: 'warning', label: 'Viên bể' },
+  broken: { status: 'warning', label: 'Viên hư' },
 }
 
 type TrayImage = { url: string; width: number; height: number }

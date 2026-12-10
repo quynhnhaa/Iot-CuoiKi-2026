@@ -60,7 +60,7 @@ def build_batch_telemetry(batch: Batch, totals: dict[str, Any]) -> dict[str, Any
     """Payload telemetry của một mẻ.
 
     Số viên lấy từ kết quả khay mà backend đã tính và lưu (`tray_verdict.batch_totals`):
-    `correct_total` (đúng thuốc), `wrong_total` (sai thuốc), `broken_total` (viên bể),
+    `correct_total` (đúng thuốc), `wrong_total` (sai thuốc), `broken_total` (viên hư),
     `total`. Cùng con số với trang mẻ và thống kê.
 
     Nhận `totals` từ bên ngoài thay vì tự đọc DB: hàm này chạy trong lúc request còn

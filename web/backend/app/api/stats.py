@@ -18,7 +18,7 @@ router = APIRouter(prefix='/stats', tags=['stats'])
 PERIOD_LABELS = {'day': 'ngày', 'week': 'tuần', 'month': 'tháng'}
 
 # Cot so vien trong file CSV, cung ten voi giao dien.
-VERDICT_LABELS = {'correct': 'Đúng thuốc', 'wrong': 'Sai thuốc', 'broken': 'Viên bể'}
+VERDICT_LABELS = {'correct': 'Đúng thuốc', 'wrong': 'Sai thuốc', 'broken': 'Viên hư'}
 
 # Chan truy van qua rong: mot bang vai nghin dong khong ai doc, ma van bat may
 # chu gop het tung ky mot.
@@ -90,7 +90,7 @@ def export_stats_csv(
     csv.writer(buffer, lineterminator='\r\n').writerows(_csv_rows(rows, stats.totals_of(rows)))
 
     # BOM o dau file. Excel tren Windows khong tu doan ra UTF-8: thieu BOM thi
-    # "Viên bể" mo ra thanh chu loi. Trinh doc khac bo qua BOM nay.
+    # "Viên hư" mo ra thanh chu loi. Trinh doc khac bo qua BOM nay.
     body = ('﻿' + buffer.getvalue()).encode('utf-8')
     name = f'thong-ke-{period}-{first.isoformat()}-den-{last.isoformat()}.csv'
     return Response(

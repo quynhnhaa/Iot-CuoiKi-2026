@@ -187,7 +187,7 @@ export type Batch = {
 
 export type Route = 'EMPTY_FRAME' | 'MULTIPLE_PILLS' | 'WRONG_DRUG' | 'DEFECTIVE' | 'ACCEPTED'
 
-/** Tổng cả mẻ từ kết quả khay: đúng thuốc / sai thuốc / viên bể (backend đã tính và lưu). */
+/** Tổng cả mẻ từ kết quả khay: đúng thuốc / sai thuốc / viên hư (backend đã tính và lưu). */
 export type BatchTotals = { correct: number; wrong: number; broken: number; total: number }
 
 export type BatchDetail = Batch & { totals: BatchTotals }
@@ -234,7 +234,7 @@ export type TrayResult = {
   image_path: string | null
   /** null = máy không gửi từng viên (bản cũ). */
   objects?: TrayObject[] | null
-  /** Số viên đúng thuốc / sai thuốc / viên bể — backend tính và lưu khi nhận kết quả. */
+  /** Số viên đúng thuốc / sai thuốc / viên hư — backend tính và lưu khi nhận kết quả. */
   correct: number
   wrong: number
   broken: number

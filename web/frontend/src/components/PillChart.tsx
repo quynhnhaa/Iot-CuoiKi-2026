@@ -4,7 +4,7 @@ import type { StatsRow } from '../lib/api'
 
 /**
  * Cột chồng: mỗi kỳ một cột, chia hai khúc — viên đúng thuốc và phần còn lại
- * (sai thuốc + viên bể). Số lấy từ kết quả khay, backend đã tính đúng/sai/bể.
+ * (sai thuốc + viên hư). Số lấy từ kết quả khay, backend đã tính đúng/sai/bể.
  *
  * **Hai khúc chứ không phải năm.** Năm đường vốn đã có sẵn màu trạng thái, nên
  * vẽ cả năm là chuyện dễ nghĩ nhất. Nhưng chạy bộ màu đó qua công cụ kiểm thì
@@ -36,7 +36,7 @@ const TIP_HALF = 104
 
 const REJECTS: { key: 'wrong' | 'broken'; label: string }[] = [
   { key: 'wrong', label: 'Sai thuốc' },
-  { key: 'broken', label: 'Viên bể' },
+  { key: 'broken', label: 'Viên hư' },
 ]
 
 export function PillChart({ rows, dimmed }: { rows: StatsRow[]; dimmed?: boolean }) {
@@ -95,7 +95,7 @@ export function PillChart({ rows, dimmed }: { rows: StatsRow[]; dimmed?: boolean
         </span>
         <span className="legend-item">
           <span className="legend-swatch rest" />
-          Sai thuốc + viên bể
+          Sai thuốc + viên hư
         </span>
       </div>
 
@@ -299,5 +299,5 @@ function shortLabel(row: StatsRow): string {
 }
 
 function describe(row: StatsRow): string {
-  return `${row.label}: ${row.total} viên đã phân tích, ${row.correct} đúng thuốc, ${row.wrong} sai thuốc, ${row.broken} viên bể.`
+  return `${row.label}: ${row.total} viên đã phân tích, ${row.correct} đúng thuốc, ${row.wrong} sai thuốc, ${row.broken} viên hư.`
 }
